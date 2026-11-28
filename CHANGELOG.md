@@ -7,7 +7,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- Editing layers with visibility, selection and undo history
+- Editing layers with visibility, selection and undo history; deleting a layer selects
+  the one below it, or the one above when none is below
 - A dodge/burn brush adjusts exposure on the selected layer
 - Ctrl+S saves editing sessions, including source pixels, layers, settings and view controls
 - Enter on the Dither, Card and Mode rows opens a list below the row, with Dither grouped
@@ -22,6 +23,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Session errors no longer suggest saving elsewhere, which rthid cannot do
+- Session open and save errors, and export errors, show the reason before the path, so a
+  cut-off status line still says what went wrong
 - The right column is split into Parameters, Brush and Layers blocks with their own focus
   and scroll. Tab and BackTab cycle the preview and the three blocks, and keys go only to
   the focused block
@@ -38,6 +42,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   document opens before they are accepted
 - Zoom, pan and minimap visibility changes mark editing sessions as modified, while
   terminal resize clamping does not
+- The help line keeps focused controls first, followed by applicable layer, history and
+  brush actions, so relevant keys remain visible at typical terminal widths
 
 ## [0.2.0] - 2026-11-28
 
