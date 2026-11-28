@@ -38,6 +38,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Overwrite-session and delete-layer confirmations are skipped with a notice if another
+  document opens before they are accepted
+- Zoom, pan and minimap visibility changes mark editing sessions as modified, while
+  terminal resize clamping does not
 - The help line keeps focused controls first, followed by applicable layer, history and
   brush actions, so relevant keys remain visible at typical terminal widths
 
