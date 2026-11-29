@@ -2174,42 +2174,17 @@ mod tests {
                     }))
                 };
                 app.complete(Done::new(tag, std::time::Duration::ZERO, outcome));
-                assert!(matches!(app.modal, Some(Modal::Confirm { .. })));
+                let Some(Modal::Confirm { question, .. }) = &app.modal else {
+                    panic!("expected confirmation")
+                };
+                assert_eq!(question.message(), "Discard unsaved changes?");
                 assert_eq!(app.document.layers().len(), 1);
+                assert_eq!(app.document.layers()[0].name, "Keep");
                 press(&mut app, KeyCode::Char(if accept { 'y' } else { 'n' }));
                 assert_eq!(app.document.layers().len(), usize::from(!accept));
                 assert!(app.open_request.is_none());
             }
         }
-    }
-
-    #[test]
-    fn session_load_preserves_edits_made_with_a_source_open() {
-        let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path().join("stored.rthid");
-        let mut app = App::builtin(RgbaImage::new(2, 3), None);
-        session::write(&dir, snapshot(&app)).unwrap();
-        app.open_image(temp.path().join("photo.png"), RgbaImage::new(2, 3));
-        assert!(!app.modified());
-        app.request_open(dir, None);
-        assert!(app.modal.is_none());
-        let (job, tag) = app.take_jobs().pop().unwrap();
-        let Job::Load { path, read } = job else {
-            panic!("expected session load")
-        };
-        app.document.add_layer("Keep".into());
-        let value = read(&path).unwrap();
-        app.complete(Done::new(
-            tag,
-            std::time::Duration::ZERO,
-            IoOutcome::Loaded(Ok(rthid_io::io::Output { path, value })),
-        ));
-        let Some(Modal::Confirm { question, .. }) = &app.modal else {
-            panic!("expected confirmation")
-        };
-        assert_eq!(question.message(), "Discard unsaved changes?");
-        assert_eq!(app.document.layers().len(), 1);
-        assert_eq!(app.document.layers()[0].name, "Keep");
     }
 
     #[test]

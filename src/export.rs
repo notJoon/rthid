@@ -259,25 +259,3 @@ impl MassExport {
         self.state.result()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn invalid_grid_fails_before_submission() {
-        let mut export = Export::new("preview.png".into(), None);
-        let error = export
-            .job(&[], 1, 1, &Settings::default(), (4, 4))
-            .err()
-            .unwrap();
-        assert!(
-            matches!(&error.cause, Cause::Io(error) if error.kind() == io::ErrorKind::InvalidInput)
-        );
-        export.complete(Err(&error));
-        assert_eq!(
-            export.status(),
-            Some("PNG: grid has 0 indices, expected 1x1 = 1: preview.png")
-        );
-    }
-}

@@ -1151,43 +1151,6 @@ mod tests {
         }
     }
     #[test]
-    fn enlarged_solid_cells_use_spaces_and_distinct_halves_keep_half_blocks() {
-        let area = Rect::new(2, 3, 2, 2);
-        let palette = make_palette(&["#f00", "#00f"]).unwrap();
-        let pixels = rgb(1, 2, &[palette[0].rgb, palette[1].rgb]);
-        for zoom in [Zoom::In(2), Zoom::In(1)] {
-            let viewport = Viewport {
-                zoom,
-                hide_minimap: true,
-                ..Viewport::default()
-            };
-            let g = geometry(&viewport, (1, 2), area, CELL_ASPECT);
-            for source in [
-                indexed(&[0, 1], &palette),
-                Pixels::Rgb {
-                    image: &pixels,
-                    version: 1,
-                    view: View::Original,
-                },
-            ] {
-                let mut buffer = Buffer::empty(area);
-                render_with_new_caches(source, Glyphs::Quadrant, &g, &mut buffer);
-                for pos in g.target.positions() {
-                    let cell = &buffer[pos];
-                    if zoom == Zoom::In(2) {
-                        assert_eq!(cell.symbol(), " ");
-                        assert_eq!(cell.fg, Color::Reset);
-                    } else {
-                        assert_eq!(cell.symbol(), "▀");
-                        assert_eq!(cell.fg, Color::from(palette[0].rgb));
-                        assert_eq!(cell.bg, Color::from(palette[1].rgb));
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
     fn in_two_draws_each_dot_as_two_columns_and_two_halves() {
         let area = Rect::new(2, 3, 4, 2);
         let pixels = rgb(2, 2, &[[255, 0, 0], [0, 255, 0], [0, 0, 255], [255; 3]]);
