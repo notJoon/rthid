@@ -25,7 +25,7 @@ fn brush_rows_adjust_reset_and_leave_layers_addressable() {
 }
 
 #[test]
-fn brush_stroke_is_one_undo_and_rebuilds_brighter_grid() {
+fn brush_click_is_one_undo_and_rebuilds_brighter_grid() {
     let mut app = App::builtin(
         RgbaImage::from_pixel(128, 128, image::Rgba([100, 100, 100, 255])),
         None,
@@ -67,6 +67,22 @@ fn brush_stroke_is_one_undo_and_rebuilds_brighter_grid() {
     press(&mut app, KeyCode::Char('U'));
     crate::document::assert_same_content(&app.document, &painted);
     assert!(app.brush_on);
+}
+
+#[test]
+fn brush_drag_is_one_undo() {
+    let mut app = App::builtin(
+        RgbaImage::from_pixel(128, 128, image::Rgba([100, 100, 100, 255])),
+        None,
+    );
+    let layout = standard_layout(100, 40, 0);
+    let screen = layout.screen;
+    app.viewport.zoom = Zoom::In(1);
+    app.sync(layout.preview);
+    press(&mut app, KeyCode::Char('b'));
+    let geometry = app.geometry(layout.preview);
+    let (x, y) = (geometry.target.x + 4, geometry.target.y + 4);
+    app.document.add_layer("Layer 1".into());
     app.sync(layout.preview);
     let before = app.document.clone();
     click(&mut app, x, y, &geometry, screen);

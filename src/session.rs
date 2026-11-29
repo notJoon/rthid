@@ -1201,6 +1201,10 @@ mod tests {
         let loaded = read(temp.path()).unwrap();
         assert_eq!(loaded.source, expected);
         assert!(loaded.source_path.ends_with("source-3.png"));
+    }
+
+    #[test]
+    fn source_hash_is_stable() {
         assert_eq!(source_hash(&RgbaImage::new(0, 0)), "cbf29ce484222325");
         assert_eq!(
             source_hash(&RgbaImage::from_pixel(1, 1, Rgba([0; 4]))),

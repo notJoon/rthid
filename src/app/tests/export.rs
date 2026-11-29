@@ -122,19 +122,28 @@ fn mass_svg_queues_once_and_writes_svg() {
     assert!(jobs(&mut app).is_empty());
 }
 
-#[test]
-fn mass_svg_reports_a_failed_mass_build_and_recovers() {
+fn failed_mass_svg_app() -> (App, PathBuf) {
     let path = PathBuf::from("mass.svg");
     let mut app = App::new(None, None, Some(path.clone()), None, Loaded::default());
     app.mass.sigma = -1.0;
     app.open_image("test.png".into(), RgbaImage::new(8, 6));
+    (app, path)
+}
+
+#[test]
+fn mass_svg_reports_a_failed_mass_build() {
+    let (mut app, _) = failed_mass_svg_app();
     assert!(jobs(&mut app).is_empty());
     assert!(
         app.export_status()
             .is_some_and(|status| status.starts_with("SVG: mass study:"))
     );
     assert!(app.export_result().is_err());
+}
 
+#[test]
+fn mass_svg_recovers_after_a_failed_mass_build() {
+    let (mut app, path) = failed_mass_svg_app();
     app.mass = MassOptions::default();
     app.refresh(false);
     assert!(

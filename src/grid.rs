@@ -522,20 +522,13 @@ mod tests {
         for (w, h) in [(30, 20), (1, 2)] {
             let source = RgbaImage::from_fn(w, h, |x, y| Rgba([x as u8, y as u8, 0, 255]));
             for rotation in [Rotation::R0, Rotation::R90, Rotation::R180, Rotation::R270] {
-                let mut settings = Settings {
+                let settings = Settings {
                     rotation,
                     ..Settings::default()
                 };
                 let mut cache = cache(source.clone());
                 refresh_empty(&mut cache, &settings, false, false);
                 assert_eq!(cache.grid().unwrap(), &rotation.apply(source.clone()));
-                settings.zoom = 200;
-                settings.pan_x = 100;
-                settings.pan_y = -100;
-                refresh_empty(&mut cache, &settings, false, false);
-                let p = cache.placement(&settings).unwrap();
-                assert_eq!((p.sw, p.sh), (p.aw * 2, p.ah * 2));
-                assert_eq!((p.x, p.y), (-i64::from(p.aw), 0));
             }
         }
     }

@@ -404,7 +404,7 @@ fn mass_error_notice_follows_view_and_minimap_visibility() {
 }
 
 #[test]
-fn mass_minimap_builds_only_when_visible() {
+fn mass_minimap_does_not_build_at_fit() {
     let mut app = App::builtin(RgbaImage::new(400, 400), None);
     let area = Rect::new(0, 0, 69, 36);
     assert!(app.mass_minimap);
@@ -417,7 +417,12 @@ fn mass_minimap_builds_only_when_visible() {
             ..
         })
     ));
+}
 
+#[test]
+fn mass_minimap_builds_when_a_hidden_map_becomes_visible() {
+    let mut app = App::builtin(RgbaImage::new(400, 400), None);
+    let area = Rect::new(0, 0, 69, 36);
     app.viewport.hide_minimap = true;
     app.viewport.zoom = Zoom::In(2);
     assert!(!app.sync(area));
@@ -439,7 +444,14 @@ fn mass_minimap_builds_only_when_visible() {
             ..
         })
     ));
+}
 
+#[test]
+fn hidden_mass_minimap_retains_cache_and_switches_inset_with_view() {
+    let mut app = App::builtin(RgbaImage::new(400, 400), None);
+    let area = Rect::new(0, 0, 69, 36);
+    app.viewport.zoom = Zoom::In(2);
+    assert!(app.sync(area));
     app.viewport.hide_minimap = true;
     assert!(!app.sync(area));
     assert_eq!(app.grid_cache.mass_version(), 1);
@@ -683,7 +695,7 @@ fn algorithms_cycle_in_panel_order_and_back() {
 }
 
 #[test]
-fn bayer_ignores_diffusion_rows_and_retains_their_values() {
+fn bayer_ignores_inactive_diffusion_rows() {
     let mut app = app_at(Setting::Strength);
     press(&mut app, KeyCode::Left);
     app.settings.serpentine = false;
@@ -705,6 +717,16 @@ fn bayer_ignores_diffusion_rows_and_retains_their_values() {
             assert_eq!(app.view, View::Original);
         }
     }
+}
+
+#[test]
+fn resetting_bayer_retains_other_diffusion_values() {
+    let mut app = app_at(Setting::Strength);
+    press(&mut app, KeyCode::Left);
+    app.settings.serpentine = false;
+    app.settings.dither = Dither::Bayer4;
+    app.settings.seed = 42;
+    app.sync(test_layout().preview);
     select(&mut app, Setting::Dither);
     app.view = View::Dithered;
     assert!(press(&mut app, KeyCode::Char('d')));
@@ -890,18 +912,6 @@ fn rotation_keeps_the_actual_dither_grid() {
     let mut app = business_app(RgbaImage::new(256, 128), None);
     app.view = View::Dithered;
     let size = app.grid_size();
-    for (rotation, degrees, swaps_axes) in [
-        (Rotation::R0, 0, false),
-        (Rotation::R90, 90, true),
-        (Rotation::R180, 180, false),
-        (Rotation::R270, 270, true),
-    ] {
-        assert_eq!(rotation.cw().ccw(), rotation);
-        assert_eq!(rotation.ccw().cw(), rotation);
-        assert_eq!(rotation.cw().cw().cw().cw(), rotation);
-        assert_eq!(rotation.degrees(), degrees);
-        assert_eq!(rotation.swaps_axes(), swaps_axes);
-    }
     for (key, expected) in [
         ('r', Rotation::R90),
         ('r', Rotation::R180),

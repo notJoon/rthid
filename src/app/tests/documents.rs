@@ -280,21 +280,23 @@ fn layer_delete_confirmation_closes_when_another_document_opens() {
     assert_eq!(app.document.layers().len(), layers);
 }
 
-#[test]
-fn late_opens_preserve_dialogs_and_editor_restore_state() {
+fn late_listing() -> IoOutcome {
     use rthid_io::dir::Listing;
-    let listing = || {
-        IoOutcome::Opened(Ok(Opened::Dir(Listing {
-            dir: "/images".into(),
-            entries: vec![],
-        })))
-    };
-    let image = || {
-        IoOutcome::Opened(Ok(Opened::Image {
-            path: "late.png".into(),
-            image: RgbaImage::new(2, 3),
-        }))
-    };
+    IoOutcome::Opened(Ok(Opened::Dir(Listing {
+        dir: "/images".into(),
+        entries: vec![],
+    })))
+}
+
+fn late_image() -> IoOutcome {
+    IoOutcome::Opened(Ok(Opened::Image {
+        path: "late.png".into(),
+        image: RgbaImage::new(2, 3),
+    }))
+}
+
+#[test]
+fn late_listing_preserves_editor_draft_and_restore_state() {
     let mut app = App::empty();
     let original = app.settings.clone();
     app.request_open("/images".into(), None);
@@ -305,7 +307,7 @@ fn late_opens_preserve_dialogs_and_editor_restore_state() {
     press(&mut app, KeyCode::Enter);
     app.handle_paste("draft");
     assert_eq!(app.notice(), Some("Loading images"));
-    assert!(app.complete(done(&app, listing())));
+    assert!(app.complete(done(&app, late_listing())));
     let Some(Modal::Editor(editor)) = &app.modal else {
         panic!("editor expected")
     };
@@ -315,8 +317,12 @@ fn late_opens_preserve_dialogs_and_editor_restore_state() {
     press(&mut app, KeyCode::Esc);
     assert!(app.settings == original);
     assert_eq!(app.view, View::Original);
+}
 
-    for outcome in [listing(), image()] {
+#[test]
+fn late_open_results_do_not_reopen_a_cancelled_dialog() {
+    let mut app = App::empty();
+    for outcome in [late_listing(), late_image()] {
         app.open_dialog("/images".into());
         app.request_open("late.png".into(), Some("/images".into()));
         press(&mut app, KeyCode::Esc);
@@ -324,13 +330,18 @@ fn late_opens_preserve_dialogs_and_editor_restore_state() {
         app.complete(done(&app, outcome));
         assert!(app.modal.is_none());
     }
+}
+
+#[test]
+fn stale_open_is_ignored_and_current_open_preserves_a_new_dialog() {
+    let mut app = App::empty();
     app.request_open("early.png".into(), None);
-    let early = done(&app, image());
+    let early = done(&app, late_image());
     app.request_open("late.png".into(), None);
     assert!(!app.complete(early));
     assert_eq!(app.notice(), Some("Loading late.png"));
     app.open_dialog("/images".into());
-    assert!(app.complete(done(&app, image())));
+    assert!(app.complete(done(&app, late_image())));
     assert!(matches!(app.modal, Some(Modal::OpenFile(_))));
 }
 

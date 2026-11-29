@@ -182,12 +182,18 @@ fn session_load_rejects_exports_anywhere_inside_the_directory() {
         assert!(read(&path).is_err());
     }
     assert!(session::check_exports(&dir, &[temp.path().join("preview.png")]).is_ok());
-    #[cfg(unix)]
-    {
-        let alias = temp.path().join("alias");
-        std::os::unix::fs::symlink(&dir, &alias).unwrap();
-        assert!(session::check_exports(&dir, &[alias.join("new.png")]).is_err());
-    }
+}
+
+#[cfg(unix)]
+#[test]
+fn session_load_rejects_export_through_directory_symlink() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("photo.rthid");
+    let app = App::builtin(RgbaImage::new(2, 3), None);
+    session::write(&dir, snapshot(&app)).unwrap();
+    let alias = temp.path().join("alias");
+    std::os::unix::fs::symlink(&dir, &alias).unwrap();
+    assert!(session::check_exports(&dir, &[alias.join("new.png")]).is_err());
 }
 
 #[test]
@@ -471,7 +477,7 @@ fn session_save_default_path_tracks_submitted_snapshot_and_writes_back() {
 }
 
 #[test]
-fn session_overwrite_confirmation_refuses_other_targets_and_can_cancel() {
+fn session_save_refuses_non_session_file_and_nonempty_directory() {
     let temp = tempfile::tempdir().unwrap();
     let source = temp.path().join("photo.png");
     let target = temp.path().join("photo.rthid");
@@ -492,19 +498,35 @@ fn session_overwrite_confirmation_refuses_other_targets_and_can_cancel() {
         app.notice(),
         Some(format!("save: not a session directory: {}", target.display()).as_str())
     );
-    std::fs::remove_file(target.join("notes.txt")).unwrap();
-    std::fs::remove_dir(&target).unwrap();
+}
+
+fn existing_session_overwrite_fixture() -> (tempfile::TempDir, App, PathBuf) {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("photo.png");
+    let target = temp.path().join("photo.rthid");
+    let mut app = App::builtin(RgbaImage::new(2, 3), None);
+    app.open_image(source.clone(), RgbaImage::new(2, 3));
     ctrl(&mut app, 's');
     run_session_job(&mut app);
     app.open_image(source, RgbaImage::new(2, 3));
     ctrl(&mut app, 's');
+    (temp, app, target)
+}
+
+#[test]
+fn session_overwrite_confirmation_can_cancel() {
+    let (_temp, mut app, _) = existing_session_overwrite_fixture();
     assert!(
         matches!(&app.modal, Some(Modal::Confirm { question, .. }) if question.message() == "Overwrite photo.rthid?")
     );
     press(&mut app, KeyCode::Char('n'));
     assert!(app.modal.is_none());
     assert!(app.take_jobs().is_empty());
-    ctrl(&mut app, 's');
+}
+
+#[test]
+fn session_overwrite_confirmation_can_replace() {
+    let (_temp, mut app, target) = existing_session_overwrite_fixture();
     press(&mut app, KeyCode::Char('y'));
     run_session_job(&mut app);
     assert_eq!(app.session.as_ref(), Some(&target));

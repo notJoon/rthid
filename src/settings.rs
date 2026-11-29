@@ -1175,6 +1175,22 @@ mod tests {
     }
 
     #[test]
+    fn rotations_cycle_report_degrees_and_axis_swaps() {
+        for (rotation, degrees, swaps_axes) in [
+            (Rotation::R0, 0, false),
+            (Rotation::R90, 90, true),
+            (Rotation::R180, 180, false),
+            (Rotation::R270, 270, true),
+        ] {
+            assert_eq!(rotation.cw().ccw(), rotation);
+            assert_eq!(rotation.ccw().cw(), rotation);
+            assert_eq!(rotation.cw().cw().cw().cw(), rotation);
+            assert_eq!(rotation.degrees(), degrees);
+            assert_eq!(rotation.swaps_axes(), swaps_axes);
+        }
+    }
+
+    #[test]
     fn fixed_choices_follow_cycling_and_reject_invalid_indices() {
         let settings = Settings::default();
         let palettes = Palettes::builtin();

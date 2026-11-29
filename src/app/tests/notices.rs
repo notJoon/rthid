@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn io_error_notices_put_the_reason_before_one_path() {
+fn source_overwrite_error_notice_puts_the_reason_before_one_path() {
     let mut app = App::empty();
 
     app.request_open("source.png".into(), None);
@@ -19,7 +19,11 @@ fn io_error_notices_put_the_reason_before_one_path() {
         app.notice(),
         Some("open: source image cannot be overwritten: /images/source.png")
     );
+}
 
+#[test]
+fn stopped_decode_notice_puts_the_reason_before_one_path() {
+    let mut app = App::empty();
     app.request_open("stopped.png".into(), None);
     app.take_jobs();
     app.complete(done(
@@ -34,7 +38,10 @@ fn io_error_notices_put_the_reason_before_one_path() {
         app.notice(),
         Some("decode: skipped because the IO worker shut down: /images/stopped.png")
     );
+}
 
+#[test]
+fn tracked_export_error_notice_puts_the_reason_before_one_path() {
     let mut exported = App::new(
         None,
         Some("/images/preview.png".into()),
@@ -54,7 +61,10 @@ fn io_error_notices_put_the_reason_before_one_path() {
         exported.notice(),
         Some("PNG: disk full: /images/preview.png")
     );
+}
 
+#[test]
+fn untracked_export_error_notice_puts_the_reason_before_one_path() {
     let mut untracked = App::empty();
     untracked.complete(done(
         &untracked,
@@ -277,23 +287,34 @@ fn save_notices_preserve_unrelated_errors() {
     assert!(app.notice().is_none());
 }
 
-#[test]
-fn successful_save_clears_only_config_notices_during_loading() {
-    for config in [false, true] {
-        let mut app = App::empty();
-        app.request_open("photo.png".into(), None);
-        save_failed(&mut app);
-        if !config {
-            app.set_notice("open: failed".into());
-        }
-        saved(&mut app, "");
-        assert_eq!(app.notice(), Some("Loading photo.png"));
-        app.complete(done(&app, opened_photo()));
-        assert_eq!(
-            app.notice(),
-            if config { None } else { Some("open: failed") }
-        );
+fn assert_successful_save_during_loading(config_only: bool) {
+    let mut app = App::empty();
+    app.request_open("photo.png".into(), None);
+    save_failed(&mut app);
+    if !config_only {
+        app.set_notice("open: failed".into());
     }
+    saved(&mut app, "");
+    assert_eq!(app.notice(), Some("Loading photo.png"));
+    app.complete(done(&app, opened_photo()));
+    assert_eq!(
+        app.notice(),
+        if config_only {
+            None
+        } else {
+            Some("open: failed")
+        }
+    );
+}
+
+#[test]
+fn successful_save_clears_config_notice_during_loading() {
+    assert_successful_save_during_loading(true);
+}
+
+#[test]
+fn successful_save_preserves_non_config_notice_during_loading() {
+    assert_successful_save_during_loading(false);
 }
 
 #[test]

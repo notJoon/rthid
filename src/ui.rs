@@ -1272,7 +1272,7 @@ mod tests {
     }
 
     #[test]
-    fn discard_choices_are_inside_the_dialog_and_brush_title_tracks_mode() {
+    fn brush_title_tracks_active_mode() {
         let mut app = App::builtin(RgbaImage::new(16, 16), None);
         let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
         let mut renderer = Renderer::default();
@@ -1286,6 +1286,15 @@ mod tests {
         assert!(draw_text(&mut terminal, &app, &mut renderer).contains("rthid · Brush: Burn"));
         app.brush_on = false;
         assert!(!draw_text(&mut terminal, &app, &mut renderer).contains("Brush: Burn"));
+    }
+
+    #[test]
+    fn discard_choices_are_inside_the_dialog() {
+        let mut app = App::builtin(RgbaImage::new(16, 16), None);
+        let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
+        let mut renderer = Renderer::default();
+        let screen = test_layout(100, 40, 0);
+        let geometry = app.geometry(screen.preview);
         app.document.add_layer(app.document.next_layer_name());
         app.handle_key(key(KeyCode::Char('q')), &geometry);
         draw_text(&mut terminal, &app, &mut renderer);
@@ -2523,13 +2532,8 @@ mod tests {
     }
 
     #[test]
-    fn modals_draw_text_swatches_and_cursor_without_terminal_images() {
-        use crate::{
-            modal::Editor,
-            settings::{MAX_NAME_CHARS, Preset, Settings},
-        };
+    fn preset_modal_draws_text_without_terminal_images() {
         use ratatui_image::picker::ProtocolType;
-        use rthid_widgets::{ListPicker, TextInput};
         for protocol in [
             ProtocolType::Kitty,
             ProtocolType::Iterm2,
@@ -2548,6 +2552,24 @@ mod tests {
                 "Original ({})",
                 renderer.graphics.as_ref().unwrap().name()
             )));
+        }
+    }
+
+    #[test]
+    fn editor_modal_draws_swatches_errors_cursor_and_tiny_layouts() {
+        use crate::{modal::Editor, settings::Preset};
+        use ratatui_image::picker::ProtocolType;
+        use rthid_widgets::{ListPicker, TextInput};
+        for protocol in [
+            ProtocolType::Kitty,
+            ProtocolType::Iterm2,
+            ProtocolType::Sixel,
+        ] {
+            let mut picker = ratatui_image::picker::Picker::halfblocks();
+            picker.set_protocol_type(protocol);
+            let mut renderer = Renderer::new(Some(graphics::Graphics::new(picker)));
+            let mut app = App::builtin(RgbaImage::new(12, 12), None);
+            let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
             app.modal = Some(Modal::Editor(Box::new(Editor::new(
                 &app.modal_ctx(),
                 Preset {
@@ -2596,6 +2618,25 @@ mod tests {
                 let mut tiny = Terminal::new(TestBackend::new(width, height)).unwrap();
                 draw_text(&mut tiny, &app, &mut renderer);
             }
+        }
+    }
+
+    #[test]
+    fn template_modal_draws_prompt_rows_and_cursor_without_terminal_images() {
+        use crate::settings::{MAX_NAME_CHARS, Settings};
+        use ratatui_image::picker::ProtocolType;
+        use rthid_widgets::{ListPicker, TextInput};
+        for protocol in [
+            ProtocolType::Kitty,
+            ProtocolType::Iterm2,
+            ProtocolType::Sixel,
+        ] {
+            let mut picker = ratatui_image::picker::Picker::halfblocks();
+            picker.set_protocol_type(protocol);
+            let mut renderer = Renderer::new(Some(graphics::Graphics::new(picker)));
+            let mut app = App::builtin(RgbaImage::new(12, 12), None);
+            let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+            let layout = layout(terminal.size().unwrap(), 0);
             app.modal = Some(Modal::Templates {
                 list: ListPicker::new(0),
                 prompt: Some(TextInput::new("Z", MAX_NAME_CHARS)),
@@ -2824,9 +2865,13 @@ mod tests {
         }
     }
 
-    #[test]
-    fn minimap_log_records_completed_cells_and_uncovered_reference() {
-        let mut renderer = Renderer::default();
+    fn minimap_log_fixture() -> (
+        App,
+        Terminal<TestBackend>,
+        Renderer,
+        viewport::PreviewGeometry,
+    ) {
+        let renderer = Renderer::default();
         let mut app = App::builtin(RgbaImage::from_pixel(180, 180, image::Rgba([255; 4])), None);
         app.settings = crate::settings::Settings::for_pixels(180, 180);
         app.mass_tones = Some(
@@ -2835,11 +2880,16 @@ mod tests {
             }; 4],
         );
         app.viewport.zoom = viewport::Zoom::In(1);
-        let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
-        let mut log = Vec::new();
+        let terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
         let area = layout(terminal.size().unwrap(), 0).preview;
         app.sync(area);
         let geometry = app.geometry(area);
+        (app, terminal, renderer, geometry)
+    }
+
+    #[test]
+    fn minimap_status_reports_mass_inset_only_when_distinct_and_visible() {
+        let (mut app, _, _, geometry) = minimap_log_fixture();
         assert!(matches!(
             app.inset(),
             Some(cells::Pixels::Rgb {
@@ -2854,6 +2904,12 @@ mod tests {
         app.view = View::Original;
         app.mass_minimap = false;
         assert!(!status(&app, &geometry, report()).contains("map Mass"));
+    }
+
+    #[test]
+    fn minimap_log_records_completed_cells_and_uncovered_reference() {
+        let (mut app, mut terminal, mut renderer, geometry) = minimap_log_fixture();
+        let mut log = Vec::new();
         app.mass_minimap = true;
         let frame = terminal
             .draw(|f| {
@@ -2891,7 +2947,21 @@ mod tests {
         assert!(displayed.contains("bg: Rgb(40, 60, 80)"));
         assert!(overview.contains("fg: Reset"));
         assert!(overview.contains("bg: Rgb(80, 120, 160)"));
+    }
 
+    #[test]
+    fn minimap_log_propagates_write_failures() {
+        let (app, mut terminal, mut renderer, geometry) = minimap_log_fixture();
+        let frame = terminal
+            .draw(|f| {
+                draw(
+                    f,
+                    &app,
+                    &layout(f.area(), app.document.layers().len()),
+                    &mut renderer,
+                );
+            })
+            .unwrap();
         assert!(
             log_minimap(
                 &app,

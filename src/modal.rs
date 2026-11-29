@@ -1547,8 +1547,7 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn open_file_routes_selection_and_text() {
+    fn listed_open_file() -> (Harness, Modal) {
         let harness = Harness::default();
         let mut modal = Modal::open_file(PathBuf::from("/images"), 1);
         let Modal::OpenFile(picker) = &mut modal else {
@@ -1574,47 +1573,72 @@ mod tests {
                 },
             ],
         );
+        (harness, modal)
+    }
+
+    #[test]
+    fn open_file_ignores_key_releases() {
+        let (harness, mut modal) = listed_open_file();
+        let Modal::OpenFile(picker) = &modal else {
+            unreachable!()
+        };
         assert_eq!(picker.list.selected(picker.entries.len()), Some(1));
         assert_eq!(picker.input.text(), "/images/");
-        let context = || harness.ctx();
         let mut release = key(KeyCode::Char('a'));
         release.kind = KeyEventKind::Release;
-        modal.handle_key(release, context());
+        modal.handle_key(release, harness.ctx());
         assert!(matches!(&modal, Modal::OpenFile(picker) if !picker.typed));
-        let step = modal.handle_key(key(KeyCode::Enter), context());
+    }
+
+    #[test]
+    fn open_file_routes_selected_directories_and_files() {
+        let (harness, mut modal) = listed_open_file();
+        let step = modal.handle_key(key(KeyCode::Enter), harness.ctx());
         assert!(matches!(step.next, Next::Stay));
         assert!(
             matches!(step.effect, Some(Effect::ListDir(path)) if path == std::path::Path::new("/images/album"))
         );
-        modal.handle_key(key(KeyCode::Down), context());
-        let step = modal.handle_key(key(KeyCode::Enter), context());
+        modal.handle_key(key(KeyCode::Down), harness.ctx());
+        let step = modal.handle_key(key(KeyCode::Enter), harness.ctx());
         assert!(
             matches!(step.effect, Some(Effect::Open(path, dir)) if path == std::path::Path::new("photo.png") && dir == std::path::Path::new("/images"))
         );
-        modal.handle_key(key(KeyCode::Up), context());
-        modal.handle_key(key(KeyCode::Char('j')), context());
+        modal.handle_key(key(KeyCode::Up), harness.ctx());
+        modal.handle_key(key(KeyCode::Char('j')), harness.ctx());
         let Modal::OpenFile(picker) = &modal else {
             unreachable!()
         };
         assert_eq!(picker.list.selected(picker.entries.len()), Some(1));
         assert_eq!(picker.input.text(), "/images/j");
+    }
+
+    #[test]
+    fn open_file_routes_typed_text_then_returns_to_selection() {
+        let (harness, mut modal) = listed_open_file();
         let Modal::OpenFile(picker) = &mut modal else {
             unreachable!()
         };
         picker.input = TextInput::new("~/raw path.png", PATH_MAX_CHARS);
-        release.code = KeyCode::Down;
-        modal.handle_key(release, context());
+        picker.typed = true;
+        let mut release = key(KeyCode::Down);
+        release.kind = KeyEventKind::Release;
+        modal.handle_key(release, harness.ctx());
         assert!(matches!(&modal, Modal::OpenFile(picker) if picker.typed));
-        let step = modal.handle_key(key(KeyCode::Enter), context());
+        let step = modal.handle_key(key(KeyCode::Enter), harness.ctx());
         assert!(matches!(step.next, Next::Stay));
         assert!(
             matches!(step.effect, Some(Effect::Open(path, dir)) if path == std::path::Path::new("~/raw path.png") && dir == std::path::Path::new("/images"))
         );
-        modal.handle_key(key(KeyCode::Down), context());
-        let step = modal.handle_key(key(KeyCode::Enter), context());
+        modal.handle_key(key(KeyCode::Down), harness.ctx());
+        let step = modal.handle_key(key(KeyCode::Enter), harness.ctx());
         assert!(
             matches!(step.effect, Some(Effect::Open(path, dir)) if path == std::path::Path::new("photo.png") && dir == std::path::Path::new("/images"))
         );
+    }
+
+    #[test]
+    fn open_file_handles_parent_only_and_empty_listings() {
+        let (harness, mut modal) = listed_open_file();
         let Modal::OpenFile(picker) = &mut modal else {
             unreachable!()
         };
@@ -1631,34 +1655,37 @@ mod tests {
         assert_eq!(picker.list.selected(picker.entries.len()), None);
         assert_eq!(picker.list.offset(), 0);
         assert!(!picker.typed);
-        let step = modal.handle_key(key(KeyCode::Enter), context());
+        let step = modal.handle_key(key(KeyCode::Enter), harness.ctx());
         assert!(matches!(step.next, Next::Stay));
         assert!(step.effect.is_none());
         assert!(matches!(
-            modal.handle_key(key(KeyCode::Esc), context()).next,
+            modal.handle_key(key(KeyCode::Esc), harness.ctx()).next,
             Next::Close
         ));
-        #[cfg(unix)]
-        {
-            use std::os::unix::ffi::OsStringExt;
-            let file_name = std::ffi::OsString::from_vec(b"photo-\xff.png".to_vec());
-            let mut modal = Modal::open_file("/images".into(), 1);
-            let Modal::OpenFile(picker) = &mut modal else {
-                unreachable!()
-            };
-            picker.set_listing(
-                "/images".into(),
-                vec![Entry {
-                    name: file_name.to_string_lossy().into_owned(),
-                    file_name: file_name.clone(),
-                    dir: false,
-                }],
-            );
-            let step = modal.handle_key(key(KeyCode::Enter), context());
-            assert!(
-                matches!(step.effect, Some(Effect::Open(path, _)) if path.as_os_str() == file_name)
-            );
-        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn open_file_preserves_non_utf8_file_names() {
+        use std::os::unix::ffi::OsStringExt;
+        let harness = Harness::default();
+        let file_name = std::ffi::OsString::from_vec(b"photo-\xff.png".to_vec());
+        let mut modal = Modal::open_file("/images".into(), 1);
+        let Modal::OpenFile(picker) = &mut modal else {
+            unreachable!()
+        };
+        picker.set_listing(
+            "/images".into(),
+            vec![Entry {
+                name: file_name.to_string_lossy().into_owned(),
+                file_name: file_name.clone(),
+                dir: false,
+            }],
+        );
+        let step = modal.handle_key(key(KeyCode::Enter), harness.ctx());
+        assert!(
+            matches!(step.effect, Some(Effect::Open(path, _)) if path.as_os_str() == file_name)
+        );
     }
 
     #[test]

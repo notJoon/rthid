@@ -424,6 +424,24 @@ mod tests {
     }
 
     #[test]
+    fn zoom_and_pan_place_each_rotated_source_consistently() {
+        for (w, h) in [(30, 20), (1, 2)] {
+            for rotation in [Rotation::R0, Rotation::R90, Rotation::R180, Rotation::R270] {
+                let settings = Settings {
+                    rotation,
+                    zoom: 200,
+                    pan_x: 100,
+                    pan_y: -100,
+                    ..Settings::default()
+                };
+                let p = Placement::new((w, h), &settings).unwrap();
+                assert_eq!((p.sw, p.sh), (p.aw * 2, p.ah * 2));
+                assert_eq!((p.x, p.y), (-i64::from(p.aw), 0));
+            }
+        }
+    }
+
+    #[test]
     fn zoom_and_pan_align_both_overflow_and_uncovered_space() {
         let mut settings = Settings::for_pixels(100, 80);
         for (zoom, pan, expected) in [

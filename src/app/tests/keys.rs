@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn focus_cycles_both_ways_and_escape_only_leaves_preview() {
+fn tab_cycles_focus_forward() {
     let mut app = App::empty();
     assert_eq!(app.focus, Focus::Parameters);
     for expected in [
@@ -13,6 +13,11 @@ fn focus_cycles_both_ways_and_escape_only_leaves_preview() {
         press(&mut app, KeyCode::Tab);
         assert_eq!(app.focus, expected);
     }
+}
+
+#[test]
+fn backtab_cycles_focus_backward() {
+    let mut app = App::empty();
     for expected in [
         Focus::Preview,
         Focus::Layers,
@@ -25,6 +30,11 @@ fn focus_cycles_both_ways_and_escape_only_leaves_preview() {
         );
         assert_eq!(app.focus, expected);
     }
+}
+
+#[test]
+fn escape_only_leaves_preview_focus() {
+    let mut app = App::empty();
     for focus in [
         Focus::Preview,
         Focus::Parameters,
