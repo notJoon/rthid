@@ -1814,15 +1814,9 @@ impl App {
                 self.set_settings(settings, view)?;
             }
             Effect::SavePreset { preset, base } => {
-                let name = preset.name.clone();
+                let settings = base.with_preset(&preset);
                 self.library.commit(Change::UpsertPreset(preset))?;
-                let preset = self
-                    .library
-                    .palettes
-                    .find(&name)
-                    .and_then(|i| self.library.palettes.get(i));
-                let settings = base.with_preset(preset.unwrap());
-                self.apply(Effect::Preview(settings))?;
+                self.set_settings(settings, self.edit_view())?;
             }
             Effect::RemovePreset(name) => self.library.commit(Change::RemovePreset(name))?,
             Effect::SaveTemplate(name) => {
