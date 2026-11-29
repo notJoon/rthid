@@ -292,21 +292,15 @@ fn layer_keys_require_source_and_modal_keeps_input() {
 fn layer_click_after_adding_without_redraw_ignores_stale_layout() {
     let mut app = App::builtin(RgbaImage::new(4, 4), None);
     press(&mut app, KeyCode::Char('n'));
-    let screen = Rect::new(0, 0, 100, 40);
-    let layout = crate::ui::layout(screen, app.document.layers().len());
+    let layout = standard_layout(100, 40, app.document.layers().len());
+    let screen = layout.screen;
     let geometry = app.geometry(layout.preview);
     render_layers(&mut app, screen);
     let top = layout.layers.y + 1;
     let mark_x = layout.layers.x + 3;
     press(&mut app, KeyCode::Char('n'));
     let revision = app.document.revision();
-    app.mouse_at(
-        MouseEventKind::Down(MouseButton::Left),
-        mark_x,
-        top,
-        &geometry,
-        screen,
-    );
+    click(&mut app, mark_x, top, &geometry, screen);
     assert_eq!(app.document.revision(), revision);
     assert!(app.document.layers().iter().all(|layer| layer.visible));
     render_layers(&mut app, screen);
@@ -314,13 +308,7 @@ fn layer_click_after_adding_without_redraw_ignores_stale_layout() {
         .layers
         .y
         + 1;
-    app.mouse_at(
-        MouseEventKind::Down(MouseButton::Left),
-        mark_x,
-        top,
-        &geometry,
-        screen,
-    );
+    click(&mut app, mark_x, top, &geometry, screen);
     assert!(app.document.layers()[0].visible);
     assert!(!app.document.layers()[1].visible);
 }
@@ -330,8 +318,8 @@ fn layer_click_after_reorder_without_redraw_ignores_stale_layout() {
     let mut app = App::builtin(RgbaImage::new(4, 4), None);
     press(&mut app, KeyCode::Char('n'));
     press(&mut app, KeyCode::Char('n'));
-    let screen = Rect::new(0, 0, 100, 40);
-    let layout = crate::ui::layout(screen, app.document.layers().len());
+    let layout = standard_layout(100, 40, app.document.layers().len());
+    let screen = layout.screen;
     let geometry = app.geometry(layout.preview);
     render_layers(&mut app, screen);
     let top = layout.layers.y + 1;
@@ -339,22 +327,10 @@ fn layer_click_after_reorder_without_redraw_ignores_stale_layout() {
     app.focus = Focus::Layers;
     press(&mut app, KeyCode::Char('['));
     let revision = app.document.revision();
-    app.mouse_at(
-        MouseEventKind::Down(MouseButton::Left),
-        mark_x,
-        top,
-        &geometry,
-        screen,
-    );
+    click(&mut app, mark_x, top, &geometry, screen);
     assert_eq!(app.document.revision(), revision);
     render_layers(&mut app, screen);
-    app.mouse_at(
-        MouseEventKind::Down(MouseButton::Left),
-        mark_x,
-        top,
-        &geometry,
-        screen,
-    );
+    click(&mut app, mark_x, top, &geometry, screen);
     assert!(!app.document.layers()[1].visible);
     assert!(app.document.layers()[0].visible);
 }
@@ -365,8 +341,8 @@ fn layer_mouse_selects_marks_and_drag_does_not_undo() {
     for _ in 0..3 {
         press(&mut app, KeyCode::Char('n'));
     }
-    let screen = Rect::new(0, 0, 100, 40);
-    let layout = crate::ui::layout(screen, app.document.layers().len());
+    let layout = standard_layout(100, 40, app.document.layers().len());
+    let screen = layout.screen;
     let geometry = app.geometry(layout.preview);
     render_layers(&mut app, screen);
     let top = layout.layers.y + 1;
@@ -374,22 +350,10 @@ fn layer_mouse_selects_marks_and_drag_does_not_undo() {
     let click = MouseEventKind::Down(MouseButton::Left);
     app.mouse_at(click, x, top + 1, &geometry, screen);
     assert_eq!(app.document.selected(), Some(1));
-    app.mouse_at(
-        MouseEventKind::Up(MouseButton::Left),
-        x,
-        top + 1,
-        &geometry,
-        screen,
-    );
+    release(&mut app, x, top + 1, &geometry, screen);
     app.mouse_at(click, x, top + 1, &geometry, screen);
     assert_eq!(app.document.selected(), Some(1));
-    app.mouse_at(
-        MouseEventKind::Up(MouseButton::Left),
-        x,
-        top + 1,
-        &geometry,
-        screen,
-    );
+    release(&mut app, x, top + 1, &geometry, screen);
     assert_eq!(app.document.selected(), None);
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 40)).unwrap();
     let mut renderer = crate::ui::Renderer::default();
@@ -406,23 +370,11 @@ fn layer_mouse_selects_marks_and_drag_does_not_undo() {
     assert_ne!(app.document.revision(), revision);
     let toggled = app.document.revision();
     assert!(app.layer_drag.is_none());
-    app.mouse_at(
-        MouseEventKind::Drag(MouseButton::Left),
-        x,
-        top + 2,
-        &geometry,
-        screen,
-    );
+    drag(&mut app, x, top + 2, &geometry, screen);
     assert_eq!(app.document.layers()[1].name, "Layer 2");
     assert_eq!(app.document.revision(), toggled);
     app.mouse_at(click, x, top, &geometry, screen);
-    app.mouse_at(
-        MouseEventKind::Up(MouseButton::Left),
-        x,
-        top,
-        &geometry,
-        screen,
-    );
+    release(&mut app, x, top, &geometry, screen);
     app.mouse_at(click, x, top, &geometry, screen);
     assert_eq!(app.document.selected(), Some(2));
     let revision = app.document.revision();
@@ -430,13 +382,7 @@ fn layer_mouse_selects_marks_and_drag_does_not_undo() {
     app.mouse_at(drag, x, top + 1, &geometry, screen);
     app.mouse_at(drag, x, top + 2, &geometry, screen);
     // The release after a moved drag redraws so the panel accepts clicks again.
-    assert!(app.mouse_at(
-        MouseEventKind::Up(MouseButton::Left),
-        x,
-        top + 2,
-        &geometry,
-        screen,
-    ));
+    assert!(release(&mut app, x, top + 2, &geometry, screen));
     assert!(app.layer_drag.is_none());
     assert_ne!(app.document.revision(), revision);
     assert_eq!(app.document.layers()[0].name, "Layer 3");
@@ -469,40 +415,16 @@ fn layer_drag_back_to_start_keeps_visibility() {
     press(&mut app, KeyCode::Char('v'));
     press(&mut app, KeyCode::Char('u'));
     let before = app.document.clone();
-    let screen = Rect::new(0, 0, 100, 40);
-    let layout = crate::ui::layout(screen, app.document.layers().len());
+    let layout = standard_layout(100, 40, app.document.layers().len());
+    let screen = layout.screen;
     let geometry = app.geometry(layout.preview);
     render_layers(&mut app, screen);
     let top = layout.layers.y + 1;
     let x = layout.layers.x + 5;
-    app.mouse_at(
-        MouseEventKind::Down(MouseButton::Left),
-        x,
-        top,
-        &geometry,
-        screen,
-    );
-    app.mouse_at(
-        MouseEventKind::Drag(MouseButton::Left),
-        x,
-        top + 1,
-        &geometry,
-        screen,
-    );
-    app.mouse_at(
-        MouseEventKind::Drag(MouseButton::Left),
-        x,
-        top,
-        &geometry,
-        screen,
-    );
-    app.mouse_at(
-        MouseEventKind::Up(MouseButton::Left),
-        x,
-        top,
-        &geometry,
-        screen,
-    );
+    click(&mut app, x, top, &geometry, screen);
+    drag(&mut app, x, top + 1, &geometry, screen);
+    drag(&mut app, x, top, &geometry, screen);
+    release(&mut app, x, top, &geometry, screen);
     crate::document::assert_same_content(&app.document, &before);
     press(&mut app, KeyCode::Char('U'));
     assert!(!app.document.layers()[1].visible);
@@ -512,11 +434,8 @@ fn layer_drag_back_to_start_keeps_visibility() {
 
 #[test]
 fn event_ending_a_moved_layer_drag_is_still_handled() {
-    let mut app = App::builtin(RgbaImage::new(120, 120), None);
-    app.settings = Settings::for_pixels(120, 120);
-    app.refresh(false);
+    let mut app = App::drag_fixture();
     let area = Rect::new(2, 3, 48, 18);
-    app.viewport.zoom = Zoom::In(1);
     app.layer_drag = Some(LayerDrag {
         index: 0,
         moved: true,

@@ -10,7 +10,6 @@ fn edits_during_load_require_confirmation_for_sessions_and_images() {
             let loaded = snapshot(&app);
             let image = temp.path().join("next.png");
             app.request_open(image.clone(), None);
-            let tag = app.open_request.as_ref().unwrap().token;
             app.document.add_layer("Keep".into());
             let outcome = if session_load {
                 IoOutcome::Loaded(Ok(rthid_io::io::Output {
@@ -23,7 +22,7 @@ fn edits_during_load_require_confirmation_for_sessions_and_images() {
                     image: RgbaImage::new(2, 3),
                 }))
             };
-            app.complete(Done::new(tag, std::time::Duration::ZERO, outcome));
+            app.complete(done(&app, outcome));
             let Some(Modal::Confirm { question, .. }) = &app.modal else {
                 panic!("expected confirmation")
             };
@@ -347,8 +346,7 @@ fn key_overlay_yields_to_new_modals() {
 #[test]
 fn reverted_grid_resize_keeps_saved_and_open_snapshots_equal() {
     let area = Rect::new(0, 0, 20, 10);
-    let mut app = App::builtin(RgbaImage::new(240, 240), None);
-    app.settings = Settings::for_pixels(240, 240);
+    let mut app = grid_resize_fixture();
     app.sync(area);
     app.viewport = Viewport {
         zoom: Zoom::In(1),
@@ -358,7 +356,6 @@ fn reverted_grid_resize_keeps_saved_and_open_snapshots_equal() {
     };
     app.record_saved();
     app.request_open("next.png".into(), None);
-    let tag = app.open_request.as_ref().unwrap().token;
     let original = app.settings.clone();
 
     app.settings = Settings::for_pixels(120, 120);
@@ -369,9 +366,8 @@ fn reverted_grid_resize_keeps_saved_and_open_snapshots_equal() {
     assert_eq!((app.viewport.x, app.viewport.y), (180, 180));
     assert!(!app.modified());
     assert!(app.open_request.as_ref().unwrap().state == app.current_state());
-    app.complete(Done::new(
-        tag,
-        std::time::Duration::ZERO,
+    app.complete(done(
+        &app,
         IoOutcome::Opened(Ok(Opened::Image {
             path: "next.png".into(),
             image: RgbaImage::new(1, 1),

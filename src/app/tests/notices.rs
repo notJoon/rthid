@@ -387,7 +387,7 @@ fn saved_keeps_palette_selection_by_name_and_reports_warnings() {
     assert!(app.library.templates.find("Zine").is_some());
     assert_eq!(app.notice(), notice.as_deref());
     assert!(app.notice().unwrap().contains("1 entries skipped"));
-    let yes = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE);
+    let yes = key(KeyCode::Char('y'));
     let effect = preset_confirm
         .handle_key(yes, app.modal_ctx())
         .effect
@@ -430,7 +430,7 @@ fn notices_and_save_blocking_survive_input() {
         assert_eq!(app.notice(), Some("config warning"));
         assert!(app.library.unsaved().is_empty());
         app.handle_key(
-            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
+            key(KeyCode::Char('x')),
             &app.geometry(Rect::new(0, 0, 20, 10)),
         );
         assert_eq!(

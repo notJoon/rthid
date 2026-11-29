@@ -47,6 +47,8 @@ mod session;
 mod settings;
 /// Configuration storage and independent settings templates.
 mod store;
+#[cfg(test)]
+pub(crate) mod test_support;
 /// Screen layout, panels and status line.
 mod ui;
 /// Preview coordinates for Fit, zoom levels and the minimap.

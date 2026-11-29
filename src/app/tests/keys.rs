@@ -207,7 +207,7 @@ fn quit_keys_and_ctrl_chords() {
     press(&mut app, KeyCode::Char('q'));
     assert!(app.quit);
     let mut app = app_at(Setting::Card);
-    let mut release = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE);
+    let mut release = key(KeyCode::Char('q'));
     release.kind = KeyEventKind::Release;
     app.handle_key(release, &app.geometry(test_layout().preview));
     assert!(!app.quit);

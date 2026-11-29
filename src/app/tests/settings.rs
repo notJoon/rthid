@@ -181,10 +181,7 @@ fn rotation_and_flip_report_invalid_dimensions() {
         let mut app = App::builtin(RgbaImage::new(10, 10), None);
         app.settings.dot = 0;
         let settings = app.settings.clone();
-        app.handle_key(
-            KeyEvent::new(code, KeyModifiers::NONE),
-            &app.geometry(Rect::new(0, 0, 20, 10)),
-        );
+        app.handle_key(key(code), &app.geometry(Rect::new(0, 0, 20, 10)));
         assert_eq!(
             app.notice.as_ref().map(|notice| notice.text.as_str()),
             Some("invalid print dimensions")
@@ -200,10 +197,7 @@ fn rejected_arrow_adjustment_keeps_settings_and_reports_the_dimension_error() {
     let settings = app.settings.clone();
     assert!(settings.dimensions(app.source_size()).is_ok());
 
-    app.handle_key(
-        KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
-        &app.geometry(test_layout().preview),
-    );
+    app.handle_key(key(KeyCode::Right), &app.geometry(test_layout().preview));
 
     assert!(app.settings == settings);
     assert_eq!(app.notice(), Some("grid exceeds four million dots"));
@@ -219,7 +213,7 @@ fn rejected_parameter_reset_keeps_settings_and_reports_the_dimension_error() {
     assert!(settings.dimensions(app.source_size()).is_ok());
 
     app.handle_key(
-        KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE),
+        key(KeyCode::Char('d')),
         &app.geometry(test_layout().preview),
     );
 
@@ -236,10 +230,7 @@ fn rejected_dropdown_choice_closes_and_reports_the_dimension_error() {
     assert!(settings.dimensions(app.source_size()).is_ok());
 
     for code in [KeyCode::Enter, KeyCode::Up, KeyCode::Enter] {
-        app.handle_key(
-            KeyEvent::new(code, KeyModifiers::NONE),
-            &app.geometry(test_layout().preview),
-        );
+        app.handle_key(key(code), &app.geometry(test_layout().preview));
     }
 
     assert!(app.settings == settings);
@@ -300,10 +291,7 @@ fn mass_toggle_builds_rgb_and_redraws_without_rebuilding_grid() {
         let area = test_layout().preview;
         app.sync(area);
         let grid_version = app.grid_cache.grid_version();
-        app.handle_key(
-            KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
-            &app.geometry(area),
-        );
+        app.handle_key(key(KeyCode::Char('a')), &app.geometry(area));
         assert_eq!(app.view, View::Mass);
         assert!(app.sync(area));
         assert_eq!(app.grid_cache.grid_version(), grid_version);
@@ -513,10 +501,7 @@ fn mass_minimap_toggle_preserves_grid_and_visibility() {
         assert!(app.sync(area));
         let before = versions(&app);
         for enabled in [false, true] {
-            app.handle_key(
-                KeyEvent::new(KeyCode::Char('M'), KeyModifiers::NONE),
-                &app.geometry(area),
-            );
+            app.handle_key(key(KeyCode::Char('M')), &app.geometry(area));
             assert_eq!(app.mass_minimap, enabled);
             assert!(!app.sync(area));
             assert_eq!(versions(&app), before);
@@ -845,12 +830,9 @@ fn reset_only_redithers_changed_values_and_preserves_pending_changes() {
     let mut app = app_at(Setting::Card);
     press(&mut app, KeyCode::Char('r'));
     assert!(!press(&mut app, KeyCode::Char('d')));
+    app.handle_key(key(KeyCode::Right), &app.geometry(test_layout().preview));
     app.handle_key(
-        KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
-        &app.geometry(test_layout().preview),
-    );
-    app.handle_key(
-        KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE),
+        key(KeyCode::Char('d')),
         &app.geometry(test_layout().preview),
     );
     let version = versions(&app);

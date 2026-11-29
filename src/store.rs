@@ -655,6 +655,12 @@ mod tests {
         Change::UpsertTemplate(Template::capture(name.into(), &Settings::default()))
     }
 
+    fn config_file() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        (dir, path)
+    }
+
     #[test]
     fn algorithm_names_match_the_file_format() {
         let names = [
@@ -887,8 +893,7 @@ mod tests {
 
     #[test]
     fn empty_and_versionless_files_accept_saves() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
+        let (_dir, path) = config_file();
         let change = template("Saved");
         for text in ["", " \n\t", "[[template]]\nname = 'Existing'\n"] {
             fs::write(&path, text).unwrap();
@@ -905,8 +910,7 @@ mod tests {
 
     #[test]
     fn stale_instances_merge_named_edits() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
+        let (_dir, path) = config_file();
         for presets in [true, false] {
             let upsert = |name: &str, color: &str| {
                 if presets {
@@ -967,8 +971,7 @@ mod tests {
 
     #[test]
     fn unrelated_saves_preserve_raw_entries_and_unknown_keys() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
+        let (_dir, path) = config_file();
         let original = "version = 1\nunknown = { enabled = true }\n[[palette]]\nname = 'Bad'\ncolors = 42\n[[palette]]\nname = 'Good'\ncolors = ['#fff']\n[[template]]\nname = 'Broken'\nalgorithm = 'future'\n";
         fs::write(&path, original).unwrap();
         let skipped = load(&path);
@@ -997,8 +1000,7 @@ mod tests {
 
     #[test]
     fn save_rechecks_current_file_and_recovers_after_repair() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
+        let (_dir, path) = config_file();
         let change = template("Zine");
         save(&path, Duration::from_secs(1), &[]).unwrap();
         for text in ["version = [", "version = 2\n"] {
@@ -1015,8 +1017,7 @@ mod tests {
 
     #[test]
     fn invalid_entries_are_skipped_individually() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
+        let (_dir, path) = config_file();
         for kind in ["palette", "template"] {
             for entry in [
                 "name = 'Bad'\ncolors = ['oops']".to_owned(),
@@ -1043,8 +1044,7 @@ mod tests {
 
     #[test]
     fn malformed_and_future_files_block_saving() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
+        let (dir, path) = config_file();
         fs::write(&path, "version = [").unwrap();
         let loaded = load(&path);
         assert_eq!(loaded.palettes, Palettes::builtin());

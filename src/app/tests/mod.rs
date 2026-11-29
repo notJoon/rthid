@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     modal::PATH_MAX_CHARS,
     settings::{BUSINESS_CARD, Dither, Rotation, Templates},
+    test_support::{click, drag, key, release, test_layout as standard_layout},
     ui::Layout,
 };
 use ratatui::layout::Rect;
@@ -121,10 +122,7 @@ fn versions(app: &App) -> (u64, u64) {
 // Compares build versions after applying the key.
 fn press(app: &mut App, code: KeyCode) -> bool {
     let before = versions(app);
-    app.handle_key(
-        KeyEvent::new(code, KeyModifiers::NONE),
-        &app.geometry(test_layout().preview),
-    );
+    app.handle_key(key(code), &app.geometry(test_layout().preview));
     app.sync(test_layout().preview);
     before != versions(app)
 }
@@ -139,6 +137,12 @@ fn select(app: &mut App, setting: Setting) {
 fn app_at(setting: Setting) -> App {
     let mut app = App::builtin(RgbaImage::new(4, 4), None);
     select(&mut app, setting);
+    app
+}
+
+fn grid_resize_fixture() -> App {
+    let mut app = App::builtin(RgbaImage::new(240, 240), None);
+    app.settings = Settings::for_pixels(240, 240);
     app
 }
 

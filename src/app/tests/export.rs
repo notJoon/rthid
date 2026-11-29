@@ -217,10 +217,7 @@ fn export_jobs_protect_the_destination_and_retain_errors_until_success() {
     assert!(app.export_result().is_err());
     let grid_version = app.grid_cache.grid.version();
     for code in [KeyCode::Char('r'), KeyCode::Char('q'), KeyCode::Char('y')] {
-        app.handle_key(
-            KeyEvent::new(code, KeyModifiers::NONE),
-            &app.geometry(test_layout().preview),
-        );
+        app.handle_key(key(code), &app.geometry(test_layout().preview));
     }
     assert!(app.quit);
     assert_eq!(app.grid_cache.grid.version(), grid_version);

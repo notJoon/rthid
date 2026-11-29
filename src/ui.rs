@@ -1203,7 +1203,10 @@ fn status(app: &App, geometry: &viewport::PreviewGeometry, report: PreviewReport
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::{BUSINESS_CARD, Dither, Preset, Template};
+    use crate::{
+        settings::{BUSINESS_CARD, Dither, Preset, Template},
+        test_support::{click, drag, key, test_layout},
+    };
     use image::RgbaImage;
     use ratatui::{
         Terminal, TerminalOptions, Viewport,
@@ -1237,10 +1240,7 @@ mod tests {
                 .panel
                 .selected_row(screen.parameters, Some(&Block::bordered()), &GROUP_LENS)
                 .unwrap();
-            app.handle_key(
-                KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
-                &app.geometry(screen.preview),
-            );
+            app.handle_key(key(KeyCode::Enter), &app.geometry(screen.preview));
             let modal = app.modal.as_ref().unwrap();
             let popup = modal.layout(anchor, screen.screen, &app.modal_ctx()).dialog;
             assert_eq!(popup.y, anchor.bottom());
@@ -1276,7 +1276,7 @@ mod tests {
         let mut app = App::builtin(RgbaImage::new(16, 16), None);
         let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
         let mut renderer = Renderer::default();
-        let screen = layout(Rect::new(0, 0, 100, 40), 0);
+        let screen = test_layout(100, 40, 0);
         let geometry = app.geometry(screen.preview);
         app.brush_on = true;
         app.handle_key(
@@ -1287,10 +1287,7 @@ mod tests {
         app.brush_on = false;
         assert!(!draw_text(&mut terminal, &app, &mut renderer).contains("Brush: Burn"));
         app.document.add_layer(app.document.next_layer_name());
-        app.handle_key(
-            KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE),
-            &geometry,
-        );
+        app.handle_key(key(KeyCode::Char('q')), &geometry);
         draw_text(&mut terminal, &app, &mut renderer);
         let area = app
             .modal
@@ -1324,7 +1321,7 @@ mod tests {
         }
         let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
         let mut renderer = Renderer::default();
-        let regions = layout(Rect::new(0, 0, 100, 40), 12);
+        let regions = test_layout(100, 40, 12);
         for focus in [
             Focus::Preview,
             Focus::Parameters,
@@ -1379,7 +1376,7 @@ mod tests {
             ["Mode  Dodge", "Radius  16 px", "Strength  20%"]
         );
         app.focus = Focus::Brush;
-        let geometry = app.geometry(layout(Rect::new(0, 0, 100, 40), 0).preview);
+        let geometry = app.geometry(test_layout(100, 40, 0).preview);
         assert_eq!(brush_group(&app).0.to_string(), "Brush");
         app.brush.radius = 24;
         app.brush.strength = 25;
@@ -1437,7 +1434,7 @@ mod tests {
     #[test]
     fn layer_hints_follow_source_history_row_and_modal_state() {
         let mut app = hint_fixture(HintState::LayerRedo);
-        let geometry = app.geometry(layout(Rect::new(0, 0, 100, 40), 0).preview);
+        let geometry = app.geometry(test_layout(100, 40, 0).preview);
         for focus in [
             Focus::Preview,
             Focus::Parameters,
@@ -1504,7 +1501,7 @@ mod tests {
             (HintState::Layer, true),
         ] {
             let app = hint_fixture(state);
-            let screen = layout(Rect::new(0, 0, 100, 40), app.document.layers().len());
+            let screen = test_layout(100, 40, app.document.layers().len());
             assert_eq!(
                 hints(&app, &app.geometry(screen.preview)).contains(&ListPicker::MOVE),
                 shown,
@@ -1672,10 +1669,7 @@ mod tests {
             HintState::Header | HintState::CollapsedHeader => {
                 app.panel.select(Row::Header(1), &GROUP_LENS);
                 if matches!(state, HintState::CollapsedHeader) {
-                    app.panel.handle_key(
-                        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
-                        &GROUP_LENS,
-                    );
+                    app.panel.handle_key(key(KeyCode::Enter), &GROUP_LENS);
                 }
             }
             HintState::DiffusionSkip => {
@@ -1773,7 +1767,7 @@ mod tests {
     fn named_keys(text: &str) -> Vec<ratatui::crossterm::event::KeyEvent> {
         use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
 
-        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let key = |code| key(code);
         if text == "any other key" {
             return vec![key(KeyCode::Esc)];
         }
@@ -1847,12 +1841,10 @@ mod tests {
     }
 
     fn key_changes(state: HintState, key: ratatui::crossterm::event::KeyEvent) -> bool {
-        use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
-
         let mut app = hint_fixture(state);
         let mut terminal = Terminal::new(TestBackend::new(80, 30)).unwrap();
         let mut renderer = Renderer::default();
-        let screen = layout(Rect::new(0, 0, 80, 30), 0);
+        let screen = test_layout(80, 30, 0);
         app.sync(screen.preview);
         if matches!(state, HintState::OverflowPreview) {
             let geometry = app.geometry(screen.preview);
@@ -1863,24 +1855,21 @@ mod tests {
             && let Some(modal) = &mut app.modal
             && let Some(input) = modal.text_input_mut()
         {
-            input.handle_key(KeyEvent::new(
-                if key.code == KeyCode::Right {
-                    KeyCode::Left
-                } else {
-                    KeyCode::Home
-                },
-                KeyModifiers::NONE,
-            ));
+            input.handle_key(crate::test_support::key(if key.code == KeyCode::Right {
+                KeyCode::Left
+            } else {
+                KeyCode::Home
+            }));
         }
         app.record_saved();
-        let before = snapshot(&mut app, &mut terminal, &mut renderer);
+        let before = draw_snapshot(&mut app, &mut terminal, &mut renderer);
         let geometry = app.geometry(screen.preview);
         app.handle_key(key, &geometry);
         app.record_saved();
-        before != snapshot(&mut app, &mut terminal, &mut renderer)
+        before != draw_snapshot(&mut app, &mut terminal, &mut renderer)
     }
 
-    fn snapshot(
+    fn draw_snapshot(
         app: &mut App,
         terminal: &mut Terminal<TestBackend>,
         renderer: &mut Renderer,
@@ -1898,7 +1887,7 @@ mod tests {
     fn every_advertised_key_changes_the_representative_state() {
         for &state in HINT_STATES {
             let mut source = hint_fixture(state);
-            let screen = layout(Rect::new(0, 0, 80, 30), 0);
+            let screen = test_layout(80, 30, 0);
             source.sync(screen.preview);
             let state_hints = state_hints(&source, &screen);
             for hint in state_hints {
@@ -1926,7 +1915,7 @@ mod tests {
                 .flat_map(|(_, hints)| hints.iter().flat_map(|hint| named_keys(hint.key)))
                 .collect();
             for code in ['+', '=', '-', '0', 'm', 'M', 'n', 'u', 'U'] {
-                assert!(keys.contains(&KeyEvent::new(KeyCode::Char(code), KeyModifiers::NONE)));
+                assert!(keys.contains(&key(KeyCode::Char(code))));
             }
             for key in named_keys("Ctrl+Z Ctrl+Y") {
                 assert!(keys.contains(&key));
@@ -1935,8 +1924,8 @@ mod tests {
                 KeyCode::Char('Z'),
                 KeyModifiers::CONTROL | KeyModifiers::SHIFT,
             )));
-            assert!(!keys.contains(&KeyEvent::new(KeyCode::Left, KeyModifiers::NONE)));
-            assert!(!keys.contains(&KeyEvent::new(KeyCode::Char('H'), KeyModifiers::NONE)));
+            assert!(!keys.contains(&key(KeyCode::Left)));
+            assert!(!keys.contains(&key(KeyCode::Char('H'))));
         }
     }
 
@@ -1964,17 +1953,15 @@ mod tests {
 
     #[test]
     fn changed_keys_are_advertised_outside_dialogs() {
-        use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
-
         let keys = ('!'..='~')
-            .map(|c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))
+            .map(|c| key(KeyCode::Char(c)))
             .chain(named_keys("Space Enter Esc Tab arrows"));
         for &state in HINT_STATES {
             let mut app = hint_fixture(state);
             if app.modal.is_some() {
                 continue;
             }
-            let screen = layout(Rect::new(0, 0, 80, 30), 0);
+            let screen = test_layout(80, 30, 0);
             app.sync(screen.preview);
             let advertised: Vec<_> = state_hints(&app, &screen)
                 .iter()
@@ -2013,8 +2000,6 @@ mod tests {
 
     #[test]
     fn key_overlay_clips_on_a_tiny_screen_and_captures_input() {
-        use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
-
         let mut app = hint_fixture(HintState::Keys);
         let mut renderer = Renderer::default();
         let mut terminal = Terminal::new(TestBackend::new(36, 6)).unwrap();
@@ -2023,29 +2008,26 @@ mod tests {
         assert!(before.contains("Esc: close"));
         let geometry = app.geometry(layout(terminal.size().unwrap(), 0).preview);
         let view = app.view;
-        app.handle_key(
-            KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
-            &geometry,
-        );
+        app.handle_key(key(KeyCode::Char(' ')), &geometry);
         assert_eq!(app.view, view);
         assert_eq!(draw_text(&mut terminal, &app, &mut renderer), before);
-        let screen = Rect::new(0, 0, 80, 30);
-        let screen_layout = layout(screen, 0);
+        let screen_layout = test_layout(80, 30, 0);
+        let screen = screen_layout.screen;
         let geometry = app.geometry(screen_layout.preview);
         app.focus = Focus::Preview;
         let selected = app.panel.selected(&GROUP_LENS);
-        assert!(!app.mouse_at(
-            MouseEventKind::Down(MouseButton::Left),
+        assert!(!click(
+            &mut app,
             screen_layout.parameters.x + 2,
             screen_layout.parameters.y + 3,
             &geometry,
-            screen,
+            screen
         ));
         assert_eq!(app.focus, Focus::Preview);
         assert_eq!(app.panel.selected(&GROUP_LENS), selected);
         assert!(app.keys_open);
         app.set_notice("notice".into());
-        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &geometry);
+        app.handle_key(key(KeyCode::Esc), &geometry);
         assert!(!app.keys_open);
         assert!(app.notice().is_none());
     }
@@ -2105,8 +2087,6 @@ mod tests {
 
     #[test]
     fn key_overlay_scroll_reaches_last_entry_in_all_view() {
-        use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
-
         let mut app = hint_fixture(HintState::Keys);
         app.keys_all = true;
         let mut renderer = Renderer::default();
@@ -2118,7 +2098,7 @@ mod tests {
         assert!(main_hints(&app, &geometry).contains(&Hint::new("Down/j", "scroll down")));
         assert!(!main_hints(&app, &geometry).contains(&Hint::new("Up/k", "scroll up")));
         for _ in 0..50 {
-            app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &geometry);
+            app.handle_key(key(KeyCode::Down), &geometry);
         }
         let after = draw_text(&mut terminal, &app, &mut renderer);
         assert!(after.contains("Mouse: dialogs"));
@@ -2131,31 +2111,19 @@ mod tests {
             app.keys_scroll,
             key_help_scroll_max(&app, geometry.area.height)
         );
-        app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), &geometry);
+        app.handle_key(key(KeyCode::Up), &geometry);
         assert_eq!(
             app.keys_scroll,
             key_help_scroll_max(&app, geometry.area.height) - 1
         );
         for _ in 0..50 {
-            app.handle_key(
-                KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE),
-                &geometry,
-            );
+            app.handle_key(key(KeyCode::Char('k')), &geometry);
         }
         assert_eq!(app.keys_scroll, 0);
-        app.handle_key(
-            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
-            &geometry,
-        );
+        app.handle_key(key(KeyCode::Char('j')), &geometry);
         assert_eq!(app.keys_scroll, 1);
-        app.handle_key(
-            KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE),
-            &geometry,
-        );
-        app.handle_key(
-            KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE),
-            &geometry,
-        );
+        app.handle_key(key(KeyCode::Char('?')), &geometry);
+        app.handle_key(key(KeyCode::Char('?')), &geometry);
         assert_eq!(app.keys_scroll, 0);
         let large = app.geometry(layout(Rect::new(0, 0, 120, 70), 0).preview);
         assert_eq!(
@@ -2208,8 +2176,6 @@ mod tests {
 
     #[test]
     fn key_overlay_toggles_views_resets_scroll_and_reopens_focused() {
-        use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
-
         let mut app = hint_fixture(HintState::Keys);
         app.focus = Focus::Layers;
         let geometry = app.geometry(layout(Rect::new(0, 0, 120, 12), 0).preview);
@@ -2219,10 +2185,7 @@ mod tests {
         let focused_max = key_help_scroll_max(&app, geometry.area.height);
         for all in [true, false] {
             app.keys_scroll = 3;
-            app.handle_key(
-                KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE),
-                &geometry,
-            );
+            app.handle_key(key(KeyCode::Char('?')), &geometry);
             assert!(app.keys_open);
             assert_eq!(app.keys_all, all);
             assert_eq!(app.keys_scroll, 0);
@@ -2241,16 +2204,10 @@ mod tests {
                 assert_eq!(right.sections, KEY_HELP_RIGHT);
             }
         }
-        app.handle_key(
-            KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE),
-            &geometry,
-        );
-        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &geometry);
+        app.handle_key(key(KeyCode::Char('?')), &geometry);
+        app.handle_key(key(KeyCode::Esc), &geometry);
         assert!(!app.keys_open);
-        app.handle_key(
-            KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE),
-            &geometry,
-        );
+        app.handle_key(key(KeyCode::Char('?')), &geometry);
         assert!(app.keys_open);
         assert!(!app.keys_all);
         assert_eq!(app.keys_scroll, 0);
@@ -2266,10 +2223,8 @@ mod tests {
 
     #[test]
     fn question_mark_stays_text_inside_a_dialog() {
-        use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
-
         let mut app = hint_fixture(HintState::OpenFile);
-        let screen = layout(Rect::new(0, 0, 80, 30), 0);
+        let screen = test_layout(80, 30, 0);
         let before = app
             .modal
             .as_mut()
@@ -2279,10 +2234,7 @@ mod tests {
             .text()
             .to_owned();
         let geometry = app.geometry(screen.preview);
-        app.handle_key(
-            KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE),
-            &geometry,
-        );
+        app.handle_key(key(KeyCode::Char('?')), &geometry);
         assert!(!app.keys_open);
         assert_eq!(
             app.modal.as_mut().unwrap().text_input_mut().unwrap().text(),
@@ -2292,7 +2244,7 @@ mod tests {
 
     #[test]
     fn narrow_help_keeps_dialog_escape_and_panel_change() {
-        let screen = layout(Rect::new(0, 0, 80, 30), 0);
+        let screen = test_layout(80, 30, 0);
         for state in [
             HintState::OpenFile,
             HintState::Presets,
@@ -2384,25 +2336,19 @@ mod tests {
                 geometry.target.right() - 2,
                 geometry.target.y + geometry.target.height / 2,
             );
-            assert!(!app.mouse_at(
-                MouseEventKind::Down(MouseButton::Left),
-                start.0,
-                start.1,
-                &geometry,
-                layout.screen,
-            ));
+            assert!(!click(&mut app, start.0, start.1, &geometry, layout.screen));
             let start_x = geometry.origin.0;
             // Frame 0 is the full first draw; the budget covers frames 1..=FRAMES.
             let (mut first_bytes, mut first_writes) = (0, 0);
             for frame in 0..=FRAMES {
                 if frame > 0 {
                     let geometry = app.geometry(layout.preview);
-                    assert!(app.mouse_at(
-                        MouseEventKind::Drag(MouseButton::Left),
+                    assert!(drag(
+                        &mut app,
                         start.0 - frame as u16 * u16::from(k),
                         start.1,
                         &geometry,
-                        layout.screen,
+                        layout.screen
                     ));
                     assert_eq!(
                         app.geometry(layout.preview).origin.0,
@@ -3011,10 +2957,7 @@ mod tests {
         app.settings.tone.brightness = 0.1;
         app.settings.tone.contrast = 0.1;
         app.panel.select(Row::Header(2), &GROUP_LENS);
-        app.panel.handle_key(
-            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
-            &GROUP_LENS,
-        );
+        app.panel.handle_key(key(KeyCode::Enter), &GROUP_LENS);
         app.panel.select(Row::Item(0), &GROUP_LENS);
         let mut terminal = Terminal::new(TestBackend::new(80, 32)).unwrap();
         let text = draw_text(&mut terminal, &app, &mut renderer);
@@ -3029,10 +2972,7 @@ mod tests {
         let mut app = App::empty();
         for group in [1, 0] {
             app.panel.select(Row::Header(group), &GROUP_LENS);
-            app.panel.handle_key(
-                KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
-                &GROUP_LENS,
-            );
+            app.panel.handle_key(key(KeyCode::Enter), &GROUP_LENS);
             assert!(app.panel.is_collapsed(group));
         }
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
@@ -3053,7 +2993,7 @@ mod tests {
     }
     #[test]
     fn open_dialog_keeps_path_above_scrolled_entries() {
-        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use ratatui::crossterm::event::KeyCode;
         use rthid_io::dir::Entry;
         let mut app = App::empty();
         app.modal = Some(Modal::open_file("/images".into(), 1));
@@ -3072,10 +3012,7 @@ mod tests {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             let layout = layout(terminal.size().unwrap(), 0);
             for _ in 0..20 {
-                app.handle_key(
-                    KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
-                    &app.geometry(layout.preview),
-                );
+                app.handle_key(key(KeyCode::Down), &app.geometry(layout.preview));
             }
             terminal
                 .draw(|frame| draw(frame, &app, &layout, &mut renderer))
@@ -3099,14 +3036,14 @@ mod tests {
 
     #[test]
     fn setting_list_keeps_scroll_offset_when_moving_within_visible_rows() {
-        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use ratatui::crossterm::event::KeyCode;
 
         let mut renderer = Renderer::default();
         let mut app = App::builtin(RgbaImage::new(4, 4), None);
         let mut terminal = Terminal::new(TestBackend::new(60, 15)).unwrap();
         for _ in 0..15 {
             app.handle_key(
-                KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+                key(KeyCode::Down),
                 &app.geometry(layout(terminal.size().unwrap(), 0).preview),
             );
             terminal
@@ -3131,7 +3068,7 @@ mod tests {
         };
         assert_eq!(first_panel_row(&terminal), "▾ Tone");
         app.handle_key(
-            KeyEvent::new(KeyCode::Up, KeyModifiers::NONE),
+            key(KeyCode::Up),
             &app.geometry(layout(terminal.size().unwrap(), 0).preview),
         );
         let text = draw_text(&mut terminal, &app, &mut renderer);

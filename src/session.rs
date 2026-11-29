@@ -753,6 +753,17 @@ mod tests {
     use crate::settings::{BUSINESS_CARD, Dither, Palette};
     use image::{GrayImage, Rgba};
 
+    fn read_err(dir: &Path) -> String {
+        read(dir).err().unwrap().to_string()
+    }
+
+    fn edit_manifest(dir: &Path, edit: impl FnOnce(&mut Manifest)) {
+        let path = dir.join("manifest.toml");
+        let mut manifest = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        edit(&mut manifest);
+        fs::write(path, toml::to_string(&manifest).unwrap()).unwrap();
+    }
+
     #[test]
     fn route_recognizes_session_directories() {
         let temp = tempfile::tempdir().unwrap();
@@ -985,11 +996,9 @@ mod tests {
         fs::write(temp.path().join("source-4294967295.png"), b"stray").unwrap();
         let link = temp.path().join("exposure-4294967296-0.png");
         std::os::unix::fs::symlink(&outside, &link).unwrap();
-        let manifest_path = temp.path().join("manifest.toml");
-        let mut manifest: Manifest =
-            toml::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
-        manifest.layers[0].exposure = Some("exposure-4294967295-0.png".into());
-        fs::write(manifest_path, toml::to_string(&manifest).unwrap()).unwrap();
+        edit_manifest(temp.path(), |manifest| {
+            manifest.layers[0].exposure = Some("exposure-4294967295-0.png".into());
+        });
         write(temp.path(), fixture()).unwrap();
         assert_eq!(fs::read(outside).unwrap(), b"keep");
         assert!(temp.path().join("exposure-4294967297-0.png").exists());
@@ -1073,7 +1082,7 @@ mod tests {
                 error.contains("manifest.toml") && error.contains(message),
                 "{error}"
             );
-            let read_error = read(temp.path()).err().unwrap().to_string();
+            let read_error = read_err(temp.path());
             assert!(read_error.contains(message), "{read_error}");
             assert_eq!(fs::read_to_string(&path).unwrap(), text);
             let mut after: Vec<_> = fs::read_dir(temp.path())
@@ -1158,7 +1167,7 @@ mod tests {
         let manifest = temp.path().join("manifest.toml");
         fs::create_dir(&manifest).unwrap();
         let expected = format!("not a regular file: {}", manifest.display());
-        assert_eq!(read(temp.path()).err().unwrap().to_string(), expected);
+        assert_eq!(read_err(temp.path()), expected);
         assert_eq!(
             write(temp.path(), fixture()).unwrap_err().to_string(),
             expected
@@ -1173,7 +1182,7 @@ mod tests {
         let mut source = fixture().source;
         source.put_pixel(0, 0, Rgba([1; 4]));
         source.save(path).unwrap();
-        let error = read(temp.path()).err().unwrap().to_string();
+        let error = read_err(temp.path());
         assert!(error.contains("session copy was modified outside rthid"));
         assert!(error.contains("reopen the original image"));
     }
@@ -1257,8 +1266,6 @@ mod tests {
     fn rejects_invalid_layer_names_and_too_many_layers() {
         let temp = tempfile::tempdir().unwrap();
         write(temp.path(), fixture()).unwrap();
-        let path = temp.path().join("manifest.toml");
-        let text = fs::read_to_string(&path).unwrap();
         for name in [
             "".to_owned(),
             " ".into(),
@@ -1266,16 +1273,8 @@ mod tests {
             "a\nb".into(),
             "a\u{7f}b".into(),
         ] {
-            let mut manifest: Manifest = toml::from_str(&text).unwrap();
-            manifest.layers[0].name = name;
-            fs::write(&path, toml::to_string(&manifest).unwrap()).unwrap();
-            assert!(
-                read(temp.path())
-                    .err()
-                    .unwrap()
-                    .to_string()
-                    .contains("layer")
-            );
+            edit_manifest(temp.path(), |manifest| manifest.layers[0].name = name);
+            assert!(read_err(temp.path()).contains("layer"));
         }
         let mut oversized = fixture();
         for _ in 0..257 {
@@ -1287,16 +1286,16 @@ mod tests {
                 .to_string()
                 .contains("256")
         );
-        let mut manifest: Manifest = toml::from_str(&text).unwrap();
-        manifest.layers = (0..257)
-            .map(|_| FileLayer {
-                name: "Layer".into(),
-                visible: true,
-                exposure: None,
-            })
-            .collect();
-        fs::write(&path, toml::to_string(&manifest).unwrap()).unwrap();
-        assert!(read(temp.path()).err().unwrap().to_string().contains("256"));
+        edit_manifest(temp.path(), |manifest| {
+            manifest.layers = (0..257)
+                .map(|_| FileLayer {
+                    name: "Layer".into(),
+                    visible: true,
+                    exposure: None,
+                })
+                .collect();
+        });
+        assert!(read_err(temp.path()).contains("256"));
     }
 
     #[test]
@@ -1311,10 +1310,9 @@ mod tests {
         ] {
             fs::write(temp.path().join(name), b"stray").unwrap();
         }
-        let path = temp.path().join("manifest.toml");
-        let mut manifest: Manifest = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-        manifest.layers[0].exposure = Some("exposure-12-0.png".into());
-        fs::write(path, toml::to_string(&manifest).unwrap()).unwrap();
+        edit_manifest(temp.path(), |manifest| {
+            manifest.layers[0].exposure = Some("exposure-12-0.png".into());
+        });
         write(temp.path(), fixture()).unwrap();
         assert_eq!(
             exposure_files(temp.path()),
@@ -1420,24 +1418,12 @@ mod tests {
         let dir = temp.path();
         for text in ["version = 2", "[broken", "version = 1"] {
             fs::write(dir.join("manifest.toml"), text).unwrap();
-            assert!(
-                read(dir)
-                    .err()
-                    .unwrap()
-                    .to_string()
-                    .contains("manifest.toml")
-            );
+            assert!(read_err(dir).contains("manifest.toml"));
         }
         fs::remove_file(dir.join("manifest.toml")).unwrap();
         write(dir, fixture()).unwrap();
         fs::remove_file(dir.join("source-1.png")).unwrap();
-        assert!(
-            read(dir)
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("source-1.png")
-        );
+        assert!(read_err(dir).contains("source-1.png"));
     }
 
     #[test]
@@ -1449,30 +1435,12 @@ mod tests {
         for size in [(1, 1), (68, 65)] {
             let image: ImageBuffer<Luma<u16>, Vec<u16>> = ImageBuffer::new(size.0, size.1);
             image.save(&layer).unwrap();
-            assert!(
-                read(dir)
-                    .err()
-                    .unwrap()
-                    .to_string()
-                    .contains("exposure-1-0.png")
-            );
+            assert!(read_err(dir).contains("exposure-1-0.png"));
         }
         GrayImage::new(67, 65).save(&layer).unwrap();
-        assert!(
-            read(dir)
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("16 bit grayscale")
-        );
+        assert!(read_err(dir).contains("16 bit grayscale"));
         fs::remove_file(&layer).unwrap();
-        assert!(
-            read(dir)
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("exposure-1-0.png")
-        );
+        assert!(read_err(dir).contains("exposure-1-0.png"));
     }
 
     #[test]
@@ -1487,7 +1455,7 @@ mod tests {
             fs::copy(&path, &outside).unwrap();
             fs::remove_file(&path).unwrap();
             std::os::unix::fs::symlink(&outside, &path).unwrap();
-            let error = read(&dir).err().unwrap().to_string();
+            let error = read_err(&dir);
             assert!(error.contains("session files must not be symlinks"));
             assert!(error.contains(name));
         }
@@ -1537,13 +1505,7 @@ mod tests {
             let mut value: toml::Value = toml::from_str(&text).unwrap();
             value[field] = bad;
             fs::write(&path, toml::to_string(&value).unwrap()).unwrap();
-            assert!(
-                read(temp.path())
-                    .err()
-                    .unwrap()
-                    .to_string()
-                    .contains("manifest.toml")
-            );
+            assert!(read_err(temp.path()).contains("manifest.toml"));
         }
     }
 }

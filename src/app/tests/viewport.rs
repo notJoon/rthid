@@ -51,10 +51,7 @@ fn pan_keys_use_pixels_and_visible_pages() {
             KeyCode::Char('+'),
             KeyCode::Char('-'),
         ] {
-            app.handle_key(
-                KeyEvent::new(code, KeyModifiers::NONE),
-                &app.geometry(Rect::default()),
-            );
+            app.handle_key(key(code), &app.geometry(Rect::default()));
         }
     }
 }
@@ -90,8 +87,7 @@ fn sync_clamps_after_layout_and_grid_changes() {
 #[test]
 fn grid_resize_preserves_the_relative_view_center() {
     let area = Rect::new(0, 0, 20, 10);
-    let mut app = App::builtin(RgbaImage::new(240, 240), None);
-    app.settings = Settings::for_pixels(240, 240);
+    let mut app = grid_resize_fixture();
     app.viewport = Viewport {
         zoom: Zoom::In(1),
         x: 180,
@@ -112,8 +108,7 @@ fn grid_resize_preserves_the_relative_view_center() {
 #[test]
 fn grid_resize_then_pan_before_sync_uses_the_resized_viewport() {
     let area = Rect::new(0, 0, 20, 10);
-    let mut app = App::builtin(RgbaImage::new(240, 240), None);
-    app.settings = Settings::for_pixels(240, 240);
+    let mut app = grid_resize_fixture();
     app.sync(area);
     app.viewport = Viewport {
         zoom: Zoom::In(1),
@@ -125,10 +120,7 @@ fn grid_resize_then_pan_before_sync_uses_the_resized_viewport() {
     app.set_settings(Settings::for_pixels(120, 120), app.view)
         .unwrap();
     app.focus = Focus::Preview;
-    app.handle_key(
-        KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
-        &app.geometry(area),
-    );
+    app.handle_key(key(KeyCode::Right), &app.geometry(area));
 
     assert_eq!((app.viewport.x, app.viewport.y), (86, 85));
 }
@@ -158,7 +150,7 @@ fn rotation_and_flip_keep_the_same_image_point_centered() {
             .unwrap()
     };
     let press_at = |app: &mut App, code| {
-        app.handle_key(KeyEvent::new(code, KeyModifiers::NONE), &app.geometry(area));
+        app.handle_key(key(code), &app.geometry(area));
         app.sync(area);
     };
     let start = (app.viewport.x, app.viewport.y);
@@ -194,8 +186,7 @@ fn rotation_and_flip_keep_the_same_image_point_centered() {
 #[test]
 fn grid_resize_does_not_drift_or_forget_a_fitted_center() {
     let area = Rect::new(0, 0, 20, 10);
-    let mut app = App::builtin(RgbaImage::new(240, 240), None);
-    app.settings = Settings::for_pixels(240, 240);
+    let mut app = grid_resize_fixture();
     app.viewport = Viewport {
         zoom: Zoom::In(1),
         x: 181,
@@ -357,41 +348,43 @@ fn minimap_drag_centers_after_leaving_map() {
         (0, 0),
     ] {
         let geometry = app.geometry(area);
-        assert!(app.mouse_at(
-            MouseEventKind::Down(MouseButton::Left),
+        assert!(click(
+            &mut app,
             map.x + 4,
             map.y + 1,
             &geometry,
-            test_layout().screen,
+            test_layout().screen
         ));
         let centered = (app.viewport.x, app.viewport.y);
-        assert!(!app.mouse_at(
-            MouseEventKind::Drag(MouseButton::Left),
+        let geometry = app.geometry(area);
+        assert!(!drag(
+            &mut app,
             outside.0,
             outside.1,
-            &app.geometry(area),
-            test_layout().screen,
+            &geometry,
+            test_layout().screen
         ));
         assert_eq!((app.viewport.x, app.viewport.y), centered);
         let point = (map.right() - 1, map.bottom() - 1);
         let geometry = app.geometry(area);
         let mut expected = app.viewport;
         expected.center_on_minimap(point, &geometry);
-        assert!(app.mouse_at(
-            MouseEventKind::Drag(MouseButton::Left),
+        assert!(drag(
+            &mut app,
             point.0,
             point.1,
             &geometry,
-            test_layout().screen,
+            test_layout().screen
         ));
         assert_eq!((app.viewport.x, app.viewport.y), (expected.x, expected.y));
         assert!(!app.dragging());
-        assert!(!app.mouse_at(
-            MouseEventKind::Up(MouseButton::Left),
+        let geometry = app.geometry(area);
+        assert!(!release(
+            &mut app,
             point.0,
             point.1,
-            &app.geometry(area),
-            test_layout().screen,
+            &geometry,
+            test_layout().screen
         ));
         assert!(app.last_drag.is_none());
     }
@@ -406,32 +399,22 @@ fn minimap_drag_pauses_over_panel_and_resumes_outside_the_map() {
     let geometry = app.geometry(layout.preview);
     let minimap = geometry.minimap.unwrap();
     let map = minimap.map;
-    app.mouse_at(
-        MouseEventKind::Down(MouseButton::Left),
-        map.x + 2,
-        map.y + 1,
-        &geometry,
-        screen,
-    );
+    click(&mut app, map.x + 2, map.y + 1, &geometry, screen);
     let centered = (app.viewport.x, app.viewport.y);
-    app.mouse_at(
-        MouseEventKind::Drag(MouseButton::Left),
+    let geometry = app.geometry(layout.preview);
+    drag(
+        &mut app,
         layout.parameters.x + 2,
         layout.parameters.y + 2,
-        &app.geometry(layout.preview),
+        &geometry,
         screen,
     );
     assert!(app.last_drag.is_some_and(|drag| drag.minimap));
     let back = (minimap.frame.x, minimap.frame.bottom());
     assert!(layout.preview.contains(back.into()));
     assert!(!minimap.frame.contains(back.into()));
-    app.mouse_at(
-        MouseEventKind::Drag(MouseButton::Left),
-        back.0,
-        back.1,
-        &app.geometry(layout.preview),
-        screen,
-    );
+    let geometry = app.geometry(layout.preview);
+    drag(&mut app, back.0, back.1, &geometry, screen);
     assert_eq!((app.viewport.x, app.viewport.y), centered);
     assert!(app.last_drag.is_some_and(|drag| drag.minimap));
 }
@@ -446,23 +429,18 @@ fn preview_drag_continues_over_minimap() {
     let geometry = app.geometry(area);
     let map = geometry.minimap.unwrap().map;
     let start = (map.x - 2, map.y + 2);
-    app.mouse_at(
-        MouseEventKind::Down(MouseButton::Left),
-        start.0,
-        start.1,
-        &geometry,
-        test_layout().screen,
-    );
+    click(&mut app, start.0, start.1, &geometry, test_layout().screen);
     for (point, expected) in [
         ((map.x + 2, map.y + 1), (56, 62)),
         ((map.x + 3, map.y + 2), (55, 60)),
     ] {
-        assert!(app.mouse_at(
-            MouseEventKind::Drag(MouseButton::Left),
+        let current = app.geometry(area);
+        assert!(drag(
+            &mut app,
             point.0,
             point.1,
-            &app.geometry(area),
-            test_layout().screen,
+            &current,
+            test_layout().screen
         ));
         assert_eq!((app.viewport.x, app.viewport.y), expected);
         let anchor = app.last_drag.as_ref().unwrap();
@@ -494,8 +472,8 @@ fn minimap_press_updates_viewport_and_replaces_preview_drag() {
     ] {
         app.viewport.x = geometry.origin.0;
         app.viewport.y = geometry.origin.1;
-        app.mouse_at(
-            MouseEventKind::Down(MouseButton::Left),
+        click(
+            &mut app,
             map.x - 2,
             map.y + 1,
             &geometry,
@@ -503,13 +481,7 @@ fn minimap_press_updates_viewport_and_replaces_preview_drag() {
         );
         assert!(app.last_drag.is_some(), "{name}");
         assert_eq!(
-            app.mouse_at(
-                MouseEventKind::Down(MouseButton::Left),
-                point.0,
-                point.1,
-                &geometry,
-                test_layout().screen,
-            ),
+            click(&mut app, point.0, point.1, &geometry, test_layout().screen),
             expected_return,
             "{name}",
         );

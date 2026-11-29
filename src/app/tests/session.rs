@@ -4,7 +4,7 @@ use crate::session;
 fn run_session_job(app: &mut App) {
     let jobs = app.take_jobs();
     assert_eq!(jobs.len(), 1);
-    let (job, tag) = jobs.into_iter().next().unwrap();
+    let (job, _) = jobs.into_iter().next().unwrap();
     let outcome = match job {
         Job::Save { dir, write } => {
             let result = write(&dir)
@@ -22,7 +22,7 @@ fn run_session_job(app: &mut App) {
         }
         _ => panic!("expected session job"),
     };
-    app.complete(Done::new(tag, std::time::Duration::ZERO, outcome));
+    app.complete(done(app, outcome));
 }
 
 // IO reports only the newest save per directory, so the first completion
@@ -198,14 +198,13 @@ fn corrupt_session_notice_starts_with_the_reason() {
     session::write(&dir, snapshot(&app)).unwrap();
     std::fs::write(dir.join("manifest.toml"), "[broken").unwrap();
     app.request_open(dir.clone(), None);
-    let (job, tag) = app.take_jobs().pop().unwrap();
+    let (job, _) = app.take_jobs().pop().unwrap();
     let Job::Load { path, read } = job else {
         panic!("expected session load")
     };
     let error = read(&path).unwrap_err();
-    app.complete(Done::new(
-        tag,
-        std::time::Duration::ZERO,
+    app.complete(done(
+        &app,
         IoOutcome::Loaded(Err(rthid_io::io::IoError {
             op: rthid_io::io::Op::Decode,
             path,
@@ -249,15 +248,14 @@ fn session_source_paths_route_to_sessions_and_match_shared_load_errors() {
     let mut protected = App::builtin(RgbaImage::new(1, 1), Some(source.clone()));
     protected.take_jobs();
     protected.request_open(dir.clone(), None);
-    let (job, tag) = protected.take_jobs().pop().unwrap();
+    let (job, _) = protected.take_jobs().pop().unwrap();
     let Job::Load { path, read } = job else {
         panic!("expected session load")
     };
     let error = read(&path).err().unwrap();
     assert_eq!(error.to_string(), shared_error);
-    protected.complete(Done::new(
-        tag,
-        std::time::Duration::ZERO,
+    protected.complete(done(
+        &protected,
         IoOutcome::Loaded(Err(rthid_io::io::IoError {
             op: rthid_io::io::Op::Decode,
             path,
