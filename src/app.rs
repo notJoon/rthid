@@ -2827,6 +2827,48 @@ mod tests {
     }
 
     #[test]
+    fn undoing_to_saved_layer_content_is_not_modified() {
+        let mut app = App::builtin(RgbaImage::new(2, 3), None);
+        app.document.add_layer("One".into());
+        app.record_saved();
+        let before = app.document.layers()[0].exposure.clone();
+        app.document.paint(0, |map| map.add(0, 0, 1));
+        assert!(app.document.commit_stroke(0, before));
+        assert!(app.modified());
+
+        assert!(app.document.undo(0));
+
+        assert!(!app.modified());
+    }
+
+    #[test]
+    fn reverting_layer_visibility_is_not_modified() {
+        let mut app = App::builtin(RgbaImage::new(2, 3), None);
+        app.document.add_layer("One".into());
+        app.record_saved();
+
+        app.document.set_visible(0, false);
+        assert!(app.modified());
+        app.document.set_visible(0, true);
+
+        assert!(!app.modified());
+    }
+
+    #[test]
+    fn moving_layer_back_to_saved_position_is_not_modified() {
+        let mut app = App::builtin(RgbaImage::new(2, 3), None);
+        app.document.add_layer("One".into());
+        app.document.add_layer("Two".into());
+        app.record_saved();
+
+        app.document.move_layer(0, 1);
+        assert!(app.modified());
+        app.document.move_layer(1, 0);
+
+        assert!(!app.modified());
+    }
+
+    #[test]
     fn session_viewport_changes_require_quit_confirmation() {
         let temp = tempfile::tempdir().unwrap();
         let mut app = App::builtin(RgbaImage::new(120, 120), None);
