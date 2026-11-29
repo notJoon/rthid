@@ -423,7 +423,8 @@ impl App {
         geometry: &PreviewGeometry,
         screen: Rect,
     ) -> bool {
-        self.handle_mouse(mouse_event(kind, column, row), geometry, screen)
+        let layout = crate::ui::layout(screen, self.document.layers().len());
+        self.handle_mouse(mouse_event(kind, column, row), geometry, &layout)
     }
 
     /// Builds an app without an image for tests.
@@ -1217,7 +1218,7 @@ impl App {
         &mut self,
         mouse: MouseEvent,
         geometry: &PreviewGeometry,
-        screen: Rect,
+        layout: &crate::ui::Layout,
     ) -> bool {
         let mut ended = false;
         if mouse.kind != MouseEventKind::Drag(MouseButton::Left) {
@@ -1233,7 +1234,7 @@ impl App {
             let moved = self.end_layer_drag();
             if moved && mouse.kind != MouseEventKind::Up(MouseButton::Left) {
                 // A lost release: handle this event too, and redraw for the reorder.
-                self.handle_mouse(mouse, geometry, screen);
+                self.handle_mouse(mouse, geometry, layout);
                 return true;
             }
             ended |= moved;
@@ -1277,15 +1278,9 @@ impl App {
             self.stroke = Some(stroke);
             return painted;
         }
-        let layout = crate::ui::layout(screen, self.document.layers().len());
         let position = (mouse.column, mouse.row).into();
         let len = self.document.layers().len();
-        let hit = self.layers.index_at(
-            position,
-            Some(&ratatui::widgets::Block::bordered()),
-            layout.layers,
-            len,
-        );
+        let hit = self.layers.row_at(position, len);
         if let Some(mut drag) = active_drag {
             if let Some(to) = hit.and_then(|row| self.layer_index(row))
                 && to != drag.index
@@ -1331,6 +1326,7 @@ impl App {
                             && mouse.kind == MouseEventKind::Down(MouseButton::Left)
                             && let Some(index) = hit.and_then(|row| self.layer_index(row))
                         {
+                            // ui::layer_group draws the mark after ListPicker's two-column prefix.
                             if mouse.column == layout.layers.x + 3 {
                                 self.toggle_layer(index);
                             } else {
@@ -5001,10 +4997,11 @@ mod tests {
                     press(&mut app, code);
                 }
             }
+            let layout = test_layout();
             app.handle_mouse(
                 mouse_event(MouseEventKind::Down(MouseButton::Left), 2, 3),
-                &app.geometry(test_layout().preview),
-                test_layout().screen,
+                &app.geometry(layout.preview),
+                &layout,
             );
             assert_eq!(app.viewport.zoom, Zoom::Fit);
             assert_eq!((app.viewport.x, app.viewport.y), (0, 0));
@@ -5290,7 +5287,7 @@ mod tests {
                 layout.screen.height / 2,
             ),
             &app.geometry(layout.preview),
-            layout.screen,
+            &layout,
         );
         assert!(matches!(app.modal, Some(Modal::OpenFile(_))));
         assert_eq!(app.notice(), Some("open: failed"));
@@ -6868,13 +6865,10 @@ mod tests {
         let area = Rect::new(2, 3, 48, 18);
         app.viewport.zoom = Zoom::In(1);
         let map = app.geometry(area).minimap.unwrap().map;
+        let layout = test_layout();
         let mouse = |app: &mut App, kind, column, row| {
             let version = versions(app);
-            app.handle_mouse(
-                mouse_event(kind, column, row),
-                &app.geometry(area),
-                test_layout().screen,
-            );
+            app.handle_mouse(mouse_event(kind, column, row), &app.geometry(area), &layout);
             app.refresh(false);
             assert_eq!(versions(app), version);
             assert!(app.focus != Focus::Preview);
@@ -7009,10 +7003,11 @@ mod tests {
             toggle: false,
         });
         let y = app.viewport.y;
+        let layout = test_layout();
         assert!(app.handle_mouse(
             mouse_event(MouseEventKind::ScrollDown, 13, 12),
             &app.geometry(area),
-            test_layout().screen,
+            &layout,
         ));
         assert!(app.layer_drag.is_none());
         assert_ne!(app.viewport.y, y);
@@ -7163,6 +7158,7 @@ mod tests {
     #[test]
     fn mouse_drag_and_scroll_follow_zoom_without_focus() {
         let area = Rect::new(0, 0, 48, 18);
+        let layout = test_layout();
         for (zoom, dragged, scrolled) in [
             (Zoom::Out(2), (106, 109), (118, 136)),
             (Zoom::In(2), (102, 102), (105, 108)),
@@ -7181,19 +7177,11 @@ mod tests {
                 (MouseEventKind::Drag(MouseButton::Left), 9, 9),
                 (MouseEventKind::Drag(MouseButton::Left), 7, 8),
             ] {
-                app.handle_mouse(
-                    mouse_event(kind, column, row),
-                    &app.geometry(area),
-                    test_layout().screen,
-                );
+                app.handle_mouse(mouse_event(kind, column, row), &app.geometry(area), &layout);
             }
             assert_eq!((app.viewport.x, app.viewport.y), dragged, "{zoom:?}");
             for kind in [MouseEventKind::ScrollRight, MouseEventKind::ScrollDown] {
-                app.handle_mouse(
-                    mouse_event(kind, 7, 8),
-                    &app.geometry(area),
-                    test_layout().screen,
-                );
+                app.handle_mouse(mouse_event(kind, 7, 8), &app.geometry(area), &layout);
             }
             assert_eq!((app.viewport.x, app.viewport.y), scrolled, "{zoom:?}");
             assert!(app.focus != Focus::Preview);

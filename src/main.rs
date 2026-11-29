@@ -424,8 +424,7 @@ fn event_loop(
                 match &event {
                     Event::Key(key) => app.handle_key(*key, &app.geometry(layout.preview)),
                     Event::Mouse(mouse) => {
-                        redraw |=
-                            app.handle_mouse(*mouse, &app.geometry(layout.preview), layout.screen);
+                        redraw |= app.handle_mouse(*mouse, &app.geometry(layout.preview), &layout);
                     }
                     Event::Paste(text) => app.handle_paste(text),
                     Event::Resize(width, height) => {

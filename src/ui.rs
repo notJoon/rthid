@@ -2984,7 +2984,7 @@ mod tests {
         }
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         draw_text(&mut terminal, &app, &mut renderer);
-        let screen = terminal.size().unwrap().into();
+        let screen: Rect = terminal.size().unwrap().into();
         let layout = layout(screen, 0);
         app.handle_mouse(
             ratatui::crossterm::event::MouseEvent {
@@ -2994,7 +2994,7 @@ mod tests {
                 modifiers: KeyModifiers::NONE,
             },
             &app.geometry(layout.preview),
-            screen,
+            &layout,
         );
         assert!(!app.panel.is_collapsed(0));
     }
