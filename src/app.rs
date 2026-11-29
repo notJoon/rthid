@@ -1727,7 +1727,7 @@ impl App {
                     return;
                 };
                 let next = self.settings.with_default(setting, &self.library.palettes);
-                let _ = self.set_settings(next, self.view);
+                self.set_settings_or_notice(next, self.view);
             }
             KeyCode::Left | KeyCode::Char('h') if self.focus == Focus::Parameters => {
                 self.adjust(-1)
@@ -1843,9 +1843,7 @@ impl App {
     fn edit_settings(&mut self, edit: impl FnOnce(&mut Settings)) {
         let mut next = self.settings.clone();
         edit(&mut next);
-        if let Err(error) = self.set_settings(next, self.view) {
-            self.set_notice(error);
-        }
+        self.set_settings_or_notice(next, self.view);
     }
 
     fn set_settings(&mut self, settings: Settings, view: View) -> Result<(), String> {
@@ -1854,6 +1852,12 @@ impl App {
         self.resize_viewports(self.preview_area);
         self.view = view;
         Ok(())
+    }
+
+    fn set_settings_or_notice(&mut self, settings: Settings, view: View) {
+        if let Err(error) = self.set_settings(settings, view) {
+            self.set_notice(error);
+        }
     }
 
     fn edit_view(&self) -> View {
@@ -1872,7 +1876,7 @@ impl App {
         } else {
             self.view
         };
-        let _ = self.set_settings(next, view);
+        self.set_settings_or_notice(next, view);
     }
 }
 
@@ -6036,6 +6040,60 @@ mod tests {
             );
             assert!(app.settings == settings);
         }
+    }
+
+    #[test]
+    fn rejected_arrow_adjustment_keeps_settings_and_reports_the_dimension_error() {
+        let mut app = App::builtin(RgbaImage::new(2000, 2000), None);
+        select(&mut app, Setting::Margin);
+        let settings = app.settings.clone();
+        assert!(settings.dimensions(app.source_size()).is_ok());
+
+        app.handle_key(
+            KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
+            &app.geometry(test_layout().preview),
+        );
+
+        assert!(app.settings == settings);
+        assert_eq!(app.notice(), Some("grid exceeds four million dots"));
+    }
+
+    #[test]
+    fn rejected_parameter_reset_keeps_settings_and_reports_the_dimension_error() {
+        let mut app = App::builtin(RgbaImage::new(1950, 1950), None);
+        app.settings.dot = 60;
+        app.settings.margin = 100;
+        select(&mut app, Setting::Dot);
+        let settings = app.settings.clone();
+        assert!(settings.dimensions(app.source_size()).is_ok());
+
+        app.handle_key(
+            KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE),
+            &app.geometry(test_layout().preview),
+        );
+
+        assert!(app.settings == settings);
+        assert_eq!(app.notice(), Some("grid exceeds four million dots"));
+        assert_eq!(app.view, View::Original);
+    }
+
+    #[test]
+    fn rejected_dropdown_choice_closes_and_reports_the_dimension_error() {
+        let mut app = business_app(RgbaImage::new(2001, 2001), None);
+        select(&mut app, Setting::Card);
+        let settings = app.settings.clone();
+        assert!(settings.dimensions(app.source_size()).is_ok());
+
+        for code in [KeyCode::Enter, KeyCode::Up, KeyCode::Enter] {
+            app.handle_key(
+                KeyEvent::new(code, KeyModifiers::NONE),
+                &app.geometry(test_layout().preview),
+            );
+        }
+
+        assert!(app.settings == settings);
+        assert_eq!(app.notice(), Some("grid exceeds four million dots"));
+        assert!(app.modal.is_none());
     }
 
     #[test]

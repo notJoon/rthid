@@ -44,6 +44,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Rejected parameter changes now show why they could not be applied
 - Saving into an empty `.rthid` directory no longer asks to replace a session
 - Undoing, toggling visibility, or moving a layer back to its saved state no longer
   leaves the session marked as modified
