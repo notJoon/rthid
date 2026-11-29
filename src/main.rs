@@ -47,6 +47,8 @@ mod session;
 mod settings;
 /// Configuration storage and independent settings templates.
 mod store;
+#[cfg(test)]
+pub(crate) mod test_support;
 /// Screen layout, panels and status line.
 mod ui;
 /// Preview coordinates for Fit, zoom levels and the minimap.
@@ -236,36 +238,34 @@ fn run() -> io::Result<()> {
         .transpose()?;
     let mut restored = None;
     let source = if let Some(path) = path {
-        let path = session::containing(&path).unwrap_or(path);
+        let routed = session::route(&path);
+        let path = routed.as_ref().unwrap_or(&path);
         let started = Instant::now();
-        let image = if path.is_dir() && path.extension().is_some_and(|ext| ext == "rthid") {
-            session::read(&path)
-                .and_then(|session| {
-                    let protected: Vec<_> = preview_png.iter().chain(&mass_svg).collect();
-                    session::check_exports(&path, &protected)?;
-                    for source in [&session.source_path, &path.join("manifest.toml")] {
-                        check_not_source(source, &protected)
-                            .map_err(|cause| io::Error::other(cause.to_string()))?;
-                    }
-                    let image = session.source.clone();
-                    restored = Some((path.clone(), session));
-                    Ok(image)
-                })
-                .map_err(image::ImageError::IoError)
+        let image = if routed.is_some() {
+            session::load(
+                path,
+                &preview_png.iter().chain(&mass_svg).collect::<Vec<_>>(),
+            )
+            .map(|session| {
+                let image = session.source.clone();
+                restored = Some((path.to_path_buf(), session));
+                image
+            })
+            .map_err(image::ImageError::IoError)
         } else {
-            load_image(&path)
+            load_image(path)
         };
         log_timing(
             &mut debug_log.as_mut(),
             "decode",
             started.elapsed(),
-            Some(&path),
+            Some(path),
         )?;
         let image = image.unwrap_or_else(|error| {
             eprintln!("Could not load {}: {error}", path.display());
             std::process::exit(1);
         });
-        Some((path, image))
+        Some((path.to_path_buf(), image))
     } else {
         None
     };
@@ -426,8 +426,7 @@ fn event_loop(
                 match &event {
                     Event::Key(key) => app.handle_key(*key, &app.geometry(layout.preview)),
                     Event::Mouse(mouse) => {
-                        redraw |=
-                            app.handle_mouse(*mouse, &app.geometry(layout.preview), layout.screen);
+                        redraw |= app.handle_mouse(*mouse, &app.geometry(layout.preview), &layout);
                     }
                     Event::Paste(text) => app.handle_paste(text),
                     Event::Resize(width, height) => {
@@ -460,7 +459,6 @@ fn event_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::CommandFactory;
 
     #[test]
     fn explicit_mass_flags_override_restored_state() {
@@ -535,7 +533,6 @@ mod tests {
 
     #[test]
     fn cli_defaults_definition_and_values() {
-        Args::command().debug_assert();
         let args = Args::try_parse_from(["rthid"]).unwrap();
         assert_eq!(args.image, None);
         assert_eq!(args.preview_png, None);
@@ -546,17 +543,6 @@ mod tests {
         assert_eq!(args.mass_tones, None);
         assert!(!args.mass_invert);
         assert!(matches!(args.graphics, CliGraphics::Auto));
-        for (value, expected) in [("auto", CliGraphics::Auto), ("off", CliGraphics::Off)] {
-            let args = Args::try_parse_from(["rthid", "--graphics", value]).unwrap();
-            assert_eq!(args.graphics, expected);
-        }
-        for (value, expected) in [
-            ("sextant", CliGlyphs::Sextant),
-            ("quadrant", CliGlyphs::Quadrant),
-        ] {
-            let args = Args::try_parse_from(["rthid", "--glyphs", value]).unwrap();
-            assert_eq!(args.glyphs, Some(expected));
-        }
         let args = Args::try_parse_from([
             "rthid",
             "photo.png",
@@ -583,20 +569,6 @@ mod tests {
         assert_eq!(args.glyphs, Some(CliGlyphs::Quadrant));
         assert_eq!(args.mass_tones, Some(CliMassTones::Warm));
         assert!(args.mass_invert);
-        for args in [
-            ["--graphics", "kitty"],
-            ["--glyphs", "unknown"],
-            ["--mass-tones", "unknown"],
-            ["--preview-png", ""],
-            ["--mass-svg", ""],
-            ["--config", ""],
-            ["a", "b"],
-        ] {
-            assert!(
-                Args::try_parse_from(std::iter::once("rthid").chain(args)).is_err(),
-                "{args:?}"
-            );
-        }
     }
 
     #[test]

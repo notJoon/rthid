@@ -237,19 +237,19 @@ pub(crate) fn named(path: &Path, error: impl std::fmt::Display) -> io::Error {
     with_path(path, io::ErrorKind::Other, error)
 }
 
+fn has_session_extension(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "rthid")
+}
+
 /// Recognizes session directories without teaching the IO crate their format.
 pub(crate) fn is_session(path: &Path) -> bool {
-    path.extension().is_some_and(|ext| ext == "rthid")
-        && path.is_dir()
-        && path.join("manifest.toml").is_file()
+    has_session_extension(path) && path.is_dir() && path.join("manifest.toml").is_file()
 }
 
 /// Recognizes a directory a save may write: a session, or what a failed or
 /// interrupted first save left before its manifest.
 pub(crate) fn is_saveable(path: &Path) -> bool {
-    is_session(path)
-        || path.extension().is_some_and(|ext| ext == "rthid")
-            && only_save_leftovers(path).unwrap_or(false)
+    is_session(path) || has_session_extension(path) && only_save_leftovers(path).unwrap_or(false)
 }
 
 /// Whether `dir` would sit directly inside a session or a save's leftovers.
@@ -305,14 +305,11 @@ fn parse_manifest(path: &Path, text: &str) -> io::Result<Manifest> {
         .ok_or_else(|| broken("missing or invalid version"))?;
     if version != 1 {
         let reason = if version > 1 {
-            "was written by a newer rthid"
+            format!("was written by a newer rthid (version {version}), upgrade rthid")
         } else {
-            "has an unsupported session version"
+            format!("has an unsupported session version (version {version})")
         };
-        return Err(named(
-            path,
-            format!("{reason} (version {version}), upgrade rthid"),
-        ));
+        return Err(named(path, reason));
     }
     toml::from_str(text).map_err(|error| broken(error.message()))
 }
@@ -510,8 +507,31 @@ fn generation_number(name: &str) -> Option<u64> {
     Some(number)
 }
 
+/// Returns the session directory represented by `path`, if any.
+pub(crate) fn route(path: &Path) -> Option<PathBuf> {
+    if has_session_extension(path) && path.is_dir() {
+        return Some(path.to_path_buf());
+    }
+    containing(path)
+}
+
+/// Loads a session after checking that its files and exports are not protected.
+pub(crate) fn load(dir: &Path, protect: &[impl AsRef<Path>]) -> io::Result<Session> {
+    let session = read(dir)?;
+    for source in [&session.source_path, &dir.join("manifest.toml")] {
+        rthid_io::image::check_not_source(source, protect).map_err(|error| match error {
+            rthid_io::io::Cause::IsSource(path) => {
+                named(&path, "source image cannot be overwritten")
+            }
+            error => io::Error::other(error.to_string()),
+        })?;
+    }
+    check_exports(dir, protect)?;
+    Ok(session)
+}
+
 /// Routes a file inside a session directory back to that session.
-pub(crate) fn containing(path: &Path) -> Option<PathBuf> {
+fn containing(path: &Path) -> Option<PathBuf> {
     let path = path.canonicalize().ok()?;
     if !path.is_file() {
         return None;
@@ -733,6 +753,59 @@ mod tests {
     use crate::settings::{BUSINESS_CARD, Dither, Palette};
     use image::{GrayImage, Rgba};
 
+    fn read_err(dir: &Path) -> String {
+        read(dir).err().unwrap().to_string()
+    }
+
+    fn edit_manifest(dir: &Path, edit: impl FnOnce(&mut Manifest)) {
+        let path = dir.join("manifest.toml");
+        let mut manifest = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        edit(&mut manifest);
+        fs::write(path, toml::to_string(&manifest).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn route_recognizes_session_directories() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("photo.rthid");
+        write(&dir, fixture()).unwrap();
+
+        assert_eq!(route(&dir), Some(dir));
+    }
+
+    #[test]
+    fn route_recognizes_files_inside_sessions() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("photo.rthid");
+        write(&dir, fixture()).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let source = read(&dir).unwrap().source_path;
+
+        assert_eq!(route(&source), Some(dir.clone()));
+        assert_eq!(route(&dir.join("manifest.toml")), Some(dir));
+    }
+
+    #[test]
+    fn route_prefers_a_nested_session_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let outer = temp.path().join("outer.rthid");
+        write(&outer, fixture()).unwrap();
+        let nested = outer.join("nested.rthid");
+        write(&nested, fixture()).unwrap();
+
+        assert_eq!(route(&nested), Some(nested));
+    }
+
+    #[test]
+    fn route_ignores_plain_images_and_directories() {
+        let temp = tempfile::tempdir().unwrap();
+        let image = temp.path().join("photo.png");
+        RgbaImage::new(1, 1).save(&image).unwrap();
+
+        assert_eq!(route(&image), None);
+        assert_eq!(route(temp.path()), None);
+    }
+
     #[test]
     fn check_exports_handles_missing_session_directory() {
         let temp = tempfile::tempdir().unwrap();
@@ -923,11 +996,9 @@ mod tests {
         fs::write(temp.path().join("source-4294967295.png"), b"stray").unwrap();
         let link = temp.path().join("exposure-4294967296-0.png");
         std::os::unix::fs::symlink(&outside, &link).unwrap();
-        let manifest_path = temp.path().join("manifest.toml");
-        let mut manifest: Manifest =
-            toml::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
-        manifest.layers[0].exposure = Some("exposure-4294967295-0.png".into());
-        fs::write(manifest_path, toml::to_string(&manifest).unwrap()).unwrap();
+        edit_manifest(temp.path(), |manifest| {
+            manifest.layers[0].exposure = Some("exposure-4294967295-0.png".into());
+        });
         write(temp.path(), fixture()).unwrap();
         assert_eq!(fs::read(outside).unwrap(), b"keep");
         assert!(temp.path().join("exposure-4294967297-0.png").exists());
@@ -991,7 +1062,7 @@ mod tests {
     }
 
     #[test]
-    fn save_refuses_newer_and_broken_manifests_without_changing_files() {
+    fn invalid_manifests_are_named_refused_and_never_suggest_saving_elsewhere() {
         let temp = tempfile::tempdir().unwrap();
         write(temp.path(), fixture()).unwrap();
         let path = temp.path().join("manifest.toml");
@@ -1002,6 +1073,7 @@ mod tests {
         names.sort();
         for (text, message) in [
             ("version = 2", "newer rthid (version 2), upgrade rthid"),
+            ("version = 0", "unsupported session version (version 0)"),
             ("[broken", "broken manifest"),
             ("version = 1", "broken manifest"),
         ] {
@@ -1011,8 +1083,10 @@ mod tests {
                 error.contains("manifest.toml") && error.contains(message),
                 "{error}"
             );
-            let read_error = read(temp.path()).err().unwrap().to_string();
+            let read_error = read_err(temp.path());
             assert!(read_error.contains(message), "{read_error}");
+            assert!(!read_error.contains("elsewhere"), "{read_error}");
+            assert!(!error.contains("elsewhere"), "{error}");
             assert_eq!(fs::read_to_string(&path).unwrap(), text);
             let mut after: Vec<_> = fs::read_dir(temp.path())
                 .unwrap()
@@ -1021,27 +1095,39 @@ mod tests {
             after.sort();
             assert_eq!(after, names);
         }
-    }
-
-    #[test]
-    fn session_errors_never_suggest_saving_elsewhere() {
-        let temp = tempfile::tempdir().unwrap();
-        write(temp.path(), fixture()).unwrap();
-        let manifest = temp.path().join("manifest.toml");
-        for text in ["version = 2", "version = 0", "[broken"] {
-            fs::write(&manifest, text).unwrap();
-            for error in [
-                read(temp.path()).err().unwrap(),
-                write(temp.path(), fixture()).unwrap_err(),
-            ] {
-                assert!(!error.to_string().contains("elsewhere"), "{error}");
-            }
-        }
 
         let unrecognized = tempfile::tempdir().unwrap();
         fs::write(unrecognized.path().join("keep"), b"keep").unwrap();
         let error = write(unrecognized.path(), fixture()).unwrap_err();
         assert!(!error.to_string().contains("elsewhere"), "{error}");
+
+        fs::write(&path, "version = 1").unwrap();
+        assert!(read_err(temp.path()).contains("manifest.toml"));
+
+        let missing = tempfile::tempdir().unwrap();
+        write(missing.path(), fixture()).unwrap();
+        fs::remove_file(missing.path().join("source-1.png")).unwrap();
+        assert!(read_err(missing.path()).contains("source-1.png"));
+    }
+
+    #[test]
+    fn unsupported_manifest_versions_only_recommend_a_useful_upgrade() {
+        let path = Path::new("photo.rthid/manifest.toml");
+        let old = parse_manifest(path, "version = 0")
+            .err()
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            old,
+            "has an unsupported session version (version 0): photo.rthid/manifest.toml"
+        );
+        assert!(!old.contains("upgrade"));
+
+        let new = parse_manifest(path, "version = 2")
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(new.contains("upgrade rthid"), "{new}");
     }
 
     #[test]
@@ -1076,7 +1162,7 @@ mod tests {
         let manifest = temp.path().join("manifest.toml");
         fs::create_dir(&manifest).unwrap();
         let expected = format!("not a regular file: {}", manifest.display());
-        assert_eq!(read(temp.path()).err().unwrap().to_string(), expected);
+        assert_eq!(read_err(temp.path()), expected);
         assert_eq!(
             write(temp.path(), fixture()).unwrap_err().to_string(),
             expected
@@ -1091,7 +1177,7 @@ mod tests {
         let mut source = fixture().source;
         source.put_pixel(0, 0, Rgba([1; 4]));
         source.save(path).unwrap();
-        let error = read(temp.path()).err().unwrap().to_string();
+        let error = read_err(temp.path());
         assert!(error.contains("session copy was modified outside rthid"));
         assert!(error.contains("reopen the original image"));
     }
@@ -1115,6 +1201,10 @@ mod tests {
         let loaded = read(temp.path()).unwrap();
         assert_eq!(loaded.source, expected);
         assert!(loaded.source_path.ends_with("source-3.png"));
+    }
+
+    #[test]
+    fn source_hash_is_stable() {
         assert_eq!(source_hash(&RgbaImage::new(0, 0)), "cbf29ce484222325");
         assert_eq!(
             source_hash(&RgbaImage::from_pixel(1, 1, Rgba([0; 4]))),
@@ -1175,8 +1265,6 @@ mod tests {
     fn rejects_invalid_layer_names_and_too_many_layers() {
         let temp = tempfile::tempdir().unwrap();
         write(temp.path(), fixture()).unwrap();
-        let path = temp.path().join("manifest.toml");
-        let text = fs::read_to_string(&path).unwrap();
         for name in [
             "".to_owned(),
             " ".into(),
@@ -1184,16 +1272,8 @@ mod tests {
             "a\nb".into(),
             "a\u{7f}b".into(),
         ] {
-            let mut manifest: Manifest = toml::from_str(&text).unwrap();
-            manifest.layers[0].name = name;
-            fs::write(&path, toml::to_string(&manifest).unwrap()).unwrap();
-            assert!(
-                read(temp.path())
-                    .err()
-                    .unwrap()
-                    .to_string()
-                    .contains("layer")
-            );
+            edit_manifest(temp.path(), |manifest| manifest.layers[0].name = name);
+            assert!(read_err(temp.path()).contains("layer"));
         }
         let mut oversized = fixture();
         for _ in 0..257 {
@@ -1205,16 +1285,16 @@ mod tests {
                 .to_string()
                 .contains("256")
         );
-        let mut manifest: Manifest = toml::from_str(&text).unwrap();
-        manifest.layers = (0..257)
-            .map(|_| FileLayer {
-                name: "Layer".into(),
-                visible: true,
-                exposure: None,
-            })
-            .collect();
-        fs::write(&path, toml::to_string(&manifest).unwrap()).unwrap();
-        assert!(read(temp.path()).err().unwrap().to_string().contains("256"));
+        edit_manifest(temp.path(), |manifest| {
+            manifest.layers = (0..257)
+                .map(|_| FileLayer {
+                    name: "Layer".into(),
+                    visible: true,
+                    exposure: None,
+                })
+                .collect();
+        });
+        assert!(read_err(temp.path()).contains("256"));
     }
 
     #[test]
@@ -1229,10 +1309,9 @@ mod tests {
         ] {
             fs::write(temp.path().join(name), b"stray").unwrap();
         }
-        let path = temp.path().join("manifest.toml");
-        let mut manifest: Manifest = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-        manifest.layers[0].exposure = Some("exposure-12-0.png".into());
-        fs::write(path, toml::to_string(&manifest).unwrap()).unwrap();
+        edit_manifest(temp.path(), |manifest| {
+            manifest.layers[0].exposure = Some("exposure-12-0.png".into());
+        });
         write(temp.path(), fixture()).unwrap();
         assert_eq!(
             exposure_files(temp.path()),
@@ -1333,32 +1412,6 @@ mod tests {
     }
 
     #[test]
-    fn refuses_broken_newer_and_missing_files_with_file_names() {
-        let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path();
-        for text in ["version = 2", "[broken", "version = 1"] {
-            fs::write(dir.join("manifest.toml"), text).unwrap();
-            assert!(
-                read(dir)
-                    .err()
-                    .unwrap()
-                    .to_string()
-                    .contains("manifest.toml")
-            );
-        }
-        fs::remove_file(dir.join("manifest.toml")).unwrap();
-        write(dir, fixture()).unwrap();
-        fs::remove_file(dir.join("source-1.png")).unwrap();
-        assert!(
-            read(dir)
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("source-1.png")
-        );
-    }
-
-    #[test]
     fn refuses_layer_size_depth_and_missing_files() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
@@ -1367,30 +1420,12 @@ mod tests {
         for size in [(1, 1), (68, 65)] {
             let image: ImageBuffer<Luma<u16>, Vec<u16>> = ImageBuffer::new(size.0, size.1);
             image.save(&layer).unwrap();
-            assert!(
-                read(dir)
-                    .err()
-                    .unwrap()
-                    .to_string()
-                    .contains("exposure-1-0.png")
-            );
+            assert!(read_err(dir).contains("exposure-1-0.png"));
         }
         GrayImage::new(67, 65).save(&layer).unwrap();
-        assert!(
-            read(dir)
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("16 bit grayscale")
-        );
+        assert!(read_err(dir).contains("16 bit grayscale"));
         fs::remove_file(&layer).unwrap();
-        assert!(
-            read(dir)
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("exposure-1-0.png")
-        );
+        assert!(read_err(dir).contains("exposure-1-0.png"));
     }
 
     #[test]
@@ -1405,7 +1440,7 @@ mod tests {
             fs::copy(&path, &outside).unwrap();
             fs::remove_file(&path).unwrap();
             std::os::unix::fs::symlink(&outside, &path).unwrap();
-            let error = read(&dir).err().unwrap().to_string();
+            let error = read_err(&dir);
             assert!(error.contains("session files must not be symlinks"));
             assert!(error.contains(name));
         }
@@ -1455,13 +1490,7 @@ mod tests {
             let mut value: toml::Value = toml::from_str(&text).unwrap();
             value[field] = bad;
             fs::write(&path, toml::to_string(&value).unwrap()).unwrap();
-            assert!(
-                read(temp.path())
-                    .err()
-                    .unwrap()
-                    .to_string()
-                    .contains("manifest.toml")
-            );
+            assert!(read_err(temp.path()).contains("manifest.toml"));
         }
     }
 }

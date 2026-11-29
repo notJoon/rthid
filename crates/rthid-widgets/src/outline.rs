@@ -206,9 +206,7 @@ impl Outline {
             return None;
         }
         let rows = self.rows(lens);
-        self.picker
-            .rendered_index_at(position, rows.len())
-            .map(|i| rows[i])
+        self.picker.row_at(position, rows.len()).map(|i| rows[i])
     }
 
     /// Handles mouse input inside the content area remembered by the last render.

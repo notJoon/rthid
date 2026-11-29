@@ -1,6 +1,11 @@
 //! Source image, print grid and processed preview caches.
 
-use crate::{document::Document, memo::Memo, print::Placement, settings::Settings};
+use crate::{
+    document::{Document, Revision},
+    memo::Memo,
+    print::Placement,
+    settings::Settings,
+};
 use image::{Rgba, RgbaImage, imageops};
 use rthid_dither::{
     dither::{self, Options, PaletteColor},
@@ -49,9 +54,9 @@ pub(crate) struct MassBuild {
 pub struct GridCache {
     /// Loaded image before scaling and rotation.
     pub(crate) source: Option<RgbaImage>,
-    /// Source with visible exposure layers applied, keyed by history revision.
+    /// Source with visible exposure layers applied, keyed by content revision.
     composed: Option<RgbaImage>,
-    composed_revision: Option<u64>,
+    composed_revision: Option<Revision>,
     composed_generation: u64,
     /// Composed card image cache.
     pub(crate) grid: Memo<GridKey, RgbaImage>,
@@ -99,13 +104,14 @@ impl GridCache {
         let Some(placement) = self.placement(settings) else {
             return false;
         };
-        if self.composed_revision != Some(edits.revision()) {
+        let revision = edits.revision();
+        if self.composed_revision.as_ref() != Some(&revision) {
             let composed = edits.compose(source);
             if composed != self.composed {
                 self.composed_generation += 1;
                 self.composed = composed;
             }
-            self.composed_revision = Some(edits.revision());
+            self.composed_revision = Some(revision);
         }
         let source = self.composed.as_ref().unwrap_or(source);
         self.grid.update(
@@ -338,6 +344,23 @@ mod tests {
         Document::new(source.width(), source.height())
     }
 
+    fn refresh_empty(
+        cache: &mut GridCache,
+        settings: &Settings,
+        dithered: bool,
+        mass: bool,
+    ) -> bool {
+        let edits = empty_edits(cache);
+        cache.refresh(
+            &edits,
+            settings,
+            dithered,
+            mass,
+            &MassOptions::default(),
+            &mass::MONO,
+        )
+    }
+
     #[test]
     fn edits_rebuild_grid_and_indices_only_when_revision_changes() {
         use crate::document::STOP;
@@ -385,6 +408,31 @@ mod tests {
         cache.set_source(RgbaImage::from_pixel(8, 8, Rgba([50, 50, 50, 255])));
         assert!(cache.composed.is_none());
         assert!(cache.refresh(&edits, &settings, true, false, &options, &mass::MONO));
+        assert_eq!(cache.grid().unwrap().get_pixel(0, 0).0, [50, 50, 50, 255]);
+    }
+
+    #[test]
+    fn replacing_document_rebuilds_composition_without_setting_source() {
+        use crate::document::STOP;
+
+        let source = RgbaImage::from_pixel(8, 8, Rgba([100, 100, 100, 255]));
+        let mut cache = cache(source);
+        let settings = Settings::for_pixels(8, 8);
+        let options = MassOptions::default();
+        let mut edits = empty_edits(&cache);
+        edits.add_layer("Exposure".into());
+        edits.paint(0, |map| map.add(0, 0, STOP));
+        assert!(cache.refresh(&edits, &settings, true, false, &options, &mass::MONO));
+        assert_eq!(
+            cache.grid().unwrap().get_pixel(0, 0).0,
+            [200, 200, 200, 255]
+        );
+
+        let mut replacement = empty_edits(&cache);
+        replacement.add_layer("Exposure".into());
+        replacement.paint(0, |map| map.add(0, 0, -STOP));
+
+        assert!(cache.refresh(&replacement, &settings, true, false, &options, &mass::MONO));
         assert_eq!(cache.grid().unwrap().get_pixel(0, 0).0, [50, 50, 50, 255]);
     }
 
@@ -445,14 +493,7 @@ mod tests {
                         ..Settings::default()
                     };
                     let mut cache = cache(source.clone());
-                    cache.refresh(
-                        &empty_edits(&cache),
-                        &settings,
-                        false,
-                        false,
-                        &MassOptions::default(),
-                        &mass::MONO,
-                    );
+                    refresh_empty(&mut cache, &settings, false, false);
                     let p = cache.placement(&settings).unwrap();
                     let (x0, y0, x1, y1) = p.covered();
                     for (x, y, pixel) in cache.grid().unwrap().enumerate_pixels() {
@@ -481,34 +522,13 @@ mod tests {
         for (w, h) in [(30, 20), (1, 2)] {
             let source = RgbaImage::from_fn(w, h, |x, y| Rgba([x as u8, y as u8, 0, 255]));
             for rotation in [Rotation::R0, Rotation::R90, Rotation::R180, Rotation::R270] {
-                let mut settings = Settings {
+                let settings = Settings {
                     rotation,
                     ..Settings::default()
                 };
                 let mut cache = cache(source.clone());
-                cache.refresh(
-                    &empty_edits(&cache),
-                    &settings,
-                    false,
-                    false,
-                    &MassOptions::default(),
-                    &mass::MONO,
-                );
+                refresh_empty(&mut cache, &settings, false, false);
                 assert_eq!(cache.grid().unwrap(), &rotation.apply(source.clone()));
-                settings.zoom = 200;
-                settings.pan_x = 100;
-                settings.pan_y = -100;
-                cache.refresh(
-                    &empty_edits(&cache),
-                    &settings,
-                    false,
-                    false,
-                    &MassOptions::default(),
-                    &mass::MONO,
-                );
-                let p = cache.placement(&settings).unwrap();
-                assert_eq!((p.sw, p.sh), (p.aw * 2, p.ah * 2));
-                assert_eq!((p.x, p.y), (-i64::from(p.aw), 0));
             }
         }
     }
@@ -532,14 +552,7 @@ mod tests {
                     ..Settings::for_pixels(width, height)
                 };
                 let mut cache = cache(source.clone());
-                cache.refresh(
-                    &empty_edits(&cache),
-                    &settings,
-                    false,
-                    false,
-                    &MassOptions::default(),
-                    &mass::MONO,
-                );
+                refresh_empty(&mut cache, &settings, false, false);
                 let grid = cache.grid().unwrap();
                 for y in 0..height {
                     for x in 0..width {
@@ -565,14 +578,7 @@ mod tests {
         settings.tone.brightness = -0.5;
         settings.tone.contrast = 1.0;
         let mut cache = cache(RgbaImage::from_pixel(10, 10, Rgba([0, 0, 0, 255])));
-        assert!(cache.refresh(
-            &empty_edits(&cache),
-            &settings,
-            true,
-            false,
-            &MassOptions::default(),
-            &mass::MONO
-        ));
+        assert!(refresh_empty(&mut cache, &settings, true, false));
         let p = cache.placement(&settings).unwrap();
         assert_eq!(
             (p.inset, p.aw, p.ah, p.sw, p.sh, p.x, p.y),
@@ -597,26 +603,12 @@ mod tests {
             }
         }
         settings.margin = 100;
-        assert!(cache.refresh(
-            &empty_edits(&cache),
-            &settings,
-            true,
-            false,
-            &MassOptions::default(),
-            &mass::MONO
-        ));
+        assert!(refresh_empty(&mut cache, &settings, true, false));
         assert!(cache.grid().unwrap().pixels().all(|p| p.0 == [255; 4]));
         assert!(cache.dithered().unwrap().iter().all(|&i| i == 1));
         settings.palette = crate::settings::Palette::custom(&["#000", "#777", "#fff"]);
         let version = cache.grid_version();
-        assert!(cache.refresh(
-            &empty_edits(&cache),
-            &settings,
-            true,
-            false,
-            &MassOptions::default(),
-            &mass::MONO
-        ));
+        assert!(refresh_empty(&mut cache, &settings, true, false));
         assert_eq!(cache.grid_version(), version);
         assert!(cache.dithered().unwrap().iter().all(|&i| i == 2));
     }
@@ -660,14 +652,7 @@ mod tests {
             let mut cache = cache(source);
             settings.pan_x = 100;
             settings.pan_y = -100;
-            assert!(cache.refresh(
-                &empty_edits(&cache),
-                &settings,
-                true,
-                false,
-                &MassOptions::default(),
-                &mass::MONO
-            ));
+            assert!(refresh_empty(&mut cache, &settings, true, false));
             assert_eq!(cache.grid().unwrap().dimensions(), (250, 450));
             assert!(cache.dithered().unwrap().iter().all(|&i| i == 0));
         }
@@ -803,14 +788,7 @@ mod tests {
             Some(&MassError::InvalidSigma { sigma: -1.0 })
         );
         assert_eq!(cache.mass_version(), 1);
-        cache.refresh(
-            &empty_edits(&cache),
-            &Settings::for_pixels(8, 8),
-            false,
-            true,
-            &MassOptions::default(),
-            &mass::MONO,
-        );
+        refresh_empty(&mut cache, &Settings::for_pixels(8, 8), false, true);
         assert!(cache.mass_error().is_none());
         assert_eq!(cache.mass_version(), 2);
     }

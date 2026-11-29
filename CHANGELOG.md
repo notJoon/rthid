@@ -23,6 +23,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Undo and redo apply to paint history only and refuse a hidden target layer; Ctrl+Shift+Z
+  is no longer redo
 - Session errors no longer suggest saving elsewhere, which rthid cannot do
 - Session open and save errors, and export errors, show the reason before the path, so a
   cut-off status line still says what went wrong
@@ -38,6 +40,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Reverting a layer edit to its saved state no longer leaves the session marked as modified
+- Rejected parameter changes show why they could not be applied
+- Saving into an empty `.rthid` directory no longer asks to replace a session
 - After a session is opened, `o` starts in the folder that holds the session instead of
   inside it
 - Files inside a session directory open that session instead of being opened as images

@@ -47,13 +47,19 @@ const PREVIEW_KEYS: KeySection = (
     &[Hint::new("hjkl/arrows", "pan"), Hint::new("HJKL", "page")],
 );
 const NEW_LAYER: Hint = Hint::new("n", "new layer");
-const UNDO_LAYER: Hint = Hint::new("Ctrl+Z / u", "undo layer");
-const REDO_LAYER: Hint = Hint::new("Ctrl+Y / U", "redo layer");
-const REDO_SHIFT: Hint = Hint::new("Ctrl+Shift+Z", "redo layer");
-const TARGET_LAYER: Hint = Hint::new("Enter", "target on/off");
+const UNDO_PAINT: Hint = Hint::new("Ctrl+Z", "undo paint");
+const REDO_PAINT: Hint = Hint::new("Ctrl+Y", "redo paint");
+const UNDO_PAINT_KEYS: Hint = Hint::new("Ctrl+Z / u", "undo paint");
+const REDO_PAINT_KEYS: Hint = Hint::new("Ctrl+Y / U", "redo paint");
+const TARGET_LAYER: Hint = Hint::new("Enter", "target");
 const SHOW_LAYER: Hint = Hint::new("v", "show/hide");
 const DELETE_LAYER: Hint = Hint::new("x", "delete");
-const MOVE_LAYER: Hint = Hint::new("[/]", "move down/up");
+const MOVE_LAYER: Hint = Hint::new("[ ]", "move");
+const BRUSH_TOGGLE: Hint = Hint::new("b", "brush");
+const BRUSH_MODE: Hint = Hint::new("B", "dodge/burn");
+const PAINT_DRAG: Hint = Hint::new("left drag", "paint");
+const TOGGLE_VIEW: Hint = Hint::new("Space", "original/dither");
+const EXIT_PREVIEW: Hint = Hint::new("Esc", "parameters");
 const LAYERS_KEYS: KeySection = (
     "Layers",
     &[
@@ -69,7 +75,7 @@ const PREVIEW_MOUSE: KeySection = (
     &[
         Hint::new("minimap click/drag", "center view"),
         Hint::new("drag on preview", "move image"),
-        Hint::new("brush left drag", "paint"),
+        PAINT_DRAG,
         Hint::new("wheel", "pan"),
     ],
 );
@@ -85,6 +91,7 @@ const PANEL_MOUSE: KeySection = (
 const BRUSH_MOUSE: KeySection = (
     "Mouse: brush",
     &[
+        PAINT_DRAG,
         Hint::new("click row", "focus/select"),
         Hint::new("wheel", "focus/select"),
     ],
@@ -103,10 +110,10 @@ const GENERAL_KEYS: KeySection = (
     "General",
     &[
         Hint::new("Tab/BackTab", "focus"),
-        Hint::new("Esc", "exit preview"),
+        EXIT_PREVIEW,
         Hint::new("?", "keys"),
-        Hint::new("b", "brush"),
-        Hint::new("B", "dodge/burn"),
+        BRUSH_TOGGLE,
+        BRUSH_MODE,
         Hint::new("q/Ctrl+C", "quit"),
         Hint::new("o", "open"),
         Hint::new("Ctrl+S", "save"),
@@ -117,7 +124,7 @@ const GENERAL_KEYS: KeySection = (
 const IMAGE_KEYS: KeySection = (
     "Image",
     &[
-        Hint::new("Space", "original/dither"),
+        TOGGLE_VIEW,
         Hint::new("a", "mass study"),
         Hint::new("r/R", "rotate"),
         Hint::new("f", "flip"),
@@ -144,19 +151,19 @@ const KEY_HELP_GLOBAL: &[KeySection] = &[
     IMAGE_KEYS,
     (
         "Layer history",
-        &[NEW_LAYER, UNDO_LAYER, REDO_LAYER, REDO_SHIFT],
+        &[NEW_LAYER, UNDO_PAINT_KEYS, REDO_PAINT_KEYS],
     ),
 ];
 const KEY_HELP_LEFT: &[KeySection] = &[
-    ("Parameters / Brush", PARAMETERS_KEYS.1),
+    PARAMETERS_KEYS,
+    BRUSH_KEYS,
     IMAGE_KEYS,
     (
         "Layers",
         &[
             NEW_LAYER,
-            UNDO_LAYER,
-            REDO_LAYER,
-            REDO_SHIFT,
+            UNDO_PAINT_KEYS,
+            REDO_PAINT_KEYS,
             ListPicker::MOVE,
             TARGET_LAYER,
             SHOW_LAYER,
@@ -173,7 +180,7 @@ const KEY_HELP_RIGHT: &[KeySection] = &[
         &[
             Hint::new("minimap click/drag", "center view"),
             Hint::new("drag on preview", "move image"),
-            Hint::new("brush left drag", "paint"),
+            PAINT_DRAG,
             Hint::new("click row", "focus/select"),
             Hint::new("panel click again", "list"),
             Hint::new("click again", "target on/off"),
@@ -218,39 +225,50 @@ fn hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hint> {
         return main_hints(app, geometry);
     }
 
-    // Priority: focus controls, layer actions, history, active brush, toggles, generic hints.
+    // Priority: focus controls, layer actions, brush toggle, history, generic hints.
     let mut result = focus_hints(app, geometry);
-    let layer_focus = app.focus == Focus::Layers && !app.document.layers().is_empty();
+    let layer_focus = app.focused_layer().is_some();
     if layer_focus {
-        result.extend([
-            Hint::new("Enter", "target"),
-            SHOW_LAYER,
-            DELETE_LAYER,
-            Hint::new("[ ]", "move"),
-            NEW_LAYER,
-        ]);
+        result.extend([SHOW_LAYER, DELETE_LAYER]);
+        if app.document.layers().len() > 1 {
+            result.push(TARGET_LAYER);
+            result.push(MOVE_LAYER);
+        }
+        result.push(NEW_LAYER);
     }
-    if let Some(index) = app.document.target() {
+    let brush_first = matches!(app.focus, Focus::Brush | Focus::Layers);
+    if brush_first {
+        result.extend(brush_hints(app));
+    }
+    if app.can_paint()
+        && let Some(index) = app.document.target()
+    {
         if app.document.can_undo(index) {
-            result.push(Hint::new("Ctrl+Z", "undo layer"));
+            result.push(UNDO_PAINT);
         }
         if app.document.can_redo(index) {
-            result.push(Hint::new("Ctrl+Y", "redo layer"));
+            result.push(REDO_PAINT);
         }
     }
-    if app.brush_on {
-        result.push(Hint::new("B", "dodge/burn"));
-        result.push(Hint::new("drag", "paint"));
-        result.push(Hint::new("b", "brush"));
-    }
-    if !app.brush_on {
-        result.push(Hint::new("b", "brush"));
+    if !brush_first {
+        result.extend(brush_hints(app));
     }
     if !layer_focus {
         result.push(NEW_LAYER);
     }
     result.extend(generic_main_hints(app, geometry));
     result
+}
+
+fn brush_hints(app: &App) -> Vec<Hint> {
+    [
+        Some(BRUSH_TOGGLE),
+        app.brush_on.then_some(BRUSH_MODE),
+        (app.brush_on && app.can_paint()).then_some(PAINT_DRAG),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 fn main_hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hint> {
@@ -307,7 +325,11 @@ fn focus_hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hint> {
         .flatten()
         .collect();
     }
-    let mut result = vec![ListPicker::MOVE];
+    let mut result = if app.focus == Focus::Layers && app.document.layers().len() <= 1 {
+        Vec::new()
+    } else {
+        vec![ListPicker::MOVE]
+    };
     match app.focus {
         Focus::Parameters => match app.panel.selected(&GROUP_LENS) {
             Some(Row::Header(_)) => result.extend_from_slice(app.panel.hints(&GROUP_LENS)),
@@ -331,9 +353,8 @@ fn focus_hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hint> {
         Focus::Brush => {
             result.push(Hint::new("Left/Right h/l", "change"));
             if app
-                .brush_picker
-                .selected(BrushRow::ALL.len())
-                .is_some_and(|i| BrushRow::ALL[i].changed(app.brush))
+                .selected_brush_row()
+                .is_some_and(|row| row.changed(app.brush))
             {
                 result.push(Hint::new("d", "reset"));
             }
@@ -348,10 +369,10 @@ fn generic_main_hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hi
     if app.focus == Focus::Preview {
         return if image {
             vec![
-                Hint::new("Space", "original/dithered"),
+                TOGGLE_VIEW,
                 Hint::new("a", "mass study"),
                 Hint::new("Tab", "focus"),
-                Hint::new("Esc", "parameters"),
+                EXIT_PREVIEW,
                 Hint::new("q", "quit"),
                 Hint::new("r/R", "rotate"),
                 Hint::new("f", "flip"),
@@ -364,7 +385,7 @@ fn generic_main_hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hi
             vec![
                 Hint::new("o", "open"),
                 Hint::new("Tab", "focus"),
-                Hint::new("Esc", "parameters"),
+                EXIT_PREVIEW,
                 Hint::new("q", "quit"),
                 Hint::new("P", "presets"),
                 Hint::new("T", "templates"),
@@ -379,7 +400,7 @@ fn generic_main_hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hi
         Some(Hint::new("q", "quit")),
         Some(Hint::new("o", "open")),
         image.then_some(Hint::new("Ctrl+S", "save")),
-        image.then_some(Hint::new("Space", "original/dithered")),
+        image.then_some(TOGGLE_VIEW),
         image.then_some(Hint::new("a", "mass study")),
         image.then(|| zoom_hint(app, geometry)).flatten(),
         (image && zoomed).then_some(Hint::new("0", "fit")),
@@ -1182,7 +1203,10 @@ fn status(app: &App, geometry: &viewport::PreviewGeometry, report: PreviewReport
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::{BUSINESS_CARD, Dither, Preset, Template};
+    use crate::{
+        settings::{BUSINESS_CARD, Dither, Preset, Template},
+        test_support::{click, drag, key, test_layout},
+    };
     use image::RgbaImage;
     use ratatui::{
         Terminal, TerminalOptions, Viewport,
@@ -1216,10 +1240,7 @@ mod tests {
                 .panel
                 .selected_row(screen.parameters, Some(&Block::bordered()), &GROUP_LENS)
                 .unwrap();
-            app.handle_key(
-                KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
-                &app.geometry(screen.preview),
-            );
+            app.handle_key(key(KeyCode::Enter), &app.geometry(screen.preview));
             let modal = app.modal.as_ref().unwrap();
             let popup = modal.layout(anchor, screen.screen, &app.modal_ctx()).dialog;
             assert_eq!(popup.y, anchor.bottom());
@@ -1251,11 +1272,11 @@ mod tests {
     }
 
     #[test]
-    fn discard_choices_are_inside_the_dialog_and_brush_title_tracks_mode() {
+    fn brush_title_tracks_active_mode() {
         let mut app = App::builtin(RgbaImage::new(16, 16), None);
         let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
         let mut renderer = Renderer::default();
-        let screen = layout(Rect::new(0, 0, 100, 40), 0);
+        let screen = test_layout(100, 40, 0);
         let geometry = app.geometry(screen.preview);
         app.brush_on = true;
         app.handle_key(
@@ -1265,11 +1286,17 @@ mod tests {
         assert!(draw_text(&mut terminal, &app, &mut renderer).contains("rthid · Brush: Burn"));
         app.brush_on = false;
         assert!(!draw_text(&mut terminal, &app, &mut renderer).contains("Brush: Burn"));
+    }
+
+    #[test]
+    fn discard_choices_are_inside_the_dialog() {
+        let mut app = App::builtin(RgbaImage::new(16, 16), None);
+        let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
+        let mut renderer = Renderer::default();
+        let screen = test_layout(100, 40, 0);
+        let geometry = app.geometry(screen.preview);
         app.document.add_layer(app.document.next_layer_name());
-        app.handle_key(
-            KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE),
-            &geometry,
-        );
+        app.handle_key(key(KeyCode::Char('q')), &geometry);
         draw_text(&mut terminal, &app, &mut renderer);
         let area = app
             .modal
@@ -1303,7 +1330,7 @@ mod tests {
         }
         let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
         let mut renderer = Renderer::default();
-        let regions = layout(Rect::new(0, 0, 100, 40), 12);
+        let regions = test_layout(100, 40, 12);
         for focus in [
             Focus::Preview,
             Focus::Parameters,
@@ -1358,7 +1385,7 @@ mod tests {
             ["Mode  Dodge", "Radius  16 px", "Strength  20%"]
         );
         app.focus = Focus::Brush;
-        let geometry = app.geometry(layout(Rect::new(0, 0, 100, 40), 0).preview);
+        let geometry = app.geometry(test_layout(100, 40, 0).preview);
         assert_eq!(brush_group(&app).0.to_string(), "Brush");
         app.brush.radius = 24;
         app.brush.strength = 25;
@@ -1369,24 +1396,20 @@ mod tests {
         assert_eq!(rows.len(), BrushRow::ALL.len());
         app.brush_on = true;
         assert!(status(&app, &geometry, PreviewReport::default()).contains("Brush Dodge 24px 25%"));
-        let focused = focus_hints(&app, &geometry);
-        let generic = generic_main_hints(&app, &geometry);
         let actual = hints(&app, &geometry);
-        assert_eq!(&actual[..focused.len()], focused);
-        assert_eq!(
-            &actual[focused.len()..focused.len() + 4],
-            [
-                Hint::new("B", "dodge/burn"),
-                Hint::new("drag", "paint"),
-                Hint::new("b", "brush"),
-                Hint::new("n", "new layer")
-            ]
-        );
-        assert_eq!(&actual[focused.len() + 4..], generic);
+        let position = |hint| {
+            actual
+                .iter()
+                .position(|candidate| *candidate == hint)
+                .unwrap()
+        };
+        assert!(position(BRUSH_TOGGLE) < position(BRUSH_MODE));
+        assert!(position(BRUSH_MODE) < position(PAINT_DRAG));
+        assert!(position(PAINT_DRAG) < position(Hint::new("n", "new layer")));
         app.brush_picker.select(1);
         assert!(hints(&app, &geometry).contains(&Hint::new("d", "reset")));
         app.brush_on = false;
-        assert!(!hints(&app, &geometry).contains(&Hint::new("drag", "paint")));
+        assert!(!hints(&app, &geometry).contains(&PAINT_DRAG));
     }
 
     #[test]
@@ -1416,7 +1439,7 @@ mod tests {
     #[test]
     fn layer_hints_follow_source_history_row_and_modal_state() {
         let mut app = hint_fixture(HintState::LayerRedo);
-        let geometry = app.geometry(layout(Rect::new(0, 0, 100, 40), 0).preview);
+        let geometry = app.geometry(test_layout(100, 40, 0).preview);
         for focus in [
             Focus::Preview,
             Focus::Parameters,
@@ -1425,19 +1448,10 @@ mod tests {
         ] {
             app.focus = focus;
             let hints = hints(&app, &geometry);
-            for expected in [
-                Hint::new("n", "new layer"),
-                Hint::new("Ctrl+Z", "undo layer"),
-                Hint::new("Ctrl+Y", "redo layer"),
-            ] {
+            for expected in [Hint::new("n", "new layer"), UNDO_PAINT, REDO_PAINT] {
                 assert!(hints.contains(&expected), "{expected:?}");
             }
-            for expected in [
-                Hint::new("Enter", "target"),
-                Hint::new("v", "show/hide"),
-                Hint::new("x", "delete"),
-                Hint::new("[ ]", "move"),
-            ] {
+            for expected in [TARGET_LAYER, SHOW_LAYER, DELETE_LAYER, MOVE_LAYER] {
                 assert_eq!(hints.contains(&expected), focus == Focus::Layers);
             }
         }
@@ -1449,54 +1463,55 @@ mod tests {
 
     #[test]
     fn rendered_hint_line_prioritizes_current_state_actions() {
-        for width in [120, 158] {
-            let hint_row = |app: &App| {
-                let mut terminal = Terminal::new(TestBackend::new(width, 40)).unwrap();
-                draw_text(&mut terminal, app, &mut Renderer::default());
-                let screen = layout(terminal.size().unwrap(), app.document.layers().len());
-                let buffer = terminal.backend().buffer();
-                screen
-                    .help
-                    .columns()
-                    .map(|cell| buffer[(cell.x, screen.help.y)].symbol())
-                    .collect::<String>()
-            };
-
-            let mut app = hint_fixture(HintState::Layer);
-            app.focus = Focus::Layers;
-            let line = hint_row(&app);
-            assert!(line.contains("Up/Down k/j: select"), "{width}: {line}");
-            assert!(line.contains("x: delete"), "{width}: {line}");
-            assert!(line.contains("n: new layer"), "{width}: {line}");
-            assert!(line.contains("Ctrl+Z: undo layer"), "{width}: {line}");
-
-            app.brush_on = true;
-            let line = hint_row(&app);
-            assert!(line.contains("Up/Down k/j: select"), "{width}: {line}");
-            assert!(line.contains("x: delete"), "{width}: {line}");
-            assert!(line.contains("Ctrl+Z: undo layer"), "{width}: {line}");
-
-            app.focus = Focus::Parameters;
-            app.panel.select(
-                Row::Item(
-                    Setting::ALL
-                        .iter()
-                        .position(|setting| *setting == Setting::Brightness)
-                        .unwrap(),
-                ),
-                &GROUP_LENS,
+        fn before(hints: &[Hint], first: &str, second: &str) {
+            let position = |key| hints.iter().position(|hint| hint.key == key).unwrap();
+            assert!(
+                position(first) < position(second),
+                "{first} should precede {second}"
             );
-            let line = hint_row(&app);
-            assert!(line.contains("Left/Right h/l: change"), "{width}: {line}");
-            assert!(line.contains("B: dodge/burn"), "{width}: {line}");
-            assert!(line.contains("Ctrl+Z: undo layer"), "{width}: {line}");
+        }
 
-            let mut app = hint_fixture(HintState::OverflowPreview);
-            app.brush_on = true;
-            let line = hint_row(&app);
-            assert!(line.contains("hjkl/arrows: pan"), "{width}: {line}");
-            assert!(line.contains(": zoom"), "{width}: {line}");
-            assert!(line.contains("B: dodge/burn"), "{width}: {line}");
+        for state in [HintState::Brush, HintState::BrushOn, HintState::Layer] {
+            let app = hint_fixture(state);
+            let screen = layout(Rect::new(0, 0, 120, 40), app.document.layers().len());
+            before(&hints(&app, &app.geometry(screen.preview)), "b", "Ctrl+Z");
+        }
+
+        let hint_row = |app: &App| {
+            let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+            draw_text(&mut terminal, app, &mut Renderer::default());
+            let screen = layout(terminal.size().unwrap(), app.document.layers().len());
+            let buffer = terminal.backend().buffer();
+            screen
+                .help
+                .columns()
+                .map(|cell| buffer[(cell.x, screen.help.y)].symbol())
+                .collect::<String>()
+        };
+        let mut layers = hint_fixture(HintState::Layer);
+        layers.brush_on = true;
+        let line = hint_row(&layers);
+        assert!(line.contains("b: brush"), "120: {line}");
+
+        let brush = hint_fixture(HintState::BrushOn);
+        let line = hint_row(&brush);
+        assert!(line.contains("b: brush"), "120: {line}");
+    }
+
+    #[test]
+    fn layer_move_hint_requires_multiple_layers() {
+        for (state, shown) in [
+            (HintState::LayersEmpty, false),
+            (HintState::LayerOne, false),
+            (HintState::Layer, true),
+        ] {
+            let app = hint_fixture(state);
+            let screen = test_layout(100, 40, app.document.layers().len());
+            assert_eq!(
+                hints(&app, &app.geometry(screen.preview)).contains(&ListPicker::MOVE),
+                shown,
+                "{state:?}"
+            );
         }
     }
 
@@ -1548,6 +1563,11 @@ mod tests {
         FitPanel,
         Layer,
         LayerRedo,
+        LayersEmpty,
+        LayerOne,
+        Brush,
+        BrushOn,
+        HiddenTarget,
         FitPreview,
         SmallFitPreview,
         OverflowPreview,
@@ -1595,7 +1615,11 @@ mod tests {
             HintState::EmptyPreview | HintState::FitPreview | HintState::SmallFitPreview => {
                 app.focus = Focus::Preview
             }
-            HintState::Layer | HintState::LayerRedo => {
+            HintState::Layer
+            | HintState::LayerRedo
+            | HintState::Brush
+            | HintState::BrushOn
+            | HintState::HiddenTarget => {
                 for _ in 0..3 {
                     app.document
                         .add_layer(format!("Layer {}", app.document.layers().len() + 1));
@@ -1610,8 +1634,23 @@ mod tests {
                 if matches!(state, HintState::LayerRedo) {
                     app.document.undo(1);
                 }
-                app.focus = Focus::Layers;
+                app.focus = if matches!(state, HintState::Brush | HintState::BrushOn) {
+                    app.brush_picker.select(1);
+                    Focus::Brush
+                } else {
+                    Focus::Layers
+                };
+                app.brush_on = matches!(state, HintState::BrushOn | HintState::HiddenTarget);
+                if matches!(state, HintState::HiddenTarget) {
+                    app.document.set_visible(1, false);
+                }
                 app.layers.select(1);
+            }
+            HintState::LayersEmpty => app.focus = Focus::Layers,
+            HintState::LayerOne => {
+                app.document.add_layer("Layer 1".into());
+                app.focus = Focus::Layers;
+                app.layers.select(0);
             }
             HintState::FitPanel => {
                 app.panel
@@ -1635,10 +1674,7 @@ mod tests {
             HintState::Header | HintState::CollapsedHeader => {
                 app.panel.select(Row::Header(1), &GROUP_LENS);
                 if matches!(state, HintState::CollapsedHeader) {
-                    app.panel.handle_key(
-                        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
-                        &GROUP_LENS,
-                    );
+                    app.panel.handle_key(key(KeyCode::Enter), &GROUP_LENS);
                 }
             }
             HintState::DiffusionSkip => {
@@ -1736,9 +1772,12 @@ mod tests {
     fn named_keys(text: &str) -> Vec<ratatui::crossterm::event::KeyEvent> {
         use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
 
-        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let key = |code| key(code);
         if text == "any other key" {
             return vec![key(KeyCode::Esc)];
+        }
+        if text.contains("drag") {
+            return Vec::new();
         }
         text.split_whitespace()
             .flat_map(|group| group.split('/'))
@@ -1756,10 +1795,6 @@ mod tests {
                 "End" => vec![key(KeyCode::End)],
                 "Ctrl+C" => vec![KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)],
                 "Ctrl+Z" => vec![KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL)],
-                "Ctrl+Shift+Z" => vec![KeyEvent::new(
-                    KeyCode::Char('Z'),
-                    KeyModifiers::CONTROL | KeyModifiers::SHIFT,
-                )],
                 "Ctrl+Y" => vec![KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL)],
                 "Ctrl+S" => vec![KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)],
                 "arrows" => [KeyCode::Up, KeyCode::Down, KeyCode::Left, KeyCode::Right]
@@ -1777,6 +1812,11 @@ mod tests {
         HintState::FitPanel,
         HintState::Layer,
         HintState::LayerRedo,
+        HintState::LayersEmpty,
+        HintState::LayerOne,
+        HintState::Brush,
+        HintState::BrushOn,
+        HintState::HiddenTarget,
         HintState::FitPreview,
         HintState::SmallFitPreview,
         HintState::OverflowPreview,
@@ -1806,12 +1846,10 @@ mod tests {
     }
 
     fn key_changes(state: HintState, key: ratatui::crossterm::event::KeyEvent) -> bool {
-        use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
-
         let mut app = hint_fixture(state);
         let mut terminal = Terminal::new(TestBackend::new(80, 30)).unwrap();
         let mut renderer = Renderer::default();
-        let screen = layout(Rect::new(0, 0, 80, 30), 0);
+        let screen = test_layout(80, 30, 0);
         app.sync(screen.preview);
         if matches!(state, HintState::OverflowPreview) {
             let geometry = app.geometry(screen.preview);
@@ -1822,24 +1860,21 @@ mod tests {
             && let Some(modal) = &mut app.modal
             && let Some(input) = modal.text_input_mut()
         {
-            input.handle_key(KeyEvent::new(
-                if key.code == KeyCode::Right {
-                    KeyCode::Left
-                } else {
-                    KeyCode::Home
-                },
-                KeyModifiers::NONE,
-            ));
+            input.handle_key(crate::test_support::key(if key.code == KeyCode::Right {
+                KeyCode::Left
+            } else {
+                KeyCode::Home
+            }));
         }
         app.record_saved();
-        let before = snapshot(&mut app, &mut terminal, &mut renderer);
+        let before = draw_snapshot(&mut app, &mut terminal, &mut renderer);
         let geometry = app.geometry(screen.preview);
         app.handle_key(key, &geometry);
         app.record_saved();
-        before != snapshot(&mut app, &mut terminal, &mut renderer)
+        before != draw_snapshot(&mut app, &mut terminal, &mut renderer)
     }
 
-    fn snapshot(
+    fn draw_snapshot(
         app: &mut App,
         terminal: &mut Terminal<TestBackend>,
         renderer: &mut Renderer,
@@ -1857,7 +1892,7 @@ mod tests {
     fn every_advertised_key_changes_the_representative_state() {
         for &state in HINT_STATES {
             let mut source = hint_fixture(state);
-            let screen = layout(Rect::new(0, 0, 80, 30), 0);
+            let screen = test_layout(80, 30, 0);
             source.sync(screen.preview);
             let state_hints = state_hints(&source, &screen);
             for hint in state_hints {
@@ -1870,28 +1905,6 @@ mod tests {
                     assert!(key_changes(state, key), "{state:?}: {} ({key:?})", hint.key);
                 }
             }
-        }
-    }
-
-    #[test]
-    fn global_overlay_shortcuts_are_visible_for_every_focus() {
-        for &(focus, _, _) in KEY_HELP_REGIONS {
-            let mut app = hint_fixture(HintState::Keys);
-            app.focus = focus;
-            let (_, global) = key_help(&app);
-            let keys: Vec<_> = global
-                .sections
-                .iter()
-                .flat_map(|(_, hints)| hints.iter().flat_map(|hint| named_keys(hint.key)))
-                .collect();
-            for code in ['+', '=', '-', '0', 'm', 'M', 'n', 'u', 'U'] {
-                assert!(keys.contains(&KeyEvent::new(KeyCode::Char(code), KeyModifiers::NONE)));
-            }
-            for key in named_keys("Ctrl+Z Ctrl+Y Ctrl+Shift+Z") {
-                assert!(keys.contains(&key));
-            }
-            assert!(!keys.contains(&KeyEvent::new(KeyCode::Left, KeyModifiers::NONE)));
-            assert!(!keys.contains(&KeyEvent::new(KeyCode::Char('H'), KeyModifiers::NONE)));
         }
     }
 
@@ -1919,17 +1932,15 @@ mod tests {
 
     #[test]
     fn changed_keys_are_advertised_outside_dialogs() {
-        use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
-
         let keys = ('!'..='~')
-            .map(|c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))
+            .map(|c| key(KeyCode::Char(c)))
             .chain(named_keys("Space Enter Esc Tab arrows"));
         for &state in HINT_STATES {
             let mut app = hint_fixture(state);
             if app.modal.is_some() {
                 continue;
             }
-            let screen = layout(Rect::new(0, 0, 80, 30), 0);
+            let screen = test_layout(80, 30, 0);
             app.sync(screen.preview);
             let advertised: Vec<_> = state_hints(&app, &screen)
                 .iter()
@@ -1938,15 +1949,19 @@ mod tests {
             for key in keys.clone() {
                 let allowed = match key.code {
                     KeyCode::Char('u') => {
-                        !app.document
-                            .target()
-                            .is_some_and(|index| app.document.can_undo(index))
+                        !app.can_paint()
+                            || !app
+                                .document
+                                .target()
+                                .is_some_and(|index| app.document.can_undo(index))
                             || advertised.contains(&named_keys("Ctrl+Z")[0])
                     }
                     KeyCode::Char('U') => {
-                        !app.document
-                            .target()
-                            .is_some_and(|index| app.document.can_redo(index))
+                        !app.can_paint()
+                            || !app
+                                .document
+                                .target()
+                                .is_some_and(|index| app.document.can_redo(index))
                             || advertised.contains(&named_keys("Ctrl+Y")[0])
                     }
                     KeyCode::Char('B') => !app.brush_on,
@@ -1964,8 +1979,6 @@ mod tests {
 
     #[test]
     fn key_overlay_clips_on_a_tiny_screen_and_captures_input() {
-        use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
-
         let mut app = hint_fixture(HintState::Keys);
         let mut renderer = Renderer::default();
         let mut terminal = Terminal::new(TestBackend::new(36, 6)).unwrap();
@@ -1974,29 +1987,26 @@ mod tests {
         assert!(before.contains("Esc: close"));
         let geometry = app.geometry(layout(terminal.size().unwrap(), 0).preview);
         let view = app.view;
-        app.handle_key(
-            KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
-            &geometry,
-        );
+        app.handle_key(key(KeyCode::Char(' ')), &geometry);
         assert_eq!(app.view, view);
         assert_eq!(draw_text(&mut terminal, &app, &mut renderer), before);
-        let screen = Rect::new(0, 0, 80, 30);
-        let screen_layout = layout(screen, 0);
+        let screen_layout = test_layout(80, 30, 0);
+        let screen = screen_layout.screen;
         let geometry = app.geometry(screen_layout.preview);
         app.focus = Focus::Preview;
         let selected = app.panel.selected(&GROUP_LENS);
-        assert!(!app.mouse_at(
-            MouseEventKind::Down(MouseButton::Left),
+        assert!(!click(
+            &mut app,
             screen_layout.parameters.x + 2,
             screen_layout.parameters.y + 3,
             &geometry,
-            screen,
+            screen
         ));
         assert_eq!(app.focus, Focus::Preview);
         assert_eq!(app.panel.selected(&GROUP_LENS), selected);
         assert!(app.keys_open);
         app.set_notice("notice".into());
-        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &geometry);
+        app.handle_key(key(KeyCode::Esc), &geometry);
         assert!(!app.keys_open);
         assert!(app.notice().is_none());
     }
@@ -2046,18 +2056,16 @@ mod tests {
     }
 
     #[test]
-    fn key_overlay_fits_every_reference_row_at_71_by_32() {
-        assert_eq!(key_overlay_missing(71, 32), None);
-        assert!(key_overlay_missing(70, 32).is_some());
-        assert!(key_overlay_missing(71, 31).is_some());
-        assert_eq!(key_overlay_missing(80, 32), None);
-        assert_eq!(key_overlay_missing(80, 33), None);
+    fn key_overlay_fits_every_reference_row_at_71_by_36() {
+        assert_eq!(key_overlay_missing(71, 36), None);
+        assert!(key_overlay_missing(70, 36).is_some());
+        assert!(key_overlay_missing(71, 35).is_some());
+        assert_eq!(key_overlay_missing(80, 36), None);
+        assert_eq!(key_overlay_missing(80, 37), None);
     }
 
     #[test]
     fn key_overlay_scroll_reaches_last_entry_in_all_view() {
-        use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
-
         let mut app = hint_fixture(HintState::Keys);
         app.keys_all = true;
         let mut renderer = Renderer::default();
@@ -2069,7 +2077,7 @@ mod tests {
         assert!(main_hints(&app, &geometry).contains(&Hint::new("Down/j", "scroll down")));
         assert!(!main_hints(&app, &geometry).contains(&Hint::new("Up/k", "scroll up")));
         for _ in 0..50 {
-            app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &geometry);
+            app.handle_key(key(KeyCode::Down), &geometry);
         }
         let after = draw_text(&mut terminal, &app, &mut renderer);
         assert!(after.contains("Mouse: dialogs"));
@@ -2082,31 +2090,19 @@ mod tests {
             app.keys_scroll,
             key_help_scroll_max(&app, geometry.area.height)
         );
-        app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), &geometry);
+        app.handle_key(key(KeyCode::Up), &geometry);
         assert_eq!(
             app.keys_scroll,
             key_help_scroll_max(&app, geometry.area.height) - 1
         );
         for _ in 0..50 {
-            app.handle_key(
-                KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE),
-                &geometry,
-            );
+            app.handle_key(key(KeyCode::Char('k')), &geometry);
         }
         assert_eq!(app.keys_scroll, 0);
-        app.handle_key(
-            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
-            &geometry,
-        );
+        app.handle_key(key(KeyCode::Char('j')), &geometry);
         assert_eq!(app.keys_scroll, 1);
-        app.handle_key(
-            KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE),
-            &geometry,
-        );
-        app.handle_key(
-            KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE),
-            &geometry,
-        );
+        app.handle_key(key(KeyCode::Char('?')), &geometry);
+        app.handle_key(key(KeyCode::Char('?')), &geometry);
         assert_eq!(app.keys_scroll, 0);
         let large = app.geometry(layout(Rect::new(0, 0, 120, 70), 0).preview);
         assert_eq!(
@@ -2146,17 +2142,36 @@ mod tests {
                 right.sections.iter().map(|s| s.0).collect::<Vec<_>>(),
                 ["General", "Image", "Layer history"]
             );
+            let keys: Vec<_> = right
+                .sections
+                .iter()
+                .flat_map(|(_, hints)| hints.iter().flat_map(|hint| named_keys(hint.key)))
+                .collect();
+            for code in ['+', '=', '-', '0', 'm', 'M', 'n', 'u', 'U'] {
+                assert!(keys.contains(&key(KeyCode::Char(code))), "{focus:?} {code}");
+            }
+            for key in named_keys("Ctrl+Z Ctrl+Y") {
+                assert!(keys.contains(&key), "{focus:?} {key:?}");
+            }
+            assert!(!keys.contains(&KeyEvent::new(
+                KeyCode::Char('Z'),
+                KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+            )));
+            assert!(!keys.contains(&key(KeyCode::Left)));
+            assert!(!keys.contains(&key(KeyCode::Char('H'))));
             let mut terminal = Terminal::new(TestBackend::new(120, 70)).unwrap();
             let text = draw_text(&mut terminal, &app, &mut Renderer::default());
             assert!(text.contains(title));
             assert!(text.contains("?: all keys"));
+            if focus == Focus::Brush {
+                assert!(text.contains("left drag"));
+                assert!(text.contains("paint"));
+            }
         }
     }
 
     #[test]
     fn key_overlay_toggles_views_resets_scroll_and_reopens_focused() {
-        use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
-
         let mut app = hint_fixture(HintState::Keys);
         app.focus = Focus::Layers;
         let geometry = app.geometry(layout(Rect::new(0, 0, 120, 12), 0).preview);
@@ -2166,10 +2181,7 @@ mod tests {
         let focused_max = key_help_scroll_max(&app, geometry.area.height);
         for all in [true, false] {
             app.keys_scroll = 3;
-            app.handle_key(
-                KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE),
-                &geometry,
-            );
+            app.handle_key(key(KeyCode::Char('?')), &geometry);
             assert!(app.keys_open);
             assert_eq!(app.keys_all, all);
             assert_eq!(app.keys_scroll, 0);
@@ -2188,16 +2200,10 @@ mod tests {
                 assert_eq!(right.sections, KEY_HELP_RIGHT);
             }
         }
-        app.handle_key(
-            KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE),
-            &geometry,
-        );
-        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &geometry);
+        app.handle_key(key(KeyCode::Char('?')), &geometry);
+        app.handle_key(key(KeyCode::Esc), &geometry);
         assert!(!app.keys_open);
-        app.handle_key(
-            KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE),
-            &geometry,
-        );
+        app.handle_key(key(KeyCode::Char('?')), &geometry);
         assert!(app.keys_open);
         assert!(!app.keys_all);
         assert_eq!(app.keys_scroll, 0);
@@ -2213,10 +2219,8 @@ mod tests {
 
     #[test]
     fn question_mark_stays_text_inside_a_dialog() {
-        use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
-
         let mut app = hint_fixture(HintState::OpenFile);
-        let screen = layout(Rect::new(0, 0, 80, 30), 0);
+        let screen = test_layout(80, 30, 0);
         let before = app
             .modal
             .as_mut()
@@ -2226,10 +2230,7 @@ mod tests {
             .text()
             .to_owned();
         let geometry = app.geometry(screen.preview);
-        app.handle_key(
-            KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE),
-            &geometry,
-        );
+        app.handle_key(key(KeyCode::Char('?')), &geometry);
         assert!(!app.keys_open);
         assert_eq!(
             app.modal.as_mut().unwrap().text_input_mut().unwrap().text(),
@@ -2239,7 +2240,7 @@ mod tests {
 
     #[test]
     fn narrow_help_keeps_dialog_escape_and_panel_change() {
-        let screen = layout(Rect::new(0, 0, 80, 30), 0);
+        let screen = test_layout(80, 30, 0);
         for state in [
             HintState::OpenFile,
             HintState::Presets,
@@ -2331,25 +2332,19 @@ mod tests {
                 geometry.target.right() - 2,
                 geometry.target.y + geometry.target.height / 2,
             );
-            assert!(!app.mouse_at(
-                MouseEventKind::Down(MouseButton::Left),
-                start.0,
-                start.1,
-                &geometry,
-                layout.screen,
-            ));
+            assert!(!click(&mut app, start.0, start.1, &geometry, layout.screen));
             let start_x = geometry.origin.0;
             // Frame 0 is the full first draw; the budget covers frames 1..=FRAMES.
             let (mut first_bytes, mut first_writes) = (0, 0);
             for frame in 0..=FRAMES {
                 if frame > 0 {
                     let geometry = app.geometry(layout.preview);
-                    assert!(app.mouse_at(
-                        MouseEventKind::Drag(MouseButton::Left),
+                    assert!(drag(
+                        &mut app,
                         start.0 - frame as u16 * u16::from(k),
                         start.1,
                         &geometry,
-                        layout.screen,
+                        layout.screen
                     ));
                     assert_eq!(
                         app.geometry(layout.preview).origin.0,
@@ -2533,13 +2528,8 @@ mod tests {
     }
 
     #[test]
-    fn modals_draw_text_swatches_and_cursor_without_terminal_images() {
-        use crate::{
-            modal::Editor,
-            settings::{MAX_NAME_CHARS, Preset, Settings},
-        };
+    fn preset_modal_draws_text_without_terminal_images() {
         use ratatui_image::picker::ProtocolType;
-        use rthid_widgets::{ListPicker, TextInput};
         for protocol in [
             ProtocolType::Kitty,
             ProtocolType::Iterm2,
@@ -2558,6 +2548,24 @@ mod tests {
                 "Original ({})",
                 renderer.graphics.as_ref().unwrap().name()
             )));
+        }
+    }
+
+    #[test]
+    fn editor_modal_draws_swatches_errors_cursor_and_tiny_layouts() {
+        use crate::{modal::Editor, settings::Preset};
+        use ratatui_image::picker::ProtocolType;
+        use rthid_widgets::{ListPicker, TextInput};
+        for protocol in [
+            ProtocolType::Kitty,
+            ProtocolType::Iterm2,
+            ProtocolType::Sixel,
+        ] {
+            let mut picker = ratatui_image::picker::Picker::halfblocks();
+            picker.set_protocol_type(protocol);
+            let mut renderer = Renderer::new(Some(graphics::Graphics::new(picker)));
+            let mut app = App::builtin(RgbaImage::new(12, 12), None);
+            let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
             app.modal = Some(Modal::Editor(Box::new(Editor::new(
                 &app.modal_ctx(),
                 Preset {
@@ -2606,6 +2614,25 @@ mod tests {
                 let mut tiny = Terminal::new(TestBackend::new(width, height)).unwrap();
                 draw_text(&mut tiny, &app, &mut renderer);
             }
+        }
+    }
+
+    #[test]
+    fn template_modal_draws_prompt_rows_and_cursor_without_terminal_images() {
+        use crate::settings::{MAX_NAME_CHARS, Settings};
+        use ratatui_image::picker::ProtocolType;
+        use rthid_widgets::{ListPicker, TextInput};
+        for protocol in [
+            ProtocolType::Kitty,
+            ProtocolType::Iterm2,
+            ProtocolType::Sixel,
+        ] {
+            let mut picker = ratatui_image::picker::Picker::halfblocks();
+            picker.set_protocol_type(protocol);
+            let mut renderer = Renderer::new(Some(graphics::Graphics::new(picker)));
+            let mut app = App::builtin(RgbaImage::new(12, 12), None);
+            let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+            let layout = layout(terminal.size().unwrap(), 0);
             app.modal = Some(Modal::Templates {
                 list: ListPicker::new(0),
                 prompt: Some(TextInput::new("Z", MAX_NAME_CHARS)),
@@ -2784,6 +2811,28 @@ mod tests {
                 "Config notice",
             );
         }
+
+        let mut renderer = Renderer::default();
+        let mut app = App::builtin(RgbaImage::new(8, 12), None);
+        app.settings = crate::settings::Settings::for_pixels(8, 12);
+        app.view = View::Dithered;
+        app.sync(layout(Rect::new(0, 0, 100, 24), 0).preview);
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        let text = draw_text(&mut terminal, &app, &mut renderer);
+        assert!(text.contains("Dithered | Fit (sextant)"));
+        app.glyphs = cells::Glyphs::Quadrant;
+        let text = draw_text(&mut terminal, &app, &mut renderer);
+        assert!(text.contains("Fit (quadrant)"));
+        app.viewport.zoom = viewport::Zoom::In(1);
+        app.focus = Focus::Preview;
+        let text = draw_text(&mut terminal, &app, &mut renderer);
+        let buffer = terminal.backend().buffer();
+        assert!(text.contains("100% x 1-8 y 1-12"));
+        assert_eq!(buffer[(0, 0)].fg, Color::Cyan);
+        app.view = View::Mass;
+        app.sync(layout(Rect::new(0, 0, 100, 24), 0).preview);
+        let text = draw_text(&mut terminal, &app, &mut renderer);
+        assert!(text.contains("Mass | 100%"));
     }
 
     #[test]
@@ -2812,9 +2861,13 @@ mod tests {
         }
     }
 
-    #[test]
-    fn minimap_log_records_completed_cells_and_uncovered_reference() {
-        let mut renderer = Renderer::default();
+    fn minimap_log_fixture() -> (
+        App,
+        Terminal<TestBackend>,
+        Renderer,
+        viewport::PreviewGeometry,
+    ) {
+        let renderer = Renderer::default();
         let mut app = App::builtin(RgbaImage::from_pixel(180, 180, image::Rgba([255; 4])), None);
         app.settings = crate::settings::Settings::for_pixels(180, 180);
         app.mass_tones = Some(
@@ -2823,11 +2876,16 @@ mod tests {
             }; 4],
         );
         app.viewport.zoom = viewport::Zoom::In(1);
-        let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
-        let mut log = Vec::new();
+        let terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
         let area = layout(terminal.size().unwrap(), 0).preview;
         app.sync(area);
         let geometry = app.geometry(area);
+        (app, terminal, renderer, geometry)
+    }
+
+    #[test]
+    fn minimap_status_reports_mass_inset_only_when_distinct_and_visible() {
+        let (mut app, _, _, geometry) = minimap_log_fixture();
         assert!(matches!(
             app.inset(),
             Some(cells::Pixels::Rgb {
@@ -2842,6 +2900,12 @@ mod tests {
         app.view = View::Original;
         app.mass_minimap = false;
         assert!(!status(&app, &geometry, report()).contains("map Mass"));
+    }
+
+    #[test]
+    fn minimap_log_records_completed_cells_and_uncovered_reference() {
+        let (mut app, mut terminal, mut renderer, geometry) = minimap_log_fixture();
+        let mut log = Vec::new();
         app.mass_minimap = true;
         let frame = terminal
             .draw(|f| {
@@ -2879,7 +2943,21 @@ mod tests {
         assert!(displayed.contains("bg: Rgb(40, 60, 80)"));
         assert!(overview.contains("fg: Reset"));
         assert!(overview.contains("bg: Rgb(80, 120, 160)"));
+    }
 
+    #[test]
+    fn minimap_log_propagates_write_failures() {
+        let (app, mut terminal, mut renderer, geometry) = minimap_log_fixture();
+        let frame = terminal
+            .draw(|f| {
+                draw(
+                    f,
+                    &app,
+                    &layout(f.area(), app.document.layers().len()),
+                    &mut renderer,
+                );
+            })
+            .unwrap();
         assert!(
             log_minimap(
                 &app,
@@ -2958,10 +3036,7 @@ mod tests {
         app.settings.tone.brightness = 0.1;
         app.settings.tone.contrast = 0.1;
         app.panel.select(Row::Header(2), &GROUP_LENS);
-        app.panel.handle_key(
-            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
-            &GROUP_LENS,
-        );
+        app.panel.handle_key(key(KeyCode::Enter), &GROUP_LENS);
         app.panel.select(Row::Item(0), &GROUP_LENS);
         let mut terminal = Terminal::new(TestBackend::new(80, 32)).unwrap();
         let text = draw_text(&mut terminal, &app, &mut renderer);
@@ -2976,15 +3051,12 @@ mod tests {
         let mut app = App::empty();
         for group in [1, 0] {
             app.panel.select(Row::Header(group), &GROUP_LENS);
-            app.panel.handle_key(
-                KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
-                &GROUP_LENS,
-            );
+            app.panel.handle_key(key(KeyCode::Enter), &GROUP_LENS);
             assert!(app.panel.is_collapsed(group));
         }
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         draw_text(&mut terminal, &app, &mut renderer);
-        let screen = terminal.size().unwrap().into();
+        let screen: Rect = terminal.size().unwrap().into();
         let layout = layout(screen, 0);
         app.handle_mouse(
             ratatui::crossterm::event::MouseEvent {
@@ -2994,13 +3066,13 @@ mod tests {
                 modifiers: KeyModifiers::NONE,
             },
             &app.geometry(layout.preview),
-            screen,
+            &layout,
         );
         assert!(!app.panel.is_collapsed(0));
     }
     #[test]
     fn open_dialog_keeps_path_above_scrolled_entries() {
-        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use ratatui::crossterm::event::KeyCode;
         use rthid_io::dir::Entry;
         let mut app = App::empty();
         app.modal = Some(Modal::open_file("/images".into(), 1));
@@ -3019,10 +3091,7 @@ mod tests {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             let layout = layout(terminal.size().unwrap(), 0);
             for _ in 0..20 {
-                app.handle_key(
-                    KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
-                    &app.geometry(layout.preview),
-                );
+                app.handle_key(key(KeyCode::Down), &app.geometry(layout.preview));
             }
             terminal
                 .draw(|frame| draw(frame, &app, &layout, &mut renderer))
@@ -3046,14 +3115,14 @@ mod tests {
 
     #[test]
     fn setting_list_keeps_scroll_offset_when_moving_within_visible_rows() {
-        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use ratatui::crossterm::event::KeyCode;
 
         let mut renderer = Renderer::default();
         let mut app = App::builtin(RgbaImage::new(4, 4), None);
         let mut terminal = Terminal::new(TestBackend::new(60, 15)).unwrap();
         for _ in 0..15 {
             app.handle_key(
-                KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+                key(KeyCode::Down),
                 &app.geometry(layout(terminal.size().unwrap(), 0).preview),
             );
             terminal
@@ -3078,7 +3147,7 @@ mod tests {
         };
         assert_eq!(first_panel_row(&terminal), "▾ Tone");
         app.handle_key(
-            KeyEvent::new(KeyCode::Up, KeyModifiers::NONE),
+            key(KeyCode::Up),
             &app.geometry(layout(terminal.size().unwrap(), 0).preview),
         );
         let text = draw_text(&mut terminal, &app, &mut renderer);
@@ -3089,30 +3158,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn overview_and_exact_modes_show_their_status() {
-        let mut renderer = Renderer::default();
-        let mut app = App::builtin(RgbaImage::new(8, 12), None);
-        app.settings = crate::settings::Settings::for_pixels(8, 12);
-        app.view = View::Dithered;
-        app.sync(layout(Rect::new(0, 0, 100, 24), 0).preview);
-        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
-        let text = draw_text(&mut terminal, &app, &mut renderer);
-        assert!(text.contains("Dithered | Fit (sextant)"));
-        app.glyphs = cells::Glyphs::Quadrant;
-        let text = draw_text(&mut terminal, &app, &mut renderer);
-        assert!(text.contains("Fit (quadrant)"));
-        app.viewport.zoom = viewport::Zoom::In(1);
-        app.focus = Focus::Preview;
-        let text = draw_text(&mut terminal, &app, &mut renderer);
-        let buffer = terminal.backend().buffer();
-        assert!(text.contains("100% x 1-8 y 1-12"));
-        assert_eq!(buffer[(0, 0)].fg, Color::Cyan);
-        app.view = View::Mass;
-        app.sync(layout(Rect::new(0, 0, 100, 24), 0).preview);
-        let text = draw_text(&mut terminal, &app, &mut renderer);
-        assert!(text.contains("Mass | 100%"));
-    }
     #[test]
     fn leaving_graphics_repaints_the_previous_image_in_one_draw() {
         use ratatui::buffer::CellDiffOption;

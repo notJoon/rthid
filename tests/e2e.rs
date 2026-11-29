@@ -352,7 +352,12 @@ fn cli_rejects_exports_inside_sessions_before_starting_the_terminal() {
                 .unwrap();
             assert!(!output.status.success());
             let error = String::from_utf8_lossy(&output.stderr);
-            assert!(error.contains("inside the session directory"), "{error}");
+            let expected = if name == "source-1.png" {
+                "source image cannot be overwritten"
+            } else {
+                "inside the session directory"
+            };
+            assert!(error.contains(expected), "{error}");
         }
     }
     assert_eq!(
