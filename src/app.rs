@@ -552,13 +552,22 @@ impl App {
             .any(|save| save.dir == dir && save.document == self.document.id());
         if !own_pending && dir.exists() && !session::is_saveable(&dir) {
             self.set_notice(format!("save: not a session directory: {}", dir.display()));
-        } else if !own_pending && self.session.is_none() && dir.exists() {
+        } else if !own_pending
+            && self.session.is_none()
+            && dir.exists()
+            && std::fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_some())
+        {
+            let detail = if session::is_session(&dir) {
+                "The existing session will be replaced."
+            } else {
+                "Files from an earlier save will be replaced."
+            };
             self.confirm(
                 Confirm::new(format!(
                     "Overwrite {}?",
                     dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy()
                 ))
-                .detail("The existing session will be replaced.")
+                .detail(detail)
                 .yes_label("overwrite"),
                 Effect::SaveSession { dir },
             );
@@ -3028,9 +3037,29 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(dir.join("source-1.png"), b"partial").unwrap();
         ctrl(&mut app, 's');
-        assert!(
-            matches!(&app.modal, Some(Modal::Confirm { question, .. }) if question.message() == "Overwrite photo.rthid?")
+        let Some(Modal::Confirm { question, .. }) = &app.modal else {
+            panic!("expected confirmation")
+        };
+        assert_eq!(question.message(), "Overwrite photo.rthid?");
+        assert_eq!(
+            question.lines()[0].to_string(),
+            "Files from an earlier save will be replaced."
         );
+    }
+
+    #[test]
+    fn empty_session_directory_saves_without_confirmation() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("photo.png");
+        let dir = session::default_path(&source);
+        std::fs::create_dir(&dir).unwrap();
+        let mut app = App::builtin(RgbaImage::new(2, 3), None);
+        app.open_image(source, RgbaImage::new(2, 3));
+
+        ctrl(&mut app, 's');
+
+        assert!(app.modal.is_none());
+        assert!(matches!(&app.outbox[0].0, Job::Save { dir: target, .. } if target == &dir));
     }
 
     #[test]
