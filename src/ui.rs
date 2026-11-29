@@ -195,9 +195,15 @@ const KEY_HELP_RIGHT: &[KeySection] = &[
 
 fn zoom_hint(app: &App, geometry: &viewport::PreviewGeometry) -> Option<Hint> {
     let can_zoom_in =
-        app.viewport.zoom.step(true, geometry.grid, geometry.area) != app.viewport.zoom;
+        app.viewport
+            .zoom
+            .step(true, geometry.grid, geometry.area, geometry.cell_aspect)
+            != app.viewport.zoom;
     let can_zoom_out =
-        app.viewport.zoom.step(false, geometry.grid, geometry.area) != app.viewport.zoom;
+        app.viewport
+            .zoom
+            .step(false, geometry.grid, geometry.area, geometry.cell_aspect)
+            != app.viewport.zoom;
     let key = match (can_zoom_in, can_zoom_out) {
         (true, true) => "+/-",
         (true, false) => "+",
@@ -463,6 +469,13 @@ impl Renderer {
             ..Self::default()
         }
     }
+
+    /// Detected font aspect, or the default when terminal graphics are unavailable.
+    pub(crate) fn cell_aspect(&self) -> f64 {
+        self.graphics
+            .as_ref()
+            .map_or(viewport::CELL_ASPECT, graphics::Graphics::cell_aspect)
+    }
 }
 
 // TODO: Use Glyphs { approximate } and Image { protocol, error } variants when the slider lands.
@@ -500,7 +513,12 @@ pub fn log_minimap(
         viewport,
     }) = geometry.minimap
     {
-        let mut fitted = viewport::geometry(&viewport::Viewport::default(), geometry.grid, map);
+        let mut fitted = viewport::geometry(
+            &viewport::Viewport::default(),
+            geometry.grid,
+            map,
+            geometry.cell_aspect,
+        );
         fitted.target = map;
         cells::render(
             pixels,
@@ -1090,7 +1108,11 @@ fn status(app: &App, geometry: &viewport::PreviewGeometry, report: PreviewReport
             }
         )
     } else {
-        let percent = (geometry.zoom.scale(geometry.grid, geometry.area) * 100.0).round() as u32;
+        let percent = (geometry
+            .zoom
+            .scale(geometry.grid, geometry.area, geometry.cell_aspect)
+            * 100.0)
+            .round() as u32;
         let (w, h) = geometry.visible;
         if w == 0 || h == 0 {
             format!("{percent}% empty")
@@ -2663,10 +2685,10 @@ mod tests {
                 zoom,
                 ..viewport::Viewport::default()
             };
-            let before = viewport::geometry(&app.viewport, (16, 16), area);
+            let before = viewport::geometry(&app.viewport, (16, 16), area, viewport::CELL_ASPECT);
             assert!(status(&app, &before, PreviewReport::default()).contains(initial));
             app.viewport.pan(i64::MAX, i64::MAX, &before);
-            let after = viewport::geometry(&app.viewport, (16, 16), area);
+            let after = viewport::geometry(&app.viewport, (16, 16), area, viewport::CELL_ASPECT);
             assert!(status(&app, &after, PreviewReport::default()).contains(panned));
         }
     }
@@ -3072,18 +3094,10 @@ mod tests {
                 let mut app = App::builtin(RgbaImage::new(12, 12), None);
                 let mut picker = ratatui_image::picker::Picker::halfblocks();
                 picker.set_protocol_type(protocol);
-                let font = picker.font_size();
-                let geometry = app.geometry(layout(ratatui::layout::Size::new(100, 40), 0).preview);
-                let (cw, ch) = viewport::fit_aspect(
-                    geometry.grid.0,
-                    geometry.grid.1,
-                    geometry.area,
-                    f64::from(font.height) / f64::from(font.width),
-                );
-                let old = geometry
-                    .area
-                    .centered(Constraint::Length(cw), Constraint::Length(ch));
                 let mut renderer = Renderer::new(Some(graphics::Graphics::new(picker)));
+                app.set_cell_aspect(renderer.cell_aspect());
+                let geometry = app.geometry(layout(ratatui::layout::Size::new(100, 40), 0).preview);
+                let old = geometry.target;
                 let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
                 terminal
                     .draw(|frame| {

@@ -146,6 +146,35 @@ impl Placement {
         })
     }
 
+    /// Maps an original source point forward to its dot-grid position.
+    /// `source` must match the size passed to `new`.
+    pub(crate) fn dot_point(&self, point: (f64, f64), source: (u32, u32)) -> (f64, f64) {
+        debug_assert!(source.0 > 0 && source.1 > 0 && self.sw > 0 && self.sh > 0);
+        let (ew, eh) = if self.rotation.swaps_axes() {
+            (source.1, source.0)
+        } else {
+            source
+        };
+        let (mut x, y) = match self.rotation {
+            Rotation::R0 => point,
+            Rotation::R90 => (f64::from(source.1 - 1) - point.1, point.0),
+            Rotation::R180 => (
+                f64::from(source.0 - 1) - point.0,
+                f64::from(source.1 - 1) - point.1,
+            ),
+            Rotation::R270 => (point.1, f64::from(source.0 - 1) - point.0),
+        };
+        if self.flip {
+            x = f64::from(ew - 1) - x;
+        }
+        (
+            (x + 0.5) * f64::from(self.sw) / f64::from(ew) + self.x as f64 - 0.5
+                + f64::from(self.inset),
+            (y + 0.5) * f64::from(self.sh) / f64::from(eh) + self.y as f64 - 0.5
+                + f64::from(self.inset),
+        )
+    }
+
     /// Image area cells the resized source covers, as `(x0, y0, x1, y1)` with exclusive ends.
     pub fn covered(&self) -> (u32, u32, u32, u32) {
         let clip = |offset: i64, size: u32, area: u32| {
