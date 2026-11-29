@@ -1,0 +1,220 @@
+use super::*;
+
+#[test]
+fn focus_cycles_both_ways_and_escape_only_leaves_preview() {
+    let mut app = App::empty();
+    assert_eq!(app.focus, Focus::Parameters);
+    for expected in [
+        Focus::Brush,
+        Focus::Layers,
+        Focus::Preview,
+        Focus::Parameters,
+    ] {
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.focus, expected);
+    }
+    for expected in [
+        Focus::Preview,
+        Focus::Layers,
+        Focus::Brush,
+        Focus::Parameters,
+    ] {
+        app.handle_key(
+            KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
+            &app.geometry(test_layout().preview),
+        );
+        assert_eq!(app.focus, expected);
+    }
+    for focus in [
+        Focus::Preview,
+        Focus::Parameters,
+        Focus::Brush,
+        Focus::Layers,
+    ] {
+        app.focus = focus;
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(
+            app.focus,
+            if focus == Focus::Preview {
+                Focus::Parameters
+            } else {
+                focus
+            }
+        );
+        assert!(!app.quit);
+    }
+}
+
+#[test]
+fn local_keys_only_change_the_focused_block() {
+    for focus in [
+        Focus::Preview,
+        Focus::Parameters,
+        Focus::Brush,
+        Focus::Layers,
+    ] {
+        let mut app = app_at(Setting::Brightness);
+        press(&mut app, KeyCode::Char('n'));
+        app.focus = focus;
+        let settings = app.settings.clone();
+        let brush = app.brush;
+        let settings_row = app.panel.selected(&GROUP_LENS);
+        press(&mut app, KeyCode::Right);
+        assert_eq!(
+            app.settings != settings,
+            focus == Focus::Parameters,
+            "{focus:?}"
+        );
+        assert_eq!(app.brush != brush, focus == Focus::Brush, "{focus:?}");
+        if focus != Focus::Parameters {
+            assert_eq!(app.panel.selected(&GROUP_LENS), settings_row);
+        }
+    }
+    let mut app = app_at(Setting::Brightness);
+    app.focus = Focus::Brush;
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.brush_picker.selected(BrushRow::ALL.len()), Some(1));
+
+    let mut app = app_at(Setting::Brightness);
+    press(&mut app, KeyCode::Char('n'));
+    app.focus = Focus::Preview;
+    let revision = app.document.revision();
+    for code in ['v', 'x', '[', ']'] {
+        press(&mut app, KeyCode::Char(code));
+    }
+    assert_eq!(app.document.revision(), revision);
+    assert!(app.modal.is_none());
+}
+
+#[test]
+fn paste_edits_active_fields_or_requests_an_image() {
+    let mut app = App::empty();
+    for code in [KeyCode::Char('P'), KeyCode::Char('n'), KeyCode::Enter] {
+        press(&mut app, code);
+    }
+    app.handle_paste("My\n Pa\tlette猫\u{1b}");
+    assert_eq!(
+        app.modal.as_mut().unwrap().text_input_mut().unwrap().text(),
+        "My Palette猫"
+    );
+    assert!(jobs(&mut app).is_empty());
+    press(&mut app, KeyCode::Esc);
+    app.handle_paste("'/tmp/ignored.jpg'");
+    assert!(jobs(&mut app).is_empty());
+
+    app.modal = Some(Modal::templates());
+    press(&mut app, KeyCode::Char('n'));
+    app.handle_paste("Template");
+    assert_eq!(
+        app.modal.as_mut().unwrap().text_input_mut().unwrap().text(),
+        "Template"
+    );
+    app.modal = None;
+    app.handle_paste("ordinary text");
+    app.handle_paste("notes.txt");
+    assert!(jobs(&mut app).is_empty());
+    app.handle_paste("'/tmp/My Photo.jpg'");
+    assert_eq!(app.notice(), Some("Loading My Photo.jpg"));
+    press(&mut app, KeyCode::Char('o'));
+    app.apply(Effect::ListDir(PathBuf::from("/other"))).unwrap();
+    assert!(matches!(jobs(&mut app).as_slice(), [
+            Job::Open { path, dir: None, protect }, Job::List(_), Job::List(listed)
+        ] if protect.is_empty() && path == &PathBuf::from("/tmp/My Photo.jpg") && listed == &PathBuf::from("/other")));
+    assert!(jobs(&mut app).is_empty());
+
+    let mut app = App::empty();
+    app.open_dialog("/images".into());
+    app.handle_paste(&"猫\n".repeat(100_000));
+    let Some(Modal::OpenFile(picker)) = &app.modal else {
+        panic!("open dialog expected")
+    };
+    assert!(picker.typed);
+    assert_eq!(picker.input.text().chars().count(), PATH_MAX_CHARS);
+    app.handle_paste(&format!("/{}.png", "a".repeat(5000)));
+    let Some(Modal::OpenFile(picker)) = &app.modal else {
+        panic!("open dialog expected")
+    };
+    assert_eq!(picker.input.text().chars().count(), PATH_MAX_CHARS);
+}
+
+#[test]
+fn empty_preview_ignores_navigation_but_keeps_panel_edits() {
+    let mut app = App::empty();
+    app.settings.card = BUSINESS_CARD;
+    assert!(app.source_path().is_none());
+    assert!(app.displayed().is_none());
+    assert_eq!(app.grid_size(), (0, 0));
+    assert!(app.grid_cache.source.is_none());
+    for focus in [false, true] {
+        app.focus = if focus {
+            Focus::Preview
+        } else {
+            Focus::Parameters
+        };
+        for code in [' ', '+', '=', '-', '0', 'm'] {
+            press(&mut app, KeyCode::Char(code));
+        }
+        if focus {
+            for code in [
+                KeyCode::Left,
+                KeyCode::Right,
+                KeyCode::Up,
+                KeyCode::Down,
+                KeyCode::Char('h'),
+                KeyCode::Char('j'),
+                KeyCode::Char('k'),
+                KeyCode::Char('l'),
+                KeyCode::Char('H'),
+                KeyCode::Char('J'),
+                KeyCode::Char('K'),
+                KeyCode::Char('L'),
+            ] {
+                press(&mut app, code);
+            }
+        }
+        let layout = test_layout();
+        app.handle_mouse(
+            mouse_event(MouseEventKind::Down(MouseButton::Left), 2, 3),
+            &app.geometry(layout.preview),
+            &layout,
+        );
+        assert_eq!(app.viewport.zoom, Zoom::Fit);
+        assert_eq!((app.viewport.x, app.viewport.y), (0, 0));
+        assert!(!app.viewport.hide_minimap);
+        assert!(app.last_drag.is_none());
+        assert_eq!(app.view, View::Original);
+        assert_eq!(versions(&app), (0, 0));
+    }
+    app.focus = Focus::Parameters;
+    press(&mut app, KeyCode::Right);
+    assert_eq!(
+        app.settings.card,
+        crate::settings::Card::from_id("business-landscape")
+    );
+    assert!(app.displayed().is_none());
+    app.open_image(PathBuf::from("first.png"), RgbaImage::new(20, 10));
+    assert_eq!(app.grid_size(), (450, 250));
+    assert!(app.displayed().is_some());
+    assert_eq!(app.view, View::Original);
+    assert_eq!(versions(&app), (1, 0));
+}
+
+#[test]
+fn quit_keys_and_ctrl_chords() {
+    let mut app = app_at(Setting::Card);
+    press(&mut app, KeyCode::Esc);
+    assert!(!app.quit);
+    press(&mut app, KeyCode::Char('q'));
+    assert!(app.quit);
+    let mut app = app_at(Setting::Card);
+    let mut release = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE);
+    release.kind = KeyEventKind::Release;
+    app.handle_key(release, &app.geometry(test_layout().preview));
+    assert!(!app.quit);
+    let version = versions(&app);
+    ctrl(&mut app, 'r');
+    app.refresh(false);
+    assert_eq!(versions(&app), version);
+    ctrl(&mut app, 'c');
+    assert!(app.quit);
+}
