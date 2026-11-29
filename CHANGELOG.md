@@ -42,8 +42,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   inside it
 - Files inside a session directory open that session instead of being opened as images
 - Ctrl+S refuses to save a session inside another session
-- Overwrite-session and delete-layer confirmations are skipped with a notice if another
-  document opens before they are accepted
+- Overwrite-session and delete-layer confirmations and the palette editor close with a
+  notice when another document opens
+- A palette being edited in the preset editor no longer carries over to a newly opened
+  document as its saved palette
 - Zoom, pan and minimap visibility changes mark editing sessions as modified, while
   terminal resize clamping does not
 - The help line keeps focused controls first, followed by applicable layer, history and

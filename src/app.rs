@@ -303,10 +303,7 @@ impl App {
                             Confirm::new(format!("Delete {}?", self.document.layers()[index].name))
                                 .detail("Its brush strokes and their undo history are lost.")
                                 .yes_label("delete"),
-                            Effect::RemoveLayer {
-                                index,
-                                epoch: self.document_epoch,
-                            },
+                            Effect::RemoveLayer { index },
                         );
                     }
                     KeyCode::Char('[' | ']') => {
@@ -459,6 +456,13 @@ impl App {
     }
 
     fn set_image(&mut self, path: PathBuf, image: RgbaImage) {
+        if let Some(original) = self.modal.as_ref().and_then(Modal::editor_original) {
+            self.settings = original.clone();
+        }
+        if matches!(&self.modal, Some(Modal::Editor(_) | Modal::Confirm { .. })) {
+            self.modal = None;
+            self.set_notice("dialog closed: another document was opened".into());
+        }
         let row = self
             .layers
             .selected(self.document.layers().len())
@@ -560,10 +564,7 @@ impl App {
                 ))
                 .detail("The existing session will be replaced.")
                 .yes_label("overwrite"),
-                Effect::SaveSession {
-                    dir,
-                    epoch: self.document_epoch,
-                },
+                Effect::SaveSession { dir },
             );
         } else {
             self.save_session(dir);
@@ -1789,11 +1790,7 @@ impl App {
                 self.apply_setting(setting, self.settings.with_choice(setting, index));
             }
             Effect::Quit => self.quit = true,
-            Effect::RemoveLayer { index, epoch } => {
-                if epoch != self.document_epoch {
-                    self.set_notice("layer delete skipped: another document was opened".into());
-                    return Ok(());
-                }
+            Effect::RemoveLayer { index } => {
                 self.document.remove_layer(index);
                 self.layers.invalidate();
                 if let Some(index) = self.document.selected() {
@@ -1804,13 +1801,7 @@ impl App {
             }
             Effect::OpenConfirmed(path, dir) => self.start_open(path, dir),
             Effect::OpenLoaded(outcome) => self.replace_open(*outcome),
-            Effect::SaveSession { dir, epoch } => {
-                if epoch != self.document_epoch {
-                    self.set_notice("save skipped: another document was opened".into());
-                    return Ok(());
-                }
-                self.save_session(dir);
-            }
+            Effect::SaveSession { dir } => self.save_session(dir),
             Effect::Open(path, dir) => self.request_open(path, Some(dir)),
             Effect::ListDir(path) => self.request_list(path),
             Effect::Notice(message) => {
@@ -2189,6 +2180,123 @@ mod tests {
                 assert!(app.open_request.is_none());
             }
         }
+    }
+
+    #[test]
+    fn opening_image_abandons_editor_draft_before_recording_saved_state() {
+        let mut app = app_at(Setting::Palette);
+        press(&mut app, KeyCode::Char('f'));
+        let original = app.settings.clone();
+        assert!(original.flip);
+        for code in [KeyCode::Char('P'), KeyCode::Char('n')] {
+            press(&mut app, code);
+        }
+        assert!(matches!(app.modal, Some(Modal::Editor(_))));
+        assert_ne!(app.settings.palette.name(), original.palette.name());
+
+        app.open_image("next.png".into(), RgbaImage::new(2, 3));
+
+        assert_eq!(app.settings.palette, original.palette);
+        assert!(!app.settings.flip);
+        assert!(app.modal.is_none());
+        assert_eq!(
+            app.notice(),
+            Some("dialog closed: another document was opened")
+        );
+        assert!(!app.modified());
+        let settings = app.settings.clone();
+        press(&mut app, KeyCode::Esc);
+        assert!(app.settings == settings);
+    }
+
+    #[test]
+    fn opening_image_restores_editor_below_confirmation() {
+        let mut app = app_at(Setting::Palette);
+        let original = app.settings.clone();
+        for code in [KeyCode::Char('P'), KeyCode::Char('n')] {
+            press(&mut app, code);
+        }
+        assert_ne!(app.settings.palette.name(), original.palette.name());
+        app.confirm(Confirm::new("x"), Effect::Quit);
+
+        app.open_image("next.png".into(), RgbaImage::new(2, 3));
+
+        assert_eq!(app.settings.palette, original.palette);
+        assert!(app.modal.is_none());
+        assert!(!app.modified());
+    }
+
+    #[test]
+    fn editor_draft_during_load_is_discarded_only_when_open_is_accepted() {
+        for accept in [false, true] {
+            let mut app = app_at(Setting::Palette);
+            let original = app.settings.clone();
+            app.request_open("next.png".into(), None);
+            app.take_jobs();
+            for code in [KeyCode::Char('P'), KeyCode::Char('n')] {
+                press(&mut app, code);
+            }
+            let draft = app.settings.clone();
+            assert!(draft != original);
+
+            app.complete(done(
+                &app,
+                IoOutcome::Opened(Ok(Opened::Image {
+                    path: "next.png".into(),
+                    image: RgbaImage::new(2, 3),
+                })),
+            ));
+            assert!(matches!(app.modal, Some(Modal::Confirm { .. })));
+            press(&mut app, KeyCode::Char(if accept { 'y' } else { 'n' }));
+
+            if accept {
+                assert_eq!(app.settings.palette, original.palette);
+                assert!(app.modal.is_none());
+                assert_eq!(
+                    app.notice(),
+                    Some("dialog closed: another document was opened")
+                );
+            } else {
+                assert!(app.settings == draft);
+                assert!(matches!(app.modal, Some(Modal::Editor(_))));
+            }
+        }
+    }
+
+    #[test]
+    fn session_load_replaces_editor_draft_with_session_settings() {
+        let mut app = app_at(Setting::Palette);
+        let mut session = snapshot(&app);
+        session.settings.strength = 0.37;
+        let expected = session.settings.clone();
+        for code in [KeyCode::Char('P'), KeyCode::Char('n')] {
+            press(&mut app, code);
+        }
+        assert!(app.settings != expected);
+
+        app.open_session("next.rthid".into(), session);
+
+        assert!(app.settings == expected);
+        assert!(app.modal.is_none());
+        assert_eq!(
+            app.notice(),
+            Some("dialog closed: another document was opened")
+        );
+    }
+
+    #[test]
+    fn exempt_preset_dialog_stays_open_when_another_image_opens() {
+        let mut app = app_at(Setting::Palette);
+        press(&mut app, KeyCode::Char('P'));
+        assert!(matches!(app.modal, Some(Modal::Presets { .. })));
+
+        app.open_image("next.png".into(), RgbaImage::new(2, 3));
+
+        assert!(matches!(app.modal, Some(Modal::Presets { .. })));
+        assert_ne!(
+            app.notice(),
+            Some("dialog closed: another document was opened")
+        );
     }
 
     #[test]
@@ -2628,7 +2736,7 @@ mod tests {
     }
 
     #[test]
-    fn session_overwrite_confirmation_skips_after_another_document_opens() {
+    fn session_overwrite_confirmation_closes_when_another_document_opens() {
         let temp = tempfile::tempdir().unwrap();
         let source = temp.path().join("photo.png");
         let target = temp.path().join("photo.rthid");
@@ -2650,16 +2758,17 @@ mod tests {
         ctrl(&mut app, 's');
         assert!(matches!(app.modal, Some(Modal::Confirm { .. })));
         app.complete(open);
+        assert!(app.modal.is_none());
+        assert_eq!(
+            app.notice(),
+            Some("dialog closed: another document was opened")
+        );
         press(&mut app, KeyCode::Char('y'));
 
         assert!(app.take_jobs().is_empty());
         assert_eq!(
             std::fs::read(target.join("manifest.toml")).unwrap(),
             manifest
-        );
-        assert_eq!(
-            app.notice(),
-            Some("save skipped: another document was opened")
         );
     }
 
@@ -3849,7 +3958,7 @@ mod tests {
     }
 
     #[test]
-    fn layer_delete_confirmation_skips_after_another_document_opens() {
+    fn layer_delete_confirmation_closes_when_another_document_opens() {
         let temp = tempfile::tempdir().unwrap();
         let next_path = temp.path().join("next.rthid");
         let mut app = App::builtin(RgbaImage::new(8, 8), None);
@@ -3872,13 +3981,14 @@ mod tests {
             })),
         ));
         let layers = app.document.layers().len();
+        assert!(app.modal.is_none());
+        assert_eq!(
+            app.notice(),
+            Some("dialog closed: another document was opened")
+        );
         press(&mut app, KeyCode::Char('y'));
 
         assert_eq!(app.document.layers().len(), layers);
-        assert_eq!(
-            app.notice(),
-            Some("layer delete skipped: another document was opened")
-        );
     }
 
     #[test]
