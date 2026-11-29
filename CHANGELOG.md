@@ -23,13 +23,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- Ctrl+Shift+Z is no longer treated as redo; Ctrl+Y and U remain the redo keys
-- Undo and redo are labeled as paint history and refuse a hidden target layer, matching painting
-- Brush and layer hints keep the brush toggle ahead of paint history and hide layer movement
-  when the current layer list cannot move
+- Undo and redo apply to paint history only and refuse a hidden target layer; Ctrl+Shift+Z
+  is no longer redo
 - Session errors no longer suggest saving elsewhere, which rthid cannot do
-- Startup and in-app session opens report protected export paths consistently
-- Unsupported old session versions no longer suggest upgrading rthid
 - Session open and save errors, and export errors, show the reason before the path, so a
   cut-off status line still says what went wrong
 - The right column is split into Parameters, Brush and Layers blocks with their own focus
@@ -44,10 +40,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- Rejected parameter changes now show why they could not be applied
+- Reverting a layer edit to its saved state no longer leaves the session marked as modified
+- Rejected parameter changes show why they could not be applied
 - Saving into an empty `.rthid` directory no longer asks to replace a session
-- Undoing, toggling visibility, or moving a layer back to its saved state no longer
-  leaves the session marked as modified
 - After a session is opened, `o` starts in the folder that holds the session instead of
   inside it
 - Files inside a session directory open that session instead of being opened as images
