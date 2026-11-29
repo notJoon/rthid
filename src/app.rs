@@ -271,14 +271,42 @@ impl App {
         self.select_layer_row(index);
     }
 
-    fn handle_layer_key(&mut self, code: KeyCode) -> bool {
+    fn layer_history(&mut self, redo: bool) {
         if self.source_path().is_none() {
-            return false;
+            return;
         }
         let row = self
             .layers
             .selected(self.document.layers().len())
             .unwrap_or(0);
+        if !self.can_paint() {
+            self.set_notice("target layer is hidden".into());
+            self.layers.select(row);
+            return;
+        }
+        let action = if redo { "redo" } else { "undo" };
+        let target = self.document.target();
+        let changed = target.is_some_and(|index| {
+            if redo {
+                self.document.redo(index)
+            } else {
+                self.document.undo(index)
+            }
+        });
+        let prefix = target.map_or_else(String::new, |index| {
+            format!("{}: ", self.document.layers()[index].name)
+        });
+        self.set_notice(format!(
+            "{prefix}{}{action}",
+            if changed { "" } else { "nothing to " }
+        ));
+        self.layers.select(row);
+    }
+
+    fn handle_layer_key(&mut self, code: KeyCode) -> bool {
+        if self.source_path().is_none() {
+            return false;
+        }
         match code {
             KeyCode::Char('n') => {
                 self.document.add_layer(self.document.next_layer_name());
@@ -286,32 +314,7 @@ impl App {
                 self.layers.select(0);
             }
             KeyCode::Char('u' | 'U') => {
-                if !self.can_paint() {
-                    self.set_notice("target layer is hidden".into());
-                    self.layers.select(row);
-                    return true;
-                }
-                let action = if code == KeyCode::Char('u') {
-                    "undo"
-                } else {
-                    "redo"
-                };
-                let target = self.document.target();
-                let changed = target.is_some_and(|index| {
-                    if action == "undo" {
-                        self.document.undo(index)
-                    } else {
-                        self.document.redo(index)
-                    }
-                });
-                let prefix = target.map_or_else(String::new, |index| {
-                    format!("{}: ", self.document.layers()[index].name)
-                });
-                self.set_notice(format!(
-                    "{prefix}{}{action}",
-                    if changed { "" } else { "nothing to " }
-                ));
-                self.layers.select(row);
+                self.layer_history(code == KeyCode::Char('U'));
             }
             _ => {
                 let Some(index) = self.focused_layer() else {
@@ -1554,8 +1557,7 @@ impl App {
         }
         if key.modifiers == KeyModifiers::CONTROL && matches!(key.code, KeyCode::Char('z' | 'y')) {
             if self.modal.is_none() {
-                let undo = key.code == KeyCode::Char('z');
-                self.handle_layer_key(KeyCode::Char(if undo { 'u' } else { 'U' }));
+                self.layer_history(key.code == KeyCode::Char('y'));
             }
             return;
         }
