@@ -47,12 +47,19 @@ const PREVIEW_KEYS: KeySection = (
     &[Hint::new("hjkl/arrows", "pan"), Hint::new("HJKL", "page")],
 );
 const NEW_LAYER: Hint = Hint::new("n", "new layer");
-const UNDO_LAYER: Hint = Hint::new("Ctrl+Z / u", "undo layer");
-const REDO_LAYER: Hint = Hint::new("Ctrl+Y / U", "redo layer");
-const TARGET_LAYER: Hint = Hint::new("Enter", "target on/off");
+const UNDO_PAINT: Hint = Hint::new("Ctrl+Z", "undo paint");
+const REDO_PAINT: Hint = Hint::new("Ctrl+Y", "redo paint");
+const UNDO_PAINT_KEYS: Hint = Hint::new("Ctrl+Z / u", "undo paint");
+const REDO_PAINT_KEYS: Hint = Hint::new("Ctrl+Y / U", "redo paint");
+const TARGET_LAYER: Hint = Hint::new("Enter", "target");
 const SHOW_LAYER: Hint = Hint::new("v", "show/hide");
 const DELETE_LAYER: Hint = Hint::new("x", "delete");
-const MOVE_LAYER: Hint = Hint::new("[/]", "move down/up");
+const MOVE_LAYER: Hint = Hint::new("[ ]", "move");
+const BRUSH_TOGGLE: Hint = Hint::new("b", "brush");
+const BRUSH_MODE: Hint = Hint::new("B", "dodge/burn");
+const PAINT_DRAG: Hint = Hint::new("left drag", "paint");
+const TOGGLE_VIEW: Hint = Hint::new("Space", "original/dither");
+const EXIT_PREVIEW: Hint = Hint::new("Esc", "parameters");
 const LAYERS_KEYS: KeySection = (
     "Layers",
     &[
@@ -68,7 +75,7 @@ const PREVIEW_MOUSE: KeySection = (
     &[
         Hint::new("minimap click/drag", "center view"),
         Hint::new("drag on preview", "move image"),
-        Hint::new("brush left drag", "paint"),
+        PAINT_DRAG,
         Hint::new("wheel", "pan"),
     ],
 );
@@ -84,6 +91,7 @@ const PANEL_MOUSE: KeySection = (
 const BRUSH_MOUSE: KeySection = (
     "Mouse: brush",
     &[
+        PAINT_DRAG,
         Hint::new("click row", "focus/select"),
         Hint::new("wheel", "focus/select"),
     ],
@@ -102,10 +110,10 @@ const GENERAL_KEYS: KeySection = (
     "General",
     &[
         Hint::new("Tab/BackTab", "focus"),
-        Hint::new("Esc", "exit preview"),
+        EXIT_PREVIEW,
         Hint::new("?", "keys"),
-        Hint::new("b", "brush"),
-        Hint::new("B", "dodge/burn"),
+        BRUSH_TOGGLE,
+        BRUSH_MODE,
         Hint::new("q/Ctrl+C", "quit"),
         Hint::new("o", "open"),
         Hint::new("Ctrl+S", "save"),
@@ -116,7 +124,7 @@ const GENERAL_KEYS: KeySection = (
 const IMAGE_KEYS: KeySection = (
     "Image",
     &[
-        Hint::new("Space", "original/dither"),
+        TOGGLE_VIEW,
         Hint::new("a", "mass study"),
         Hint::new("r/R", "rotate"),
         Hint::new("f", "flip"),
@@ -141,17 +149,21 @@ const KEY_HELP_REGIONS: &[(Focus, &str, &[KeySection])] = &[
 const KEY_HELP_GLOBAL: &[KeySection] = &[
     GENERAL_KEYS,
     IMAGE_KEYS,
-    ("Layer history", &[NEW_LAYER, UNDO_LAYER, REDO_LAYER]),
+    (
+        "Layer history",
+        &[NEW_LAYER, UNDO_PAINT_KEYS, REDO_PAINT_KEYS],
+    ),
 ];
 const KEY_HELP_LEFT: &[KeySection] = &[
-    ("Parameters / Brush", PARAMETERS_KEYS.1),
+    PARAMETERS_KEYS,
+    BRUSH_KEYS,
     IMAGE_KEYS,
     (
         "Layers",
         &[
             NEW_LAYER,
-            UNDO_LAYER,
-            REDO_LAYER,
+            UNDO_PAINT_KEYS,
+            REDO_PAINT_KEYS,
             ListPicker::MOVE,
             TARGET_LAYER,
             SHOW_LAYER,
@@ -168,7 +180,7 @@ const KEY_HELP_RIGHT: &[KeySection] = &[
         &[
             Hint::new("minimap click/drag", "center view"),
             Hint::new("drag on preview", "move image"),
-            Hint::new("brush left drag", "paint"),
+            PAINT_DRAG,
             Hint::new("click row", "focus/select"),
             Hint::new("panel click again", "list"),
             Hint::new("click again", "target on/off"),
@@ -218,10 +230,10 @@ fn hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hint> {
     let layer_focus = app.focused_layer().is_some();
     if layer_focus {
         result.extend([
-            Hint::new("Enter", "target"),
+            TARGET_LAYER,
             SHOW_LAYER,
             DELETE_LAYER,
-            Hint::new("[ ]", "move"),
+            MOVE_LAYER,
             NEW_LAYER,
         ]);
     }
@@ -229,21 +241,21 @@ fn hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hint> {
         && let Some(index) = app.document.target()
     {
         if app.document.can_undo(index) {
-            result.push(Hint::new("Ctrl+Z", "undo layer"));
+            result.push(UNDO_PAINT);
         }
         if app.document.can_redo(index) {
-            result.push(Hint::new("Ctrl+Y", "redo layer"));
+            result.push(REDO_PAINT);
         }
     }
     if app.brush_on {
-        result.push(Hint::new("B", "dodge/burn"));
+        result.push(BRUSH_MODE);
         if app.can_paint() {
-            result.push(Hint::new("drag", "paint"));
+            result.push(PAINT_DRAG);
         }
-        result.push(Hint::new("b", "brush"));
+        result.push(BRUSH_TOGGLE);
     }
     if !app.brush_on {
-        result.push(Hint::new("b", "brush"));
+        result.push(BRUSH_TOGGLE);
     }
     if !layer_focus {
         result.push(NEW_LAYER);
@@ -346,10 +358,10 @@ fn generic_main_hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hi
     if app.focus == Focus::Preview {
         return if image {
             vec![
-                Hint::new("Space", "original/dithered"),
+                TOGGLE_VIEW,
                 Hint::new("a", "mass study"),
                 Hint::new("Tab", "focus"),
-                Hint::new("Esc", "parameters"),
+                EXIT_PREVIEW,
                 Hint::new("q", "quit"),
                 Hint::new("r/R", "rotate"),
                 Hint::new("f", "flip"),
@@ -362,7 +374,7 @@ fn generic_main_hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hi
             vec![
                 Hint::new("o", "open"),
                 Hint::new("Tab", "focus"),
-                Hint::new("Esc", "parameters"),
+                EXIT_PREVIEW,
                 Hint::new("q", "quit"),
                 Hint::new("P", "presets"),
                 Hint::new("T", "templates"),
@@ -377,7 +389,7 @@ fn generic_main_hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hi
         Some(Hint::new("q", "quit")),
         Some(Hint::new("o", "open")),
         image.then_some(Hint::new("Ctrl+S", "save")),
-        image.then_some(Hint::new("Space", "original/dithered")),
+        image.then_some(TOGGLE_VIEW),
         image.then_some(Hint::new("a", "mass study")),
         image.then(|| zoom_hint(app, geometry)).flatten(),
         (image && zoomed).then_some(Hint::new("0", "fit")),
@@ -1374,9 +1386,9 @@ mod tests {
         assert_eq!(
             &actual[focused.len()..focused.len() + 4],
             [
-                Hint::new("B", "dodge/burn"),
-                Hint::new("drag", "paint"),
-                Hint::new("b", "brush"),
+                BRUSH_MODE,
+                PAINT_DRAG,
+                BRUSH_TOGGLE,
                 Hint::new("n", "new layer")
             ]
         );
@@ -1384,7 +1396,7 @@ mod tests {
         app.brush_picker.select(1);
         assert!(hints(&app, &geometry).contains(&Hint::new("d", "reset")));
         app.brush_on = false;
-        assert!(!hints(&app, &geometry).contains(&Hint::new("drag", "paint")));
+        assert!(!hints(&app, &geometry).contains(&PAINT_DRAG));
     }
 
     #[test]
@@ -1423,19 +1435,10 @@ mod tests {
         ] {
             app.focus = focus;
             let hints = hints(&app, &geometry);
-            for expected in [
-                Hint::new("n", "new layer"),
-                Hint::new("Ctrl+Z", "undo layer"),
-                Hint::new("Ctrl+Y", "redo layer"),
-            ] {
+            for expected in [Hint::new("n", "new layer"), UNDO_PAINT, REDO_PAINT] {
                 assert!(hints.contains(&expected), "{expected:?}");
             }
-            for expected in [
-                Hint::new("Enter", "target"),
-                Hint::new("v", "show/hide"),
-                Hint::new("x", "delete"),
-                Hint::new("[ ]", "move"),
-            ] {
+            for expected in [TARGET_LAYER, SHOW_LAYER, DELETE_LAYER, MOVE_LAYER] {
                 assert_eq!(hints.contains(&expected), focus == Focus::Layers);
             }
         }
@@ -1466,13 +1469,13 @@ mod tests {
             assert!(line.contains("Up/Down k/j: select"), "{width}: {line}");
             assert!(line.contains("x: delete"), "{width}: {line}");
             assert!(line.contains("n: new layer"), "{width}: {line}");
-            assert!(line.contains("Ctrl+Z: undo layer"), "{width}: {line}");
+            assert!(line.contains("Ctrl+Z: undo paint"), "{width}: {line}");
 
             app.brush_on = true;
             let line = hint_row(&app);
             assert!(line.contains("Up/Down k/j: select"), "{width}: {line}");
             assert!(line.contains("x: delete"), "{width}: {line}");
-            assert!(line.contains("Ctrl+Z: undo layer"), "{width}: {line}");
+            assert!(line.contains("Ctrl+Z: undo paint"), "{width}: {line}");
 
             app.focus = Focus::Parameters;
             app.panel.select(
@@ -1487,7 +1490,7 @@ mod tests {
             let line = hint_row(&app);
             assert!(line.contains("Left/Right h/l: change"), "{width}: {line}");
             assert!(line.contains("B: dodge/burn"), "{width}: {line}");
-            assert!(line.contains("Ctrl+Z: undo layer"), "{width}: {line}");
+            assert!(line.contains("Ctrl+Z: undo paint"), "{width}: {line}");
 
             let mut app = hint_fixture(HintState::OverflowPreview);
             app.brush_on = true;
@@ -2054,12 +2057,12 @@ mod tests {
     }
 
     #[test]
-    fn key_overlay_fits_every_reference_row_at_71_by_32() {
-        assert_eq!(key_overlay_missing(71, 32), None);
-        assert!(key_overlay_missing(70, 32).is_some());
-        assert!(key_overlay_missing(71, 31).is_some());
-        assert_eq!(key_overlay_missing(80, 32), None);
-        assert_eq!(key_overlay_missing(80, 33), None);
+    fn key_overlay_fits_every_reference_row_at_71_by_36() {
+        assert_eq!(key_overlay_missing(71, 36), None);
+        assert!(key_overlay_missing(70, 36).is_some());
+        assert!(key_overlay_missing(71, 35).is_some());
+        assert_eq!(key_overlay_missing(80, 36), None);
+        assert_eq!(key_overlay_missing(80, 37), None);
     }
 
     #[test]
@@ -2158,6 +2161,10 @@ mod tests {
             let text = draw_text(&mut terminal, &app, &mut Renderer::default());
             assert!(text.contains(title));
             assert!(text.contains("?: all keys"));
+            if focus == Focus::Brush {
+                assert!(text.contains("left drag"));
+                assert!(text.contains("paint"));
+            }
         }
     }
 
