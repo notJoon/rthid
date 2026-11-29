@@ -1062,7 +1062,7 @@ mod tests {
     }
 
     #[test]
-    fn save_refuses_newer_and_broken_manifests_without_changing_files() {
+    fn invalid_manifests_are_named_refused_and_never_suggest_saving_elsewhere() {
         let temp = tempfile::tempdir().unwrap();
         write(temp.path(), fixture()).unwrap();
         let path = temp.path().join("manifest.toml");
@@ -1073,6 +1073,7 @@ mod tests {
         names.sort();
         for (text, message) in [
             ("version = 2", "newer rthid (version 2), upgrade rthid"),
+            ("version = 0", "unsupported session version (version 0)"),
             ("[broken", "broken manifest"),
             ("version = 1", "broken manifest"),
         ] {
@@ -1084,6 +1085,8 @@ mod tests {
             );
             let read_error = read_err(temp.path());
             assert!(read_error.contains(message), "{read_error}");
+            assert!(!read_error.contains("elsewhere"), "{read_error}");
+            assert!(!error.contains("elsewhere"), "{error}");
             assert_eq!(fs::read_to_string(&path).unwrap(), text);
             let mut after: Vec<_> = fs::read_dir(temp.path())
                 .unwrap()
@@ -1092,6 +1095,19 @@ mod tests {
             after.sort();
             assert_eq!(after, names);
         }
+
+        let unrecognized = tempfile::tempdir().unwrap();
+        fs::write(unrecognized.path().join("keep"), b"keep").unwrap();
+        let error = write(unrecognized.path(), fixture()).unwrap_err();
+        assert!(!error.to_string().contains("elsewhere"), "{error}");
+
+        fs::write(&path, "version = 1").unwrap();
+        assert!(read_err(temp.path()).contains("manifest.toml"));
+
+        let missing = tempfile::tempdir().unwrap();
+        write(missing.path(), fixture()).unwrap();
+        fs::remove_file(missing.path().join("source-1.png")).unwrap();
+        assert!(read_err(missing.path()).contains("source-1.png"));
     }
 
     #[test]
@@ -1112,27 +1128,6 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(new.contains("upgrade rthid"), "{new}");
-    }
-
-    #[test]
-    fn session_errors_never_suggest_saving_elsewhere() {
-        let temp = tempfile::tempdir().unwrap();
-        write(temp.path(), fixture()).unwrap();
-        let manifest = temp.path().join("manifest.toml");
-        for text in ["version = 2", "version = 0", "[broken"] {
-            fs::write(&manifest, text).unwrap();
-            for error in [
-                read(temp.path()).err().unwrap(),
-                write(temp.path(), fixture()).unwrap_err(),
-            ] {
-                assert!(!error.to_string().contains("elsewhere"), "{error}");
-            }
-        }
-
-        let unrecognized = tempfile::tempdir().unwrap();
-        fs::write(unrecognized.path().join("keep"), b"keep").unwrap();
-        let error = write(unrecognized.path(), fixture()).unwrap_err();
-        assert!(!error.to_string().contains("elsewhere"), "{error}");
     }
 
     #[test]
@@ -1410,20 +1405,6 @@ mod tests {
         fs::create_dir(dir.join("source-9.png")).unwrap();
         fs::remove_file(dir.join("manifest.toml")).unwrap();
         assert!(!is_saveable(&dir));
-    }
-
-    #[test]
-    fn refuses_broken_newer_and_missing_files_with_file_names() {
-        let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path();
-        for text in ["version = 2", "[broken", "version = 1"] {
-            fs::write(dir.join("manifest.toml"), text).unwrap();
-            assert!(read_err(dir).contains("manifest.toml"));
-        }
-        fs::remove_file(dir.join("manifest.toml")).unwrap();
-        write(dir, fixture()).unwrap();
-        fs::remove_file(dir.join("source-1.png")).unwrap();
-        assert!(read_err(dir).contains("source-1.png"));
     }
 
     #[test]

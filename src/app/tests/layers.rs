@@ -128,66 +128,55 @@ fn assert_cursor_targets(app: &App, name: &str) {
 }
 
 #[test]
-fn deleting_bottom_layer_targets_layer_above_at_cursor() {
-    let mut app = App::builtin(RgbaImage::new(4, 4), None);
-    for _ in 0..3 {
-        press(&mut app, KeyCode::Char('n'));
+fn deleting_layers_retargets_the_cursor() {
+    for (case, layer_count, expected) in [
+        ("bottom", 3, "Layer 1"),
+        ("middle", 3, "Layer 1"),
+        ("non-target", 4, "Layer 2"),
+    ] {
+        let mut app = App::builtin(RgbaImage::new(4, 4), None);
+        for _ in 0..layer_count {
+            press(&mut app, KeyCode::Char('n'));
+        }
+        app.focus = Focus::Layers;
+        match case {
+            "bottom" => {
+                press(&mut app, KeyCode::Down);
+                press(&mut app, KeyCode::Char('['));
+                assert_eq!(
+                    app.document
+                        .layers()
+                        .iter()
+                        .rev()
+                        .map(|layer| layer.name.as_str())
+                        .collect::<Vec<_>>(),
+                    ["Layer 3", "Layer 1", "Layer 2"]
+                );
+                press(&mut app, KeyCode::Enter);
+            }
+            "middle" => {
+                press(&mut app, KeyCode::Down);
+                press(&mut app, KeyCode::Enter);
+            }
+            "non-target" => {
+                for _ in 0..3 {
+                    press(&mut app, KeyCode::Down);
+                }
+                press(&mut app, KeyCode::Enter);
+                assert_eq!(
+                    app.document.layers()[app.document.target().unwrap()].name,
+                    "Layer 1"
+                );
+                press(&mut app, KeyCode::Up);
+                press(&mut app, KeyCode::Up);
+            }
+            _ => unreachable!(),
+        }
+        press(&mut app, KeyCode::Char('x'));
+        press(&mut app, KeyCode::Char('y'));
+
+        assert_cursor_targets(&app, expected);
     }
-    app.focus = Focus::Layers;
-    press(&mut app, KeyCode::Down);
-    press(&mut app, KeyCode::Char('['));
-    assert_eq!(
-        app.document
-            .layers()
-            .iter()
-            .rev()
-            .map(|layer| layer.name.as_str())
-            .collect::<Vec<_>>(),
-        ["Layer 3", "Layer 1", "Layer 2"]
-    );
-    press(&mut app, KeyCode::Enter);
-    press(&mut app, KeyCode::Char('x'));
-    press(&mut app, KeyCode::Char('y'));
-
-    assert_cursor_targets(&app, "Layer 1");
-}
-
-#[test]
-fn deleting_middle_layer_targets_layer_below_at_cursor() {
-    let mut app = App::builtin(RgbaImage::new(4, 4), None);
-    for _ in 0..3 {
-        press(&mut app, KeyCode::Char('n'));
-    }
-    app.focus = Focus::Layers;
-    press(&mut app, KeyCode::Down);
-    press(&mut app, KeyCode::Enter);
-    press(&mut app, KeyCode::Char('x'));
-    press(&mut app, KeyCode::Char('y'));
-
-    assert_cursor_targets(&app, "Layer 1");
-}
-
-#[test]
-fn deleting_non_target_layer_targets_layer_below_at_cursor() {
-    let mut app = App::builtin(RgbaImage::new(4, 4), None);
-    for _ in 0..4 {
-        press(&mut app, KeyCode::Char('n'));
-    }
-    app.focus = Focus::Layers;
-    for _ in 0..3 {
-        press(&mut app, KeyCode::Down);
-    }
-    press(&mut app, KeyCode::Enter);
-    assert_eq!(
-        app.document.layers()[app.document.target().unwrap()].name,
-        "Layer 1"
-    );
-    press(&mut app, KeyCode::Up);
-    press(&mut app, KeyCode::Up);
-    press(&mut app, KeyCode::Char('x'));
-    press(&mut app, KeyCode::Char('y'));
-
-    assert_cursor_targets(&app, "Layer 2");
 }
 
 #[test]
@@ -289,50 +278,42 @@ fn layer_keys_require_source_and_modal_keeps_input() {
 }
 
 #[test]
-fn layer_click_after_adding_without_redraw_ignores_stale_layout() {
-    let mut app = App::builtin(RgbaImage::new(4, 4), None);
-    press(&mut app, KeyCode::Char('n'));
-    let layout = standard_layout(100, 40, app.document.layers().len());
-    let screen = layout.screen;
-    let geometry = app.geometry(layout.preview);
-    render_layers(&mut app, screen);
-    let top = layout.layers.y + 1;
-    let mark_x = layout.layers.x + 3;
-    press(&mut app, KeyCode::Char('n'));
-    let revision = app.document.revision();
-    click(&mut app, mark_x, top, &geometry, screen);
-    assert_eq!(app.document.revision(), revision);
-    assert!(app.document.layers().iter().all(|layer| layer.visible));
-    render_layers(&mut app, screen);
-    let top = crate::ui::layout(screen, app.document.layers().len())
-        .layers
-        .y
-        + 1;
-    click(&mut app, mark_x, top, &geometry, screen);
-    assert!(app.document.layers()[0].visible);
-    assert!(!app.document.layers()[1].visible);
-}
-
-#[test]
-fn layer_click_after_reorder_without_redraw_ignores_stale_layout() {
-    let mut app = App::builtin(RgbaImage::new(4, 4), None);
-    press(&mut app, KeyCode::Char('n'));
-    press(&mut app, KeyCode::Char('n'));
-    let layout = standard_layout(100, 40, app.document.layers().len());
-    let screen = layout.screen;
-    let geometry = app.geometry(layout.preview);
-    render_layers(&mut app, screen);
-    let top = layout.layers.y + 1;
-    let mark_x = layout.layers.x + 3;
-    app.focus = Focus::Layers;
-    press(&mut app, KeyCode::Char('['));
-    let revision = app.document.revision();
-    click(&mut app, mark_x, top, &geometry, screen);
-    assert_eq!(app.document.revision(), revision);
-    render_layers(&mut app, screen);
-    click(&mut app, mark_x, top, &geometry, screen);
-    assert!(!app.document.layers()[1].visible);
-    assert!(app.document.layers()[0].visible);
+fn layer_click_after_document_change_without_redraw_ignores_stale_layout() {
+    for case in ["add", "reorder"] {
+        let mut app = App::builtin(RgbaImage::new(4, 4), None);
+        press(&mut app, KeyCode::Char('n'));
+        if case == "reorder" {
+            press(&mut app, KeyCode::Char('n'));
+        }
+        let layout = standard_layout(100, 40, app.document.layers().len());
+        let screen = layout.screen;
+        let geometry = app.geometry(layout.preview);
+        render_layers(&mut app, screen);
+        let mut top = layout.layers.y + 1;
+        let mark_x = layout.layers.x + 3;
+        if case == "add" {
+            press(&mut app, KeyCode::Char('n'));
+        } else {
+            app.focus = Focus::Layers;
+            press(&mut app, KeyCode::Char('['));
+        }
+        let revision = app.document.revision();
+        click(&mut app, mark_x, top, &geometry, screen);
+        assert_eq!(app.document.revision(), revision, "{case}");
+        if case == "add" {
+            assert!(app.document.layers().iter().all(|layer| layer.visible));
+        }
+        render_layers(&mut app, screen);
+        if case == "add" {
+            top = crate::ui::layout(screen, app.document.layers().len())
+                .layers
+                .y
+                + 1;
+        }
+        click(&mut app, mark_x, top, &geometry, screen);
+        assert!(app.document.layers()[0].visible);
+        assert!(!app.document.layers()[1].visible);
+    }
 }
 
 #[test]

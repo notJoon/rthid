@@ -1904,32 +1904,6 @@ mod tests {
     }
 
     #[test]
-    fn global_overlay_shortcuts_are_visible_for_every_focus() {
-        for &(focus, _, _) in KEY_HELP_REGIONS {
-            let mut app = hint_fixture(HintState::Keys);
-            app.focus = focus;
-            let (_, global) = key_help(&app);
-            let keys: Vec<_> = global
-                .sections
-                .iter()
-                .flat_map(|(_, hints)| hints.iter().flat_map(|hint| named_keys(hint.key)))
-                .collect();
-            for code in ['+', '=', '-', '0', 'm', 'M', 'n', 'u', 'U'] {
-                assert!(keys.contains(&key(KeyCode::Char(code))));
-            }
-            for key in named_keys("Ctrl+Z Ctrl+Y") {
-                assert!(keys.contains(&key));
-            }
-            assert!(!keys.contains(&KeyEvent::new(
-                KeyCode::Char('Z'),
-                KeyModifiers::CONTROL | KeyModifiers::SHIFT,
-            )));
-            assert!(!keys.contains(&key(KeyCode::Left)));
-            assert!(!keys.contains(&key(KeyCode::Char('H'))));
-        }
-    }
-
-    #[test]
     fn every_overlay_key_is_handled_in_a_representative_state() {
         for sections in [KEY_HELP_LEFT, KEY_HELP_RIGHT] {
             for &(section, section_hints) in sections {
@@ -2163,6 +2137,23 @@ mod tests {
                 right.sections.iter().map(|s| s.0).collect::<Vec<_>>(),
                 ["General", "Image", "Layer history"]
             );
+            let keys: Vec<_> = right
+                .sections
+                .iter()
+                .flat_map(|(_, hints)| hints.iter().flat_map(|hint| named_keys(hint.key)))
+                .collect();
+            for code in ['+', '=', '-', '0', 'm', 'M', 'n', 'u', 'U'] {
+                assert!(keys.contains(&key(KeyCode::Char(code))), "{focus:?} {code}");
+            }
+            for key in named_keys("Ctrl+Z Ctrl+Y") {
+                assert!(keys.contains(&key), "{focus:?} {key:?}");
+            }
+            assert!(!keys.contains(&KeyEvent::new(
+                KeyCode::Char('Z'),
+                KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+            )));
+            assert!(!keys.contains(&key(KeyCode::Left)));
+            assert!(!keys.contains(&key(KeyCode::Char('H'))));
             let mut terminal = Terminal::new(TestBackend::new(120, 70)).unwrap();
             let text = draw_text(&mut terminal, &app, &mut Renderer::default());
             assert!(text.contains(title));
@@ -2783,6 +2774,28 @@ mod tests {
                 "Config notice",
             );
         }
+
+        let mut renderer = Renderer::default();
+        let mut app = App::builtin(RgbaImage::new(8, 12), None);
+        app.settings = crate::settings::Settings::for_pixels(8, 12);
+        app.view = View::Dithered;
+        app.sync(layout(Rect::new(0, 0, 100, 24), 0).preview);
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        let text = draw_text(&mut terminal, &app, &mut renderer);
+        assert!(text.contains("Dithered | Fit (sextant)"));
+        app.glyphs = cells::Glyphs::Quadrant;
+        let text = draw_text(&mut terminal, &app, &mut renderer);
+        assert!(text.contains("Fit (quadrant)"));
+        app.viewport.zoom = viewport::Zoom::In(1);
+        app.focus = Focus::Preview;
+        let text = draw_text(&mut terminal, &app, &mut renderer);
+        let buffer = terminal.backend().buffer();
+        assert!(text.contains("100% x 1-8 y 1-12"));
+        assert_eq!(buffer[(0, 0)].fg, Color::Cyan);
+        app.view = View::Mass;
+        app.sync(layout(Rect::new(0, 0, 100, 24), 0).preview);
+        let text = draw_text(&mut terminal, &app, &mut renderer);
+        assert!(text.contains("Mass | 100%"));
     }
 
     #[test]
@@ -3079,30 +3092,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn overview_and_exact_modes_show_their_status() {
-        let mut renderer = Renderer::default();
-        let mut app = App::builtin(RgbaImage::new(8, 12), None);
-        app.settings = crate::settings::Settings::for_pixels(8, 12);
-        app.view = View::Dithered;
-        app.sync(layout(Rect::new(0, 0, 100, 24), 0).preview);
-        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
-        let text = draw_text(&mut terminal, &app, &mut renderer);
-        assert!(text.contains("Dithered | Fit (sextant)"));
-        app.glyphs = cells::Glyphs::Quadrant;
-        let text = draw_text(&mut terminal, &app, &mut renderer);
-        assert!(text.contains("Fit (quadrant)"));
-        app.viewport.zoom = viewport::Zoom::In(1);
-        app.focus = Focus::Preview;
-        let text = draw_text(&mut terminal, &app, &mut renderer);
-        let buffer = terminal.backend().buffer();
-        assert!(text.contains("100% x 1-8 y 1-12"));
-        assert_eq!(buffer[(0, 0)].fg, Color::Cyan);
-        app.view = View::Mass;
-        app.sync(layout(Rect::new(0, 0, 100, 24), 0).preview);
-        let text = draw_text(&mut terminal, &app, &mut renderer);
-        assert!(text.contains("Mass | 100%"));
-    }
     #[test]
     fn leaving_graphics_repaints_the_previous_image_in_one_draw() {
         use ratatui::buffer::CellDiffOption;

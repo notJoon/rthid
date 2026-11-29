@@ -101,56 +101,57 @@ fn save_failed(app: &mut App) {
 }
 
 #[test]
-fn notice_regression_validation_resolved_during_loading() {
-    let mut app = App::empty();
-    app.handle_paste("/photo.png");
-    for code in [KeyCode::Char('P'), KeyCode::Char('n'), KeyCode::Char('s')] {
-        press(&mut app, code);
+fn resolved_notices_stay_resolved_during_loading() {
+    for case in ["validation", "export", "listing"] {
+        let mut app = if case == "export" {
+            App::builtin(RgbaImage::new(2, 3), Some("preview.png".into()))
+        } else {
+            App::empty()
+        };
+        match case {
+            "validation" => {
+                app.handle_paste("/photo.png");
+                for code in [KeyCode::Char('P'), KeyCode::Char('n'), KeyCode::Char('s')] {
+                    press(&mut app, code);
+                }
+                for code in [
+                    KeyCode::Enter,
+                    KeyCode::Char('Z'),
+                    KeyCode::Enter,
+                    KeyCode::Char('s'),
+                ] {
+                    press(&mut app, code);
+                }
+                assert!(app.library.palettes.find("Z").is_some());
+            }
+            "export" => {
+                app.request_open("photo.png".into(), None);
+                app.complete(done(
+                    &app,
+                    IoOutcome::Exported(Err(failure(rthid_io::io::Op::Encode))),
+                ));
+                app.complete(done(&app, IoOutcome::Exported(Ok("preview.png".into()))));
+            }
+            "listing" => {
+                press(&mut app, KeyCode::Char('o'));
+                app.request_open("photo.png".into(), None);
+                app.complete(done(
+                    &app,
+                    IoOutcome::Listed(Err(failure(rthid_io::io::Op::List))),
+                ));
+                app.complete(done(
+                    &app,
+                    IoOutcome::Listed(Ok(rthid_io::dir::Listing {
+                        dir: "/images".into(),
+                        entries: vec![],
+                    })),
+                ));
+            }
+            _ => unreachable!(),
+        }
+        app.complete(done(&app, opened_photo()));
+        assert!(app.notice().is_none(), "{case}");
     }
-    for code in [
-        KeyCode::Enter,
-        KeyCode::Char('Z'),
-        KeyCode::Enter,
-        KeyCode::Char('s'),
-    ] {
-        press(&mut app, code);
-    }
-    assert!(app.library.palettes.find("Z").is_some());
-    app.complete(done(&app, opened_photo()));
-    assert!(app.notice().is_none());
-}
-
-#[test]
-fn notice_regression_export_resolved_during_loading() {
-    let mut app = App::builtin(RgbaImage::new(2, 3), Some("preview.png".into()));
-    app.request_open("photo.png".into(), None);
-    app.complete(done(
-        &app,
-        IoOutcome::Exported(Err(failure(rthid_io::io::Op::Encode))),
-    ));
-    app.complete(done(&app, IoOutcome::Exported(Ok("preview.png".into()))));
-    app.complete(done(&app, opened_photo()));
-    assert!(app.notice().is_none());
-}
-
-#[test]
-fn notice_regression_listing_resolved_during_loading() {
-    let mut app = App::empty();
-    press(&mut app, KeyCode::Char('o'));
-    app.request_open("photo.png".into(), None);
-    app.complete(done(
-        &app,
-        IoOutcome::Listed(Err(failure(rthid_io::io::Op::List))),
-    ));
-    app.complete(done(
-        &app,
-        IoOutcome::Listed(Ok(rthid_io::dir::Listing {
-            dir: "/images".into(),
-            entries: vec![],
-        })),
-    ));
-    app.complete(done(&app, opened_photo()));
-    assert!(app.notice().is_none());
 }
 
 #[test]

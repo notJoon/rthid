@@ -85,27 +85,6 @@ fn sync_clamps_after_layout_and_grid_changes() {
 }
 
 #[test]
-fn grid_resize_preserves_the_relative_view_center() {
-    let area = Rect::new(0, 0, 20, 10);
-    let mut app = grid_resize_fixture();
-    app.viewport = Viewport {
-        zoom: Zoom::In(1),
-        x: 180,
-        y: 180,
-        ..Viewport::default()
-    };
-    app.sync(area);
-
-    app.settings = Settings::for_pixels(120, 120);
-    app.sync(area);
-    assert_eq!((app.viewport.x, app.viewport.y), (85, 85));
-
-    app.settings = Settings::for_pixels(240, 240);
-    app.sync(area);
-    assert_eq!((app.viewport.x, app.viewport.y), (180, 180));
-}
-
-#[test]
 fn grid_resize_then_pan_before_sync_uses_the_resized_viewport() {
     let area = Rect::new(0, 0, 20, 10);
     let mut app = grid_resize_fixture();
@@ -195,6 +174,18 @@ fn grid_resize_does_not_drift_or_forget_a_fitted_center() {
     };
     app.sync(area);
     let original = app.settings.clone();
+
+    app.viewport.x = 180;
+    app.viewport.y = 180;
+    app.settings = Settings::for_pixels(120, 120);
+    app.sync(area);
+    assert_eq!((app.viewport.x, app.viewport.y), (85, 85));
+    app.settings = Settings::for_pixels(240, 240);
+    app.sync(area);
+    assert_eq!((app.viewport.x, app.viewport.y), (180, 180));
+
+    app.viewport.x = 181;
+    app.viewport.y = 181;
 
     app.settings = Settings::for_pixels(120, 120);
     app.sync(area);

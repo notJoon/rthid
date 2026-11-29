@@ -609,59 +609,55 @@ fn grow_terminal(app: &mut App) {
 }
 
 #[test]
-fn terminal_resize_reclamp_does_not_modify_session() {
-    let mut app = panned_clean_app();
+fn terminal_resize_reclamps_without_creating_session_changes() {
+    for case in ["clean", "saving", "opening", "pending viewport"] {
+        let temp = tempfile::tempdir().unwrap();
+        let mut app = panned_clean_app();
+        let dir = temp.path().join("photo.rthid");
+        let next = temp.path().join("next.png");
+        let tag = match case {
+            "saving" => {
+                app.save_session(dir.clone());
+                Some(app.take_jobs().pop().unwrap().1)
+            }
+            "opening" => {
+                app.request_open(next.clone(), None);
+                app.take_jobs();
+                None
+            }
+            "pending viewport" => {
+                press(&mut app, KeyCode::Char('m'));
+                None
+            }
+            "clean" => None,
+            _ => unreachable!(),
+        };
 
-    grow_terminal(&mut app);
+        grow_terminal(&mut app);
 
-    assert_eq!((app.viewport.x, app.viewport.y), (20, 20));
-    assert!(!app.modified());
-}
-
-#[test]
-fn terminal_resize_during_session_save_stays_clean_after_success() {
-    let temp = tempfile::tempdir().unwrap();
-    let dir = temp.path().join("photo.rthid");
-    let mut app = panned_clean_app();
-    app.save_session(dir.clone());
-    let tag = app.take_jobs().pop().unwrap().1;
-
-    grow_terminal(&mut app);
-    app.complete(session_completion(tag, &dir, true));
-
-    assert!(!app.modified());
-}
-
-#[test]
-fn terminal_resize_during_open_does_not_ask_to_discard_edits() {
-    let temp = tempfile::tempdir().unwrap();
-    let next = temp.path().join("next.png");
-    let mut app = panned_clean_app();
-    app.request_open(next.clone(), None);
-    app.take_jobs();
-
-    grow_terminal(&mut app);
-    app.complete(done(
-        &app,
-        IoOutcome::Opened(Ok(Opened::Image {
-            path: next.clone(),
-            image: RgbaImage::new(4, 5),
-        })),
-    ));
-
-    assert!(app.modal.is_none());
-    assert_eq!(app.source_path(), Some(next.as_path()));
-}
-
-#[test]
-fn terminal_resize_rebases_pan_while_viewport_change_is_pending() {
-    let mut app = panned_clean_app();
-    press(&mut app, KeyCode::Char('m'));
-
-    grow_terminal(&mut app);
-    press(&mut app, KeyCode::Char('m'));
-
-    assert!(!app.modified());
+        match case {
+            "clean" => assert_eq!((app.viewport.x, app.viewport.y), (20, 20)),
+            "saving" => {
+                app.complete(session_completion(tag.unwrap(), &dir, true));
+            }
+            "opening" => {
+                app.complete(done(
+                    &app,
+                    IoOutcome::Opened(Ok(Opened::Image {
+                        path: next.clone(),
+                        image: RgbaImage::new(4, 5),
+                    })),
+                ));
+                assert!(app.modal.is_none());
+                assert_eq!(app.source_path(), Some(next.as_path()));
+            }
+            "pending viewport" => {
+                press(&mut app, KeyCode::Char('m'));
+            }
+            _ => unreachable!(),
+        }
+        assert!(!app.modified(), "{case}");
+    }
 }
 
 #[test]
