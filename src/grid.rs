@@ -1,6 +1,11 @@
 //! Source image, print grid and processed preview caches.
 
-use crate::{document::Document, memo::Memo, print::Placement, settings::Settings};
+use crate::{
+    document::{Document, Revision},
+    memo::Memo,
+    print::Placement,
+    settings::Settings,
+};
 use image::{Rgba, RgbaImage, imageops};
 use rthid_dither::{
     dither::{self, Options, PaletteColor},
@@ -49,9 +54,9 @@ pub(crate) struct MassBuild {
 pub struct GridCache {
     /// Loaded image before scaling and rotation.
     pub(crate) source: Option<RgbaImage>,
-    /// Source with visible exposure layers applied, keyed by history revision.
+    /// Source with visible exposure layers applied, keyed by content revision.
     composed: Option<RgbaImage>,
-    composed_revision: Option<u64>,
+    composed_revision: Option<Revision>,
     composed_generation: u64,
     /// Composed card image cache.
     pub(crate) grid: Memo<GridKey, RgbaImage>,
@@ -99,13 +104,14 @@ impl GridCache {
         let Some(placement) = self.placement(settings) else {
             return false;
         };
-        if self.composed_revision != Some(edits.revision()) {
+        let revision = edits.revision();
+        if self.composed_revision.as_ref() != Some(&revision) {
             let composed = edits.compose(source);
             if composed != self.composed {
                 self.composed_generation += 1;
                 self.composed = composed;
             }
-            self.composed_revision = Some(edits.revision());
+            self.composed_revision = Some(revision);
         }
         let source = self.composed.as_ref().unwrap_or(source);
         self.grid.update(
@@ -385,6 +391,31 @@ mod tests {
         cache.set_source(RgbaImage::from_pixel(8, 8, Rgba([50, 50, 50, 255])));
         assert!(cache.composed.is_none());
         assert!(cache.refresh(&edits, &settings, true, false, &options, &mass::MONO));
+        assert_eq!(cache.grid().unwrap().get_pixel(0, 0).0, [50, 50, 50, 255]);
+    }
+
+    #[test]
+    fn replacing_document_rebuilds_composition_without_setting_source() {
+        use crate::document::STOP;
+
+        let source = RgbaImage::from_pixel(8, 8, Rgba([100, 100, 100, 255]));
+        let mut cache = cache(source);
+        let settings = Settings::for_pixels(8, 8);
+        let options = MassOptions::default();
+        let mut edits = empty_edits(&cache);
+        edits.add_layer("Exposure".into());
+        edits.paint(0, |map| map.add(0, 0, STOP));
+        assert!(cache.refresh(&edits, &settings, true, false, &options, &mass::MONO));
+        assert_eq!(
+            cache.grid().unwrap().get_pixel(0, 0).0,
+            [200, 200, 200, 255]
+        );
+
+        let mut replacement = empty_edits(&cache);
+        replacement.add_layer("Exposure".into());
+        replacement.paint(0, |map| map.add(0, 0, -STOP));
+
+        assert!(cache.refresh(&replacement, &settings, true, false, &options, &mass::MONO));
         assert_eq!(cache.grid().unwrap().get_pixel(0, 0).0, [50, 50, 50, 255]);
     }
 

@@ -22,14 +22,17 @@
 //!
 //! Edits use source pixel coordinates. The grid is rebuilt from the source
 //! on every zoom, pan, rotation, flip or card change.
-//! Every pixel change bumps the document revision, which keys the composed image
-//! cache. Caches therefore never need to be cleared by hand for edits.
+//! Document and exposure map identities key the composed image cache, so
+//! reverting content also restores its revision.
 //!
 //! Sessions use a directory with manifest.toml,
 //! a copy of the shrunk source, and one exposure PNG per nonempty layer.
 //! Ctrl+S saves the session and never overwrites the source image.
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 
 use image::RgbaImage;
 
@@ -42,9 +45,16 @@ pub(crate) const LUMA16_MIDPOINT: u16 = 32768;
 /// Maximum number of undo entries kept per layer.
 pub const HISTORY_LIMIT: usize = 100;
 
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_id() -> u64 {
+    NEXT_ID.fetch_add(1, Ordering::Relaxed)
+}
+
 /// Sparse exposure offsets shared with stroke snapshots.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct ExposureMap {
+    id: u64,
     width: u32,
     height: u32,
     tiles: Vec<Option<Arc<[i16; (TILE * TILE) as usize]>>>,
@@ -54,6 +64,7 @@ impl ExposureMap {
     /// Creates a map with no allocated pixel storage.
     pub fn new(width: u32, height: u32) -> Self {
         Self {
+            id: next_id(),
             width,
             height,
             tiles: vec![None; width.div_ceil(TILE) as usize * height.div_ceil(TILE) as usize],
@@ -131,6 +142,12 @@ impl ExposureMap {
     }
 }
 
+impl PartialEq for ExposureMap {
+    fn eq(&self, other: &Self) -> bool {
+        (self.width, self.height, &self.tiles) == (other.width, other.height, &other.tiles)
+    }
+}
+
 /// A named exposure map with independent visibility.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layer {
@@ -160,22 +177,29 @@ impl Layer {
 /// Layers ordered from bottom to top and their current selection.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Document {
+    id: u64,
     width: u32,
     height: u32,
     layers: Vec<Layer>,
     selected: Option<usize>,
-    revision: u64,
+}
+
+/// Persisted layer content and the document it belongs to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Revision {
+    document: u64,
+    layers: Vec<(u64, String, bool)>,
 }
 
 impl Document {
     /// Creates an unedited document matching the source dimensions.
     pub fn new(width: u32, height: u32) -> Self {
         Self {
+            id: next_id(),
             width,
             height,
             layers: Vec::new(),
             selected: None,
-            revision: 0,
         }
     }
 
@@ -200,12 +224,17 @@ impl Document {
             layer.redo.clear();
         }
         Ok(Self {
+            id: next_id(),
             width,
             height,
             layers,
             selected,
-            revision: 0,
         })
+    }
+
+    /// Identity of this loaded document.
+    pub fn id(&self) -> u64 {
+        self.id
     }
 
     /// Layers in composition order, bottom first.
@@ -234,7 +263,6 @@ impl Document {
     /// Adds a layer at the top and selects it.
     pub fn add_layer(&mut self, name: String) -> usize {
         self.layers.push(Layer::new(name, self.width, self.height));
-        self.revision += 1;
         let index = self.layers.len() - 1;
         self.selected = Some(index);
         index
@@ -246,7 +274,6 @@ impl Document {
             return;
         }
         self.layers.remove(index);
-        self.revision += 1;
         self.selected = (!self.layers.is_empty()).then(|| index.saturating_sub(1));
     }
 
@@ -256,7 +283,6 @@ impl Document {
             && layer.visible != visible
         {
             layer.visible = visible;
-            self.revision += 1;
         }
     }
 
@@ -265,7 +291,6 @@ impl Document {
         if from >= self.layers.len() || to >= self.layers.len() || from == to {
             return;
         }
-        self.revision += 1;
         let layer = self.layers.remove(from);
         self.layers.insert(to, layer);
         self.selected = self.selected.map(|selected| {
@@ -300,16 +325,23 @@ impl Document {
         self.layers.get_mut(index)
     }
 
-    /// Cache key for pixel and structure changes, excluding selection.
-    pub fn revision(&self) -> u64 {
-        self.revision
+    /// Saved layer content in composition order, excluding selection and history.
+    pub fn revision(&self) -> Revision {
+        Revision {
+            document: self.id,
+            layers: self
+                .layers
+                .iter()
+                .map(|layer| (layer.exposure.id, layer.name.clone(), layer.visible))
+                .collect(),
+        }
     }
 
     /// Paints in place after the caller clones the map and before `commit_stroke`.
     pub fn paint(&mut self, index: usize, paint: impl FnOnce(&mut ExposureMap)) {
         if let Some(layer) = self.layers.get_mut(index) {
+            layer.exposure.id = next_id();
             paint(&mut layer.exposure);
-            self.revision += 1;
         }
     }
 
@@ -319,6 +351,7 @@ impl Document {
             return false;
         };
         if layer.exposure == before {
+            layer.exposure.id = before.id;
             return false;
         }
         if layer.undo.len() == HISTORY_LIMIT {
@@ -338,7 +371,6 @@ impl Document {
             return false;
         };
         layer.redo.push(std::mem::replace(&mut layer.exposure, map));
-        self.revision += 1;
         true
     }
 
@@ -351,7 +383,6 @@ impl Document {
             return false;
         };
         layer.undo.push(std::mem::replace(&mut layer.exposure, map));
-        self.revision += 1;
         true
     }
 
@@ -489,6 +520,37 @@ mod tests {
         assert_same_content(&loaded, &doc);
         assert!(!loaded.can_undo(0));
         assert!(!loaded.can_redo(0));
+    }
+
+    #[test]
+    fn revisions_track_map_content_and_document_identity() {
+        let mut document = Document::new(1, 1);
+        document.add_layer("Layer 1".into());
+        let original = document.revision();
+        let before = document.layers()[0].exposure.clone();
+
+        document.paint(0, |map| map.add(0, 0, STOP));
+        assert_ne!(document.revision(), original);
+        assert!(document.commit_stroke(0, before));
+        assert!(document.undo(0));
+        assert_eq!(document.revision(), original);
+
+        let mut identical = Document::new(1, 1);
+        identical.add_layer("Layer 1".into());
+        assert_ne!(identical.revision(), original);
+    }
+
+    #[test]
+    fn unchanged_stroke_restores_the_map_revision() {
+        let mut document = Document::new(1, 1);
+        document.add_layer("Layer 1".into());
+        let original = document.revision();
+        let before = document.layers()[0].exposure.clone();
+
+        document.paint(0, |_| {});
+
+        assert!(!document.commit_stroke(0, before));
+        assert_eq!(document.revision(), original);
     }
 
     #[test]

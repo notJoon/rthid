@@ -3,7 +3,7 @@
 use crate::{
     brush::{Brush, BrushRow, Stroke},
     cells::{Glyphs, Pixels, View},
-    document::{Document, ExposureMap},
+    document::{Document, ExposureMap, Revision},
     export::{Export, MassExport},
     grid::GridCache,
     modal::{Ctx, Effect, Modal, Next, Step},
@@ -34,7 +34,7 @@ use std::{
 
 #[derive(Clone, PartialEq)]
 struct SavedState {
-    revision: u64,
+    revision: Revision,
     settings: Settings,
     view: ViewState,
     selected: Option<usize>,
@@ -42,7 +42,7 @@ struct SavedState {
 
 struct SessionSave {
     token: u64,
-    epoch: u64,
+    document: u64,
     dir: PathBuf,
     state: SavedState,
     superseded: bool,
@@ -50,7 +50,6 @@ struct SessionSave {
 
 struct OpenRequest {
     state: SavedState,
-    epoch: u64,
     /// Tag the result echoes, unique to this request.
     token: u64,
     /// Generation of the dialog that asked, if any.
@@ -153,7 +152,6 @@ pub struct App {
     saved_token: u64,
     save_uncertain: bool,
     saving: Vec<SessionSave>,
-    document_epoch: u64,
     notice: Option<Notice>,
     outbox: Vec<(Job, u64)>,
     open_request: Option<OpenRequest>,
@@ -352,7 +350,6 @@ impl App {
             saved_token: 0,
             save_uncertain: false,
             saving: Vec::new(),
-            document_epoch: 0,
             glyphs: Glyphs::default(),
             viewport: Viewport::default(),
             cell_aspect: CELL_ASPECT,
@@ -469,7 +466,6 @@ impl App {
             .unwrap_or(0);
         self.layer_drag = None;
         self.stroke = None;
-        self.document_epoch += 1;
         self.saved_token = 0;
         self.save_uncertain = false;
         self.source_path = Some(path);
@@ -508,7 +504,7 @@ impl App {
                 || self
                     .saving
                     .iter()
-                    .any(|save| save.epoch == self.document_epoch && save.state != current)
+                    .any(|save| save.document == self.document.id() && save.state != current)
                 || self.saved.as_ref().is_some_and(|saved| *saved != current))
     }
 
@@ -553,7 +549,7 @@ impl App {
         let own_pending = self
             .saving
             .iter()
-            .any(|save| save.dir == dir && save.epoch == self.document_epoch);
+            .any(|save| save.dir == dir && save.document == self.document.id());
         if !own_pending && dir.exists() && !session::is_saveable(&dir) {
             self.set_notice(format!("save: not a session directory: {}", dir.display()));
         } else if !own_pending && self.session.is_none() && dir.exists() {
@@ -581,7 +577,7 @@ impl App {
         self.saving.retain(|save| save.dir != dir);
         self.saving.push(SessionSave {
             token,
-            epoch: self.document_epoch,
+            document: self.document.id(),
             dir: dir.clone(),
             state: self.current_state(),
             superseded,
@@ -683,8 +679,7 @@ impl App {
             else {
                 return false;
             };
-            edited_during_open =
-                request.epoch != self.document_epoch || request.state != self.current_state();
+            edited_during_open = request.state != self.current_state();
             requester = request.dialog;
             changed = true;
         }
@@ -696,7 +691,7 @@ impl App {
                 let save = self.saving.remove(index);
                 match result {
                     Ok(dir)
-                        if self.document_epoch == save.epoch && save.token > self.saved_token =>
+                        if self.document.id() == save.document && save.token > self.saved_token =>
                     {
                         self.saved_token = save.token;
                         self.save_uncertain = false;
@@ -709,7 +704,7 @@ impl App {
                     }
                     Ok(_) => return false,
                     Err(error) => {
-                        if save.superseded && self.document_epoch == save.epoch {
+                        if save.superseded && self.document.id() == save.document {
                             self.save_uncertain = true;
                         }
                         self.set_notice(io_notice(&error));
@@ -886,7 +881,6 @@ impl App {
         let token = self.next_token();
         self.open_request = Some(OpenRequest {
             state: self.current_state(),
-            epoch: self.document_epoch,
             token,
             dialog: self.dialog(),
             label: format!(
@@ -3868,7 +3862,7 @@ mod tests {
             assert!(app.modal.is_none());
             if key == KeyCode::Char('y') {
                 assert_eq!(app.document.layers().len(), 1);
-                assert_eq!(app.document.revision(), revision + 1);
+                assert_ne!(app.document.revision(), revision);
                 ctrl(&mut app, 'z');
                 assert_eq!(app.document.layers().len(), 1);
                 assert_eq!(app.notice(), Some("Layer 1: undo"));
@@ -4070,7 +4064,7 @@ mod tests {
         for code in ['n', 'u', 'U', 'v', 'x', '[', ']'] {
             press(&mut app, KeyCode::Char(code));
         }
-        assert_eq!(app.document.revision(), 0);
+        assert!(app.document.layers().is_empty());
         assert!(app.notice().is_none());
         let mut app = App::builtin(RgbaImage::new(4, 4), None);
         app.show_modal(Modal::templates());
@@ -4199,7 +4193,8 @@ mod tests {
         app.mouse_at(click, mark_x, top + 1, &geometry, screen);
         assert!(!app.document.layers()[1].visible);
         assert_eq!(app.document.selected(), None);
-        assert_eq!(app.document.revision(), revision + 1);
+        assert_ne!(app.document.revision(), revision);
+        let toggled = app.document.revision();
         assert!(app.layer_drag.is_none());
         app.mouse_at(
             MouseEventKind::Drag(MouseButton::Left),
@@ -4209,7 +4204,7 @@ mod tests {
             screen,
         );
         assert_eq!(app.document.layers()[1].name, "Layer 2");
-        assert_eq!(app.document.revision(), revision + 1);
+        assert_eq!(app.document.revision(), toggled);
         app.mouse_at(click, x, top, &geometry, screen);
         app.mouse_at(
             MouseEventKind::Up(MouseButton::Left),
@@ -4233,7 +4228,7 @@ mod tests {
             screen,
         ));
         assert!(app.layer_drag.is_none());
-        assert_eq!(app.document.revision(), revision + 2);
+        assert_ne!(app.document.revision(), revision);
         assert_eq!(app.document.layers()[0].name, "Layer 3");
         assert_eq!(app.document.selected(), Some(0));
         assert_eq!(app.document.target(), Some(0));
