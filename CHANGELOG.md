@@ -25,6 +25,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Ctrl+Shift+Z is no longer treated as redo; Ctrl+Y and U remain the redo keys
 - Undo and redo are labeled as paint history and refuse a hidden target layer, matching painting
+- Brush and layer hints keep the brush toggle ahead of paint history and hide layer movement
+  when the current layer list cannot move
 - Session errors no longer suggest saving elsewhere, which rthid cannot do
 - Startup and in-app session opens report protected export paths consistently
 - Unsupported old session versions no longer suggest upgrading rthid

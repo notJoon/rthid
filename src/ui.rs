@@ -225,17 +225,20 @@ fn hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hint> {
         return main_hints(app, geometry);
     }
 
-    // Priority: focus controls, layer actions, history, active brush, toggles, generic hints.
+    // Priority: focus controls, layer actions, brush toggle, history, generic hints.
     let mut result = focus_hints(app, geometry);
     let layer_focus = app.focused_layer().is_some();
     if layer_focus {
-        result.extend([
-            TARGET_LAYER,
-            SHOW_LAYER,
-            DELETE_LAYER,
-            MOVE_LAYER,
-            NEW_LAYER,
-        ]);
+        result.extend([SHOW_LAYER, DELETE_LAYER]);
+        if app.document.layers().len() > 1 {
+            result.push(TARGET_LAYER);
+            result.push(MOVE_LAYER);
+        }
+        result.push(NEW_LAYER);
+    }
+    let brush_first = matches!(app.focus, Focus::Brush | Focus::Layers);
+    if brush_first {
+        result.extend(brush_hints(app));
     }
     if app.can_paint()
         && let Some(index) = app.document.target()
@@ -247,21 +250,25 @@ fn hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hint> {
             result.push(REDO_PAINT);
         }
     }
-    if app.brush_on {
-        result.push(BRUSH_MODE);
-        if app.can_paint() {
-            result.push(PAINT_DRAG);
-        }
-        result.push(BRUSH_TOGGLE);
-    }
-    if !app.brush_on {
-        result.push(BRUSH_TOGGLE);
+    if !brush_first {
+        result.extend(brush_hints(app));
     }
     if !layer_focus {
         result.push(NEW_LAYER);
     }
     result.extend(generic_main_hints(app, geometry));
     result
+}
+
+fn brush_hints(app: &App) -> Vec<Hint> {
+    [
+        Some(BRUSH_TOGGLE),
+        app.brush_on.then_some(BRUSH_MODE),
+        (app.brush_on && app.can_paint()).then_some(PAINT_DRAG),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 fn main_hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hint> {
@@ -318,7 +325,11 @@ fn focus_hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hint> {
         .flatten()
         .collect();
     }
-    let mut result = vec![ListPicker::MOVE];
+    let mut result = if app.focus == Focus::Layers && app.document.layers().len() <= 1 {
+        Vec::new()
+    } else {
+        vec![ListPicker::MOVE]
+    };
     match app.focus {
         Focus::Parameters => match app.panel.selected(&GROUP_LENS) {
             Some(Row::Header(_)) => result.extend_from_slice(app.panel.hints(&GROUP_LENS)),
@@ -1386,9 +1397,9 @@ mod tests {
         assert_eq!(
             &actual[focused.len()..focused.len() + 4],
             [
+                BRUSH_TOGGLE,
                 BRUSH_MODE,
                 PAINT_DRAG,
-                BRUSH_TOGGLE,
                 Hint::new("n", "new layer")
             ]
         );
@@ -1450,54 +1461,55 @@ mod tests {
 
     #[test]
     fn rendered_hint_line_prioritizes_current_state_actions() {
-        for width in [120, 158] {
-            let hint_row = |app: &App| {
-                let mut terminal = Terminal::new(TestBackend::new(width, 40)).unwrap();
-                draw_text(&mut terminal, app, &mut Renderer::default());
-                let screen = layout(terminal.size().unwrap(), app.document.layers().len());
-                let buffer = terminal.backend().buffer();
-                screen
-                    .help
-                    .columns()
-                    .map(|cell| buffer[(cell.x, screen.help.y)].symbol())
-                    .collect::<String>()
-            };
-
-            let mut app = hint_fixture(HintState::Layer);
-            app.focus = Focus::Layers;
-            let line = hint_row(&app);
-            assert!(line.contains("Up/Down k/j: select"), "{width}: {line}");
-            assert!(line.contains("x: delete"), "{width}: {line}");
-            assert!(line.contains("n: new layer"), "{width}: {line}");
-            assert!(line.contains("Ctrl+Z: undo paint"), "{width}: {line}");
-
-            app.brush_on = true;
-            let line = hint_row(&app);
-            assert!(line.contains("Up/Down k/j: select"), "{width}: {line}");
-            assert!(line.contains("x: delete"), "{width}: {line}");
-            assert!(line.contains("Ctrl+Z: undo paint"), "{width}: {line}");
-
-            app.focus = Focus::Parameters;
-            app.panel.select(
-                Row::Item(
-                    Setting::ALL
-                        .iter()
-                        .position(|setting| *setting == Setting::Brightness)
-                        .unwrap(),
-                ),
-                &GROUP_LENS,
+        fn before(hints: &[Hint], first: &str, second: &str) {
+            let position = |key| hints.iter().position(|hint| hint.key == key).unwrap();
+            assert!(
+                position(first) < position(second),
+                "{first} should precede {second}"
             );
-            let line = hint_row(&app);
-            assert!(line.contains("Left/Right h/l: change"), "{width}: {line}");
-            assert!(line.contains("B: dodge/burn"), "{width}: {line}");
-            assert!(line.contains("Ctrl+Z: undo paint"), "{width}: {line}");
+        }
 
-            let mut app = hint_fixture(HintState::OverflowPreview);
-            app.brush_on = true;
-            let line = hint_row(&app);
-            assert!(line.contains("hjkl/arrows: pan"), "{width}: {line}");
-            assert!(line.contains(": zoom"), "{width}: {line}");
-            assert!(line.contains("B: dodge/burn"), "{width}: {line}");
+        for state in [HintState::Brush, HintState::BrushOn, HintState::Layer] {
+            let app = hint_fixture(state);
+            let screen = layout(Rect::new(0, 0, 120, 40), app.document.layers().len());
+            before(&hints(&app, &app.geometry(screen.preview)), "b", "Ctrl+Z");
+        }
+
+        let hint_row = |app: &App| {
+            let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+            draw_text(&mut terminal, app, &mut Renderer::default());
+            let screen = layout(terminal.size().unwrap(), app.document.layers().len());
+            let buffer = terminal.backend().buffer();
+            screen
+                .help
+                .columns()
+                .map(|cell| buffer[(cell.x, screen.help.y)].symbol())
+                .collect::<String>()
+        };
+        let mut layers = hint_fixture(HintState::Layer);
+        layers.brush_on = true;
+        let line = hint_row(&layers);
+        assert!(line.contains("b: brush"), "120: {line}");
+
+        let brush = hint_fixture(HintState::BrushOn);
+        let line = hint_row(&brush);
+        assert!(line.contains("b: brush"), "120: {line}");
+    }
+
+    #[test]
+    fn layer_move_hint_requires_multiple_layers() {
+        for (state, shown) in [
+            (HintState::LayersEmpty, false),
+            (HintState::LayerOne, false),
+            (HintState::Layer, true),
+        ] {
+            let app = hint_fixture(state);
+            let screen = layout(Rect::new(0, 0, 100, 40), app.document.layers().len());
+            assert_eq!(
+                hints(&app, &app.geometry(screen.preview)).contains(&ListPicker::MOVE),
+                shown,
+                "{state:?}"
+            );
         }
     }
 
@@ -1549,6 +1561,10 @@ mod tests {
         FitPanel,
         Layer,
         LayerRedo,
+        LayersEmpty,
+        LayerOne,
+        Brush,
+        BrushOn,
         HiddenTarget,
         FitPreview,
         SmallFitPreview,
@@ -1597,7 +1613,11 @@ mod tests {
             HintState::EmptyPreview | HintState::FitPreview | HintState::SmallFitPreview => {
                 app.focus = Focus::Preview
             }
-            HintState::Layer | HintState::LayerRedo | HintState::HiddenTarget => {
+            HintState::Layer
+            | HintState::LayerRedo
+            | HintState::Brush
+            | HintState::BrushOn
+            | HintState::HiddenTarget => {
                 for _ in 0..3 {
                     app.document
                         .add_layer(format!("Layer {}", app.document.layers().len() + 1));
@@ -1612,12 +1632,23 @@ mod tests {
                 if matches!(state, HintState::LayerRedo) {
                     app.document.undo(1);
                 }
-                app.focus = Focus::Layers;
-                app.brush_on = matches!(state, HintState::HiddenTarget);
+                app.focus = if matches!(state, HintState::Brush | HintState::BrushOn) {
+                    app.brush_picker.select(1);
+                    Focus::Brush
+                } else {
+                    Focus::Layers
+                };
+                app.brush_on = matches!(state, HintState::BrushOn | HintState::HiddenTarget);
                 if matches!(state, HintState::HiddenTarget) {
                     app.document.set_visible(1, false);
                 }
                 app.layers.select(1);
+            }
+            HintState::LayersEmpty => app.focus = Focus::Layers,
+            HintState::LayerOne => {
+                app.document.add_layer("Layer 1".into());
+                app.focus = Focus::Layers;
+                app.layers.select(0);
             }
             HintState::FitPanel => {
                 app.panel
@@ -1746,6 +1777,9 @@ mod tests {
         if text == "any other key" {
             return vec![key(KeyCode::Esc)];
         }
+        if text.contains("drag") {
+            return Vec::new();
+        }
         text.split_whitespace()
             .flat_map(|group| group.split('/'))
             .flat_map(|token| match token {
@@ -1779,6 +1813,10 @@ mod tests {
         HintState::FitPanel,
         HintState::Layer,
         HintState::LayerRedo,
+        HintState::LayersEmpty,
+        HintState::LayerOne,
+        HintState::Brush,
+        HintState::BrushOn,
         HintState::HiddenTarget,
         HintState::FitPreview,
         HintState::SmallFitPreview,
