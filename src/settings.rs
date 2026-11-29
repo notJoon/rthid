@@ -1424,12 +1424,20 @@ mod tests {
         assert_eq!(next.zoom, 108);
         assert_eq!(next.with_default(Setting::Zoom, &palettes).zoom, 100);
         for setting in Setting::ALL {
-            let next = settings.adjusted(setting, -1, &palettes);
+            let mut expected = Settings::default();
+            if setting == Setting::Seed {
+                expected.dither = Dither::Noise;
+            }
+            let settings = expected.clone();
+            let direction = if matches!(setting, Setting::Strength | Setting::White) {
+                -1
+            } else {
+                1
+            };
+            let next = settings.adjusted(setting, direction, &palettes);
+            assert!(next != expected, "{setting:?}");
             let reset = next.with_default(setting, &palettes);
-            assert_eq!(
-                setting.label(&reset, &palettes),
-                setting.label(&Settings::default(), &palettes)
-            );
+            assert!(reset == expected, "{setting:?}");
             assert!(setting.label(&reset, &palettes).len() <= 25);
             for dir in [i32::MIN, i32::MAX] {
                 assert!(

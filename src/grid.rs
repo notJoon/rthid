@@ -780,11 +780,11 @@ mod tests {
             false,
             true,
             &options,
-            &mass::WARM,
+            &mass::MONO,
         );
         let image = cache.mass().unwrap();
         assert_eq!(image.dimensions(), (8, 8));
-        assert!(image.pixels().all(|p| p.0 == [255; 4]));
+        assert!(image.pixels().all(|p| p.0 == [245, 245, 242, 255]));
         assert_eq!(
             cache.mass_error().map(|(error, _)| error),
             Some(&MassError::InvalidSigma { sigma: -1.0 })
@@ -796,7 +796,7 @@ mod tests {
             false,
             true,
             &options,
-            &mass::WARM,
+            &mass::MONO,
         );
         assert_eq!(
             cache.mass_error().map(|(error, _)| error),
@@ -809,7 +809,7 @@ mod tests {
             false,
             true,
             &MassOptions::default(),
-            &mass::WARM,
+            &mass::MONO,
         );
         assert!(cache.mass_error().is_none());
         assert_eq!(cache.mass_version(), 2);

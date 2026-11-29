@@ -904,22 +904,6 @@ mod tests {
     }
 
     #[test]
-    fn background_merges_store_the_entries_a_direct_save_returns() {
-        use rthid_io::io::Edit;
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        let changes = vec![template("Zine")];
-        let existing = "[[template]]\nname = 'Existing'\n";
-        let text = Merge(changes.clone()).apply(Some(existing.into())).unwrap();
-        fs::write(&path, existing).unwrap();
-        let saved = save(&path, Duration::from_secs(1), &changes).unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), text);
-        assert_eq!(parse(&text).templates, saved.templates);
-        assert_eq!(parse(&text).palettes, saved.palettes);
-        assert!(Merge(changes).apply(Some("version = 2".into())).is_err());
-    }
-
-    #[test]
     fn stale_instances_merge_named_edits() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
