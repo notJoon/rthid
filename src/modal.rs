@@ -84,8 +84,6 @@ pub enum Effect {
     RemoveLayer {
         /// Layer captured when the confirmation opened.
         index: usize,
-        /// Document captured when the confirmation opened.
-        epoch: u64,
     },
     /// Exit after confirming unsaved changes.
     Quit,
@@ -97,8 +95,6 @@ pub enum Effect {
     SaveSession {
         /// Destination captured when the confirmation opened.
         dir: PathBuf,
-        /// Document captured when the confirmation opened.
-        epoch: u64,
     },
     /// Request a source image relative to the supplied folder without closing the dialog.
     Open(PathBuf, PathBuf),
@@ -586,6 +582,15 @@ pub(crate) fn editor_rows(editor: &Editor) -> Vec<Line<'static>> {
 }
 
 impl Modal {
+    /// Settings the palette editor restores when its draft is abandoned, looking under confirmations.
+    pub(crate) fn editor_original(&self) -> Option<&Settings> {
+        match self {
+            Self::Confirm { back, .. } => back.as_deref()?.editor_original(),
+            Self::Editor(editor) => Some(&editor.original),
+            _ => None,
+        }
+    }
+
     /// Computes dialog and content rectangles without changing selection or scroll.
     pub fn layout(&self, preview: Rect, screen: Rect, ctx: &Ctx<'_>) -> ModalLayout {
         if let Self::Dropdown(dropdown) = self {
