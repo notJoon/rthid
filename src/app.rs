@@ -224,6 +224,28 @@ impl App {
         }
     }
 
+    /// Returns the control under the Brush cursor.
+    pub(crate) fn selected_brush_row(&self) -> Option<BrushRow> {
+        self.brush_picker
+            .selected(BrushRow::ALL.len())
+            .map(|index| BrushRow::ALL[index])
+    }
+
+    /// Returns the layer under the Layers cursor while that block is focused.
+    pub(crate) fn focused_layer(&self) -> Option<usize> {
+        (self.source_path().is_some() && self.focus == Focus::Layers)
+            .then(|| self.layers.selected(self.document.layers().len()))
+            .flatten()
+            .and_then(|row| self.layer_index(row))
+    }
+
+    /// Whether paint and paint history may change the target layer.
+    pub(crate) fn can_paint(&self) -> bool {
+        self.document
+            .target()
+            .is_none_or(|index| self.document.layers()[index].visible)
+    }
+
     /// Maps a display row to a document index, with the top layer first.
     pub(crate) fn layer_index(&self, row: usize) -> Option<usize> {
         self.document.layers().len().checked_sub(row + 1)
@@ -264,6 +286,11 @@ impl App {
                 self.layers.select(0);
             }
             KeyCode::Char('u' | 'U') => {
+                if !self.can_paint() {
+                    self.set_notice("target layer is hidden".into());
+                    self.layers.select(row);
+                    return true;
+                }
                 let action = if code == KeyCode::Char('u') {
                     "undo"
                 } else {
@@ -287,10 +314,7 @@ impl App {
                 self.layers.select(row);
             }
             _ => {
-                if self.focus != Focus::Layers {
-                    return false;
-                }
-                let Some(index) = self.layer_index(row) else {
+                let Some(index) = self.focused_layer() else {
                     return false;
                 };
                 match code {
@@ -1188,11 +1212,7 @@ impl App {
     }
 
     fn start_stroke(&mut self, point: (f64, f64)) -> bool {
-        if self
-            .document
-            .target()
-            .is_some_and(|i| !self.document.layers()[i].visible)
-        {
+        if !self.can_paint() {
             self.set_notice("target layer is hidden".into());
             return true;
         }
@@ -1649,7 +1669,7 @@ impl App {
             if self.brush_picker.handle_key(key, BrushRow::ALL.len()) != Outcome::Ignored {
                 return;
             }
-            if let Some(i) = self.brush_picker.selected(BrushRow::ALL.len()) {
+            if let Some(row) = self.selected_brush_row() {
                 let direction = match key.code {
                     KeyCode::Char('d') => Some(0),
                     KeyCode::Left | KeyCode::Char('h') => Some(-1),
@@ -1657,7 +1677,7 @@ impl App {
                     _ => None,
                 };
                 if let Some(direction) = direction {
-                    BrushRow::ALL[i].adjust(&mut self.brush, direction);
+                    row.adjust(&mut self.brush, direction);
                     return;
                 }
             }
@@ -3879,6 +3899,25 @@ mod tests {
         assert_eq!(app.notice(), Some("Layer 1: undo"));
         assert!(app.document.layers()[0].exposure.is_empty());
         assert!(!app.document.layers()[1].exposure.is_empty());
+    }
+
+    #[test]
+    fn hidden_target_refuses_undo_and_redo() {
+        for undo in [true, false] {
+            let mut app = App::builtin(RgbaImage::new(8, 8), None);
+            app.start_stroke((4.0, 4.0));
+            app.end_stroke();
+            if !undo {
+                assert!(app.document.undo(0));
+            }
+            app.document.set_visible(0, false);
+            let before = app.document.clone();
+
+            press(&mut app, KeyCode::Char(if undo { 'u' } else { 'U' }));
+
+            crate::document::assert_same_content(&app.document, &before);
+            assert_eq!(app.notice(), Some("target layer is hidden"));
+        }
     }
 
     #[test]

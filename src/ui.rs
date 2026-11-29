@@ -220,7 +220,7 @@ fn hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hint> {
 
     // Priority: focus controls, layer actions, history, active brush, toggles, generic hints.
     let mut result = focus_hints(app, geometry);
-    let layer_focus = app.focus == Focus::Layers && !app.document.layers().is_empty();
+    let layer_focus = app.focused_layer().is_some();
     if layer_focus {
         result.extend([
             Hint::new("Enter", "target"),
@@ -230,7 +230,9 @@ fn hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hint> {
             NEW_LAYER,
         ]);
     }
-    if let Some(index) = app.document.target() {
+    if app.can_paint()
+        && let Some(index) = app.document.target()
+    {
         if app.document.can_undo(index) {
             result.push(Hint::new("Ctrl+Z", "undo layer"));
         }
@@ -240,7 +242,9 @@ fn hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hint> {
     }
     if app.brush_on {
         result.push(Hint::new("B", "dodge/burn"));
-        result.push(Hint::new("drag", "paint"));
+        if app.can_paint() {
+            result.push(Hint::new("drag", "paint"));
+        }
         result.push(Hint::new("b", "brush"));
     }
     if !app.brush_on {
@@ -331,9 +335,8 @@ fn focus_hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hint> {
         Focus::Brush => {
             result.push(Hint::new("Left/Right h/l", "change"));
             if app
-                .brush_picker
-                .selected(BrushRow::ALL.len())
-                .is_some_and(|i| BrushRow::ALL[i].changed(app.brush))
+                .selected_brush_row()
+                .is_some_and(|row| row.changed(app.brush))
             {
                 result.push(Hint::new("d", "reset"));
             }
@@ -1548,6 +1551,7 @@ mod tests {
         FitPanel,
         Layer,
         LayerRedo,
+        HiddenTarget,
         FitPreview,
         SmallFitPreview,
         OverflowPreview,
@@ -1595,7 +1599,7 @@ mod tests {
             HintState::EmptyPreview | HintState::FitPreview | HintState::SmallFitPreview => {
                 app.focus = Focus::Preview
             }
-            HintState::Layer | HintState::LayerRedo => {
+            HintState::Layer | HintState::LayerRedo | HintState::HiddenTarget => {
                 for _ in 0..3 {
                     app.document
                         .add_layer(format!("Layer {}", app.document.layers().len() + 1));
@@ -1611,6 +1615,10 @@ mod tests {
                     app.document.undo(1);
                 }
                 app.focus = Focus::Layers;
+                app.brush_on = matches!(state, HintState::HiddenTarget);
+                if matches!(state, HintState::HiddenTarget) {
+                    app.document.set_visible(1, false);
+                }
                 app.layers.select(1);
             }
             HintState::FitPanel => {
@@ -1777,6 +1785,7 @@ mod tests {
         HintState::FitPanel,
         HintState::Layer,
         HintState::LayerRedo,
+        HintState::HiddenTarget,
         HintState::FitPreview,
         HintState::SmallFitPreview,
         HintState::OverflowPreview,
@@ -1938,15 +1947,19 @@ mod tests {
             for key in keys.clone() {
                 let allowed = match key.code {
                     KeyCode::Char('u') => {
-                        !app.document
-                            .target()
-                            .is_some_and(|index| app.document.can_undo(index))
+                        !app.can_paint()
+                            || !app
+                                .document
+                                .target()
+                                .is_some_and(|index| app.document.can_undo(index))
                             || advertised.contains(&named_keys("Ctrl+Z")[0])
                     }
                     KeyCode::Char('U') => {
-                        !app.document
-                            .target()
-                            .is_some_and(|index| app.document.can_redo(index))
+                        !app.can_paint()
+                            || !app
+                                .document
+                                .target()
+                                .is_some_and(|index| app.document.can_redo(index))
                             || advertised.contains(&named_keys("Ctrl+Y")[0])
                     }
                     KeyCode::Char('B') => !app.brush_on,

@@ -137,7 +137,7 @@ start at the panel edge; an item's two-column indent becomes `> ` when selected.
 | Layers | `Enter` / `v` / `x` | Target / show or hide / delete layer |
 | Layers | `[` / `]` | Move layer down / up |
 | Any, outside modals | `n` | Add layer |
-| Any, outside modals | `u` / `U`, `Ctrl+Z` / `Ctrl+Y` | Undo / redo target layer |
+| Any, outside modals | `u` / `U`, `Ctrl+Z` / `Ctrl+Y` | Undo / redo paint on the target layer; refused while it is hidden |
 | Any | `+` / `=` / `-` | Zoom in / in / out |
 | Any | `0` | Return to Fit |
 | Any | `m` | Toggle minimap |
