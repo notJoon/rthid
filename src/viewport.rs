@@ -203,7 +203,7 @@ impl Zoom {
 }
 
 /// User controlled zoom, minimap visibility and dot origin.
-#[derive(Default, Clone, Copy, Debug, PartialEq)]
+#[derive(Default, Clone, Copy, Debug)]
 pub struct Viewport {
     /// Current preview scale.
     pub zoom: Zoom,
@@ -213,6 +213,29 @@ pub struct Viewport {
     pub x: u32,
     /// Topmost grid row before clamping.
     pub y: u32,
+    /// Precise relative center retained across grid resizes, but not persisted.
+    pub(crate) center: Option<RelativeCenter>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RelativeCenter {
+    point: (f64, f64),
+    origin: (u32, u32),
+    zoom: Zoom,
+}
+
+// The in-memory center is a rounding aid, not part of the saved view.
+impl PartialEq for Viewport {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            zoom,
+            hide_minimap,
+            x,
+            y,
+            center: _,
+        } = self;
+        (*zoom, *hide_minimap, *x, *y) == (other.zoom, other.hide_minimap, other.x, other.y)
+    }
 }
 
 /// Preview coordinates shared by input and rendering without mutating the model.
@@ -351,6 +374,32 @@ pub(crate) fn geometry(
 }
 
 impl Viewport {
+    fn relative_center(&self, grid: (u32, u32), area: Rect, cell_aspect: f64) -> (f64, f64) {
+        if let Some(center) = self.center
+            && center.origin == (self.x, self.y)
+            && center.zoom == self.zoom
+        {
+            return center.point;
+        }
+        let visible = self.visible(grid.0, grid.1, area, cell_aspect);
+        (
+            (f64::from(self.x) + f64::from(visible.0) / 2.0) / f64::from(grid.0),
+            (f64::from(self.y) + f64::from(visible.1) / 2.0) / f64::from(grid.1),
+        )
+    }
+
+    fn remember_center(&mut self, grid: (u32, u32), area: Rect, cell_aspect: f64) {
+        if grid.0 == 0 || grid.1 == 0 {
+            self.center = None;
+            return;
+        }
+        self.center = Some(RelativeCenter {
+            point: self.relative_center(grid, area, cell_aspect),
+            origin: (self.x, self.y),
+            zoom: self.zoom,
+        });
+    }
+
     /// Minimap border and fitted map, absent when hidden, unnecessary or too small.
     pub(crate) fn minimap(
         &self,
@@ -407,21 +456,26 @@ impl Viewport {
         new: (u32, u32),
         area: Rect,
         cell_aspect: f64,
+        transform: impl FnOnce((f64, f64)) -> (f64, f64),
     ) {
         if old.0 == 0 || old.1 == 0 || new.0 == 0 || new.1 == 0 {
             return;
         }
-        let old_visible = self.visible(old.0, old.1, area, cell_aspect);
+        let center = transform(self.relative_center(old, area, cell_aspect));
         let new_visible = self.visible(new.0, new.1, area, cell_aspect);
-        let origin = |start: u32, visible: u32, old: u32, new: u32, next_visible: u32| {
-            ((f64::from(start) + f64::from(visible) / 2.0) * f64::from(new) / f64::from(old)
-                - f64::from(next_visible) / 2.0)
+        let origin = |center: f64, new: u32, visible: u32| {
+            (center * f64::from(new) - f64::from(visible) / 2.0)
                 .round()
                 .max(0.0) as u32
         };
-        self.x = origin(self.x, old_visible.0, old.0, new.0, new_visible.0);
-        self.y = origin(self.y, old_visible.1, old.1, new.1, new_visible.1);
+        self.x = origin(center.0, new.0, new_visible.0);
+        self.y = origin(center.1, new.1, new_visible.1);
         self.clamp(new.0, new.1, area, cell_aspect);
+        self.center = Some(RelativeCenter {
+            point: center,
+            origin: (self.x, self.y),
+            zoom: self.zoom,
+        });
     }
 
     /// Changes scale around the visible center, then clamps to the grid.
@@ -432,6 +486,7 @@ impl Viewport {
         self.x = (geometry.origin.0 + geometry.visible.0 / 2).saturating_sub(next.0 / 2);
         self.y = (geometry.origin.1 + geometry.visible.1 / 2).saturating_sub(next.1 / 2);
         self.clamp(w, h, geometry.area, geometry.cell_aspect);
+        self.remember_center((w, h), geometry.area, geometry.cell_aspect);
     }
 
     /// Shifts the visible region by dots and clamps to the grid.
@@ -448,6 +503,7 @@ impl Viewport {
             geometry.area,
             geometry.cell_aspect,
         );
+        self.remember_center(geometry.grid, geometry.area, geometry.cell_aspect);
     }
 
     /// Centers the visible region on the dots under a terminal cell inside the map.

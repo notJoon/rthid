@@ -197,6 +197,7 @@ impl FileView {
                 x: self.x,
                 y: self.y,
                 hide_minimap: self.hide_minimap,
+                center: None,
             },
         })
     }
@@ -795,6 +796,7 @@ mod tests {
             x: 11,
             y: 21,
             hide_minimap: true,
+            center: None,
         };
         Session {
             source_path: PathBuf::new(),

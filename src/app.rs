@@ -8,7 +8,7 @@ use crate::{
     grid::GridCache,
     modal::{Ctx, Effect, Modal, Next, Step},
     session::{self, Session, ViewState},
-    settings::{GROUP_LENS, Setting, Settings, Template},
+    settings::{GROUP_LENS, Rotation, Setting, Settings, Template},
     store::{Change, Library, Loaded},
     viewport::{CELL_ASPECT, PreviewGeometry, Viewport, Zoom},
 };
@@ -173,8 +173,8 @@ pub struct App {
     pub viewport: Viewport,
     /// Terminal cell height divided by its width.
     cell_aspect: f64,
-    /// Grid dimensions that the stored viewport coordinates reference.
-    viewport_grid: (u32, u32),
+    /// Grid dimensions, rotation and flip that the stored viewport coordinates reference.
+    viewport_basis: ViewportBasis,
     /// Preview area used by settings edits between draws.
     preview_area: Rect,
     /// Region receiving local keys.
@@ -358,7 +358,7 @@ impl App {
             glyphs: Glyphs::default(),
             viewport: Viewport::default(),
             cell_aspect: CELL_ASPECT,
-            viewport_grid: (0, 0),
+            viewport_basis: ((0, 0), Rotation::default(), false),
             preview_area: Rect::default(),
             focus: Focus::Parameters,
             last_drag: None,
@@ -476,7 +476,7 @@ impl App {
         self.viewport = Viewport::default();
         self.last_drag = None;
         self.settings.reset_composition();
-        self.viewport_grid = self.grid_size();
+        self.viewport_basis = self.current_viewport_basis();
         self.view = View::Original;
         self.mass_return = View::Original;
     }
@@ -518,7 +518,7 @@ impl App {
         self.layers.select(row);
         self.settings = session.settings;
         session.view.restore(self);
-        self.viewport_grid = self.grid_size();
+        self.viewport_basis = self.current_viewport_basis();
         self.session = Some(dir);
         self.refresh(false);
         self.record_saved();
@@ -958,7 +958,7 @@ impl App {
         };
         let before = versions(&self.grid_cache);
         self.preview_area = preview;
-        self.resize_viewports(self.grid_size(), preview);
+        self.resize_viewports(preview);
         let inset_mass = self.mass_minimap && self.geometry(preview).minimap.is_some();
         self.refresh(inset_mass);
         self.clamp_viewport(preview);
@@ -983,7 +983,7 @@ impl App {
         }
         self.preview_area = area;
         let (w, h) = self.grid_size();
-        self.resize_viewports((w, h), area);
+        self.resize_viewports(area);
         let aspect = self.cell_aspect;
         // Snapshots share the live clamp so a resize (or a grid-shrinking edit) never dirties.
         for viewport in self.viewports_mut() {
@@ -991,7 +991,8 @@ impl App {
         }
     }
 
-    /// Live viewport and every stored snapshot that follows it.
+    /// Snapshots use live-grid coordinates so reverted edits compare clean. A save job
+    /// has already captured its manifest, so disk keeps the integer viewport from save time.
     fn viewports_mut(&mut self) -> impl Iterator<Item = &mut Viewport> {
         std::iter::once(&mut self.viewport)
             .chain(self.saved.iter_mut().map(|saved| &mut saved.view.viewport))
@@ -1007,16 +1008,23 @@ impl App {
             )
     }
 
-    fn resize_viewports(&mut self, grid: (u32, u32), area: Rect) {
-        let old = self.viewport_grid;
-        if old == grid {
+    fn current_viewport_basis(&self) -> ViewportBasis {
+        (self.grid_size(), self.settings.rotation, self.settings.flip)
+    }
+
+    fn resize_viewports(&mut self, area: Rect) {
+        let old = self.viewport_basis;
+        let new = self.current_viewport_basis();
+        if old == new {
             return;
         }
         let aspect = self.cell_aspect;
         for viewport in self.viewports_mut() {
-            viewport.resize_grid(old, grid, area, aspect);
+            viewport.resize_grid(old.0, new.0, area, aspect, |point| {
+                remap_center(point, old, new)
+            });
         }
-        self.viewport_grid = grid;
+        self.viewport_basis = new;
     }
 
     fn refresh(&mut self, inset_mass: bool) {
@@ -1835,13 +1843,15 @@ impl App {
     fn edit_settings(&mut self, edit: impl FnOnce(&mut Settings)) {
         let mut next = self.settings.clone();
         edit(&mut next);
-        let _ = self.set_settings(next, self.view);
+        if let Err(error) = self.set_settings(next, self.view) {
+            self.set_notice(error);
+        }
     }
 
     fn set_settings(&mut self, settings: Settings, view: View) -> Result<(), String> {
         settings.dimensions(self.source_size())?;
         self.settings = settings;
-        self.resize_viewports(self.grid_size(), self.preview_area);
+        self.resize_viewports(self.preview_area);
         self.view = view;
         Ok(())
     }
@@ -1864,6 +1874,25 @@ impl App {
         };
         let _ = self.set_settings(next, view);
     }
+}
+
+/// Grid size, rotation and flip of the composed grid.
+type ViewportBasis = ((u32, u32), Rotation, bool);
+
+/// Maps a relative grid point to the same image point after a rotation or flip
+/// change. The grid is the source rotated clockwise, then mirrored.
+fn remap_center(mut point: (f64, f64), old: ViewportBasis, new: ViewportBasis) -> (f64, f64) {
+    if old.2 {
+        point.0 = 1.0 - point.0;
+    }
+    let turns = (360 + new.1.degrees() - old.1.degrees()) / 90 % 4;
+    for _ in 0..turns {
+        point = (1.0 - point.1, point.0);
+    }
+    if new.2 {
+        point.0 = 1.0 - point.0;
+    }
+    point
 }
 
 fn pan_delta(code: KeyCode, visible: (u32, u32), step: (u32, u32)) -> Option<(i64, i64)> {
@@ -5556,7 +5585,7 @@ mod tests {
             (Rect::new(0, 0, 41, 9), 100, Rotation::R0, (110, 70)),
             (Rect::new(0, 0, 100, 40), 100, Rotation::R0, (51, 8)),
             (Rect::new(0, 0, 100, 40), 200, Rotation::R0, (0, 0)),
-            (Rect::new(0, 0, 100, 40), 100, Rotation::R90, (51, 8)),
+            (Rect::new(0, 0, 100, 40), 100, Rotation::R90, (0, 8)),
         ] {
             app.settings.card = Settings::for_pixels(120, 80).card;
             app.settings.dot = dot;
@@ -5564,7 +5593,11 @@ mod tests {
             app.viewport.x = 999;
             app.viewport.y = 999;
             app.sync(crate::ui::layout(screen, 0).preview);
-            assert_eq!((app.viewport.x, app.viewport.y), expected);
+            assert_eq!(
+                (app.viewport.x, app.viewport.y),
+                expected,
+                "screen={screen:?}, dot={dot}, rotation={rotation:?}"
+            );
             assert_eq!(
                 app.grid_cache.grid.get().unwrap().dimensions(),
                 app.grid_size()
@@ -5653,6 +5686,108 @@ mod tests {
         );
 
         assert_eq!((app.viewport.x, app.viewport.y), (86, 85));
+    }
+
+    #[test]
+    fn rotation_and_flip_keep_the_same_image_point_centered() {
+        let area = Rect::new(0, 0, 20, 10);
+        let mut app = App::builtin(RgbaImage::new(240, 120), None);
+        app.viewport = Viewport {
+            zoom: Zoom::In(1),
+            x: 181,
+            y: 13,
+            ..Viewport::default()
+        };
+        app.sync(area);
+        // Source pixel under the preview center, mapped by the placement inverse.
+        let image_center = |app: &App| {
+            let geometry = app.geometry(area);
+            let dot = (
+                f64::from(geometry.origin.0) + f64::from(geometry.visible.0) / 2.0,
+                f64::from(geometry.origin.1) + f64::from(geometry.visible.1) / 2.0,
+            );
+            app.grid_cache
+                .placement(&app.settings)
+                .unwrap()
+                .source_point(dot, app.source_size())
+                .unwrap()
+        };
+        let press_at = |app: &mut App, code| {
+            app.handle_key(KeyEvent::new(code, KeyModifiers::NONE), &app.geometry(area));
+            app.sync(area);
+        };
+        let start = (app.viewport.x, app.viewport.y);
+        let point = image_center(&app);
+
+        press_at(&mut app, KeyCode::Char('r'));
+        let rotated = image_center(&app);
+        assert!(
+            (rotated.0 - point.0).abs() < 2.0,
+            "{rotated:?} vs {point:?}"
+        );
+        assert!(
+            (rotated.1 - point.1).abs() < 2.0,
+            "{rotated:?} vs {point:?}"
+        );
+        press_at(&mut app, KeyCode::Char('R'));
+        assert_eq!((app.viewport.x, app.viewport.y), start);
+
+        press_at(&mut app, KeyCode::Char('f'));
+        let flipped = image_center(&app);
+        assert!(
+            (flipped.0 - point.0).abs() < 2.0,
+            "{flipped:?} vs {point:?}"
+        );
+        assert!(
+            (flipped.1 - point.1).abs() < 2.0,
+            "{flipped:?} vs {point:?}"
+        );
+        press_at(&mut app, KeyCode::Char('f'));
+        assert_eq!((app.viewport.x, app.viewport.y), start);
+    }
+
+    #[test]
+    fn grid_resize_does_not_drift_or_forget_a_fitted_center() {
+        let area = Rect::new(0, 0, 20, 10);
+        let mut app = App::builtin(RgbaImage::new(240, 240), None);
+        app.settings = Settings::for_pixels(240, 240);
+        app.viewport = Viewport {
+            zoom: Zoom::In(1),
+            x: 181,
+            y: 181,
+            ..Viewport::default()
+        };
+        app.sync(area);
+        let original = app.settings.clone();
+
+        app.settings = Settings::for_pixels(120, 120);
+        app.sync(area);
+        app.settings = original.clone();
+        app.sync(area);
+        assert_eq!((app.viewport.x, app.viewport.y), (181, 181));
+
+        app.settings = Settings::for_pixels(8, 8);
+        app.sync(area);
+        assert_eq!((app.viewport.x, app.viewport.y), (0, 0));
+        app.settings = original;
+        app.sync(area);
+        assert_eq!((app.viewport.x, app.viewport.y), (181, 181));
+    }
+
+    #[test]
+    fn rotation_and_flip_report_invalid_dimensions() {
+        for code in [KeyCode::Char('r'), KeyCode::Char('R'), KeyCode::Char('f')] {
+            let mut app = App::builtin(RgbaImage::new(10, 10), None);
+            app.settings.dot = 0;
+            app.handle_key(
+                KeyEvent::new(code, KeyModifiers::NONE),
+                &app.geometry(Rect::new(0, 0, 20, 10)),
+            );
+            assert_eq!(
+                app.notice.as_ref().map(|notice| notice.text.as_str()),
+                Some("invalid print dimensions")
+            );
+        }
     }
 
     #[test]
@@ -6825,6 +6960,7 @@ mod tests {
                 x: 100,
                 y: 100,
                 hide_minimap: true,
+                center: None,
             };
             for (kind, column, row) in [
                 (MouseEventKind::Down(MouseButton::Left), 10, 10),
