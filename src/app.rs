@@ -7,8 +7,9 @@ use crate::{
     export::{Export, MassExport},
     grid::GridCache,
     modal::{Ctx, Effect, Modal, Next, Step},
+    print::Placement,
     session::{self, Session, ViewState},
-    settings::{GROUP_LENS, Rotation, Setting, Settings, Template},
+    settings::{GROUP_LENS, Setting, Settings, Template},
     store::{Change, Library, Loaded},
     viewport::{CELL_ASPECT, PreviewGeometry, Viewport, Zoom},
 };
@@ -173,7 +174,7 @@ pub struct App {
     pub viewport: Viewport,
     /// Terminal cell height divided by its width.
     cell_aspect: f64,
-    /// Grid dimensions, rotation and flip that the stored viewport coordinates reference.
+    /// Composition placement that the stored viewport coordinates reference.
     viewport_basis: ViewportBasis,
     /// Preview area used by settings edits between draws.
     preview_area: Rect,
@@ -358,7 +359,7 @@ impl App {
             glyphs: Glyphs::default(),
             viewport: Viewport::default(),
             cell_aspect: CELL_ASPECT,
-            viewport_basis: ((0, 0), Rotation::default(), false),
+            viewport_basis: None,
             preview_area: Rect::default(),
             focus: Focus::Parameters,
             last_drag: None,
@@ -1009,22 +1010,34 @@ impl App {
     }
 
     fn current_viewport_basis(&self) -> ViewportBasis {
-        (self.grid_size(), self.settings.rotation, self.settings.flip)
+        self.grid_cache.placement(&self.settings)
     }
 
     fn resize_viewports(&mut self, area: Rect) {
         let old = self.viewport_basis;
         let new = self.current_viewport_basis();
-        if old == new {
+        self.viewport_basis = new;
+        // Only grid size, rotation and flip move stored coordinates; composition pan and zoom do not.
+        let key = |basis: ViewportBasis| basis.map(|p| ((p.width, p.height), p.rotation, p.flip));
+        if key(old) == key(new) {
             return;
         }
+        self.last_drag = None;
+        // An empty grid has no viewport position to carry over.
+        let (Some(old), Some(new)) = (old, new) else {
+            return;
+        };
         let aspect = self.cell_aspect;
+        let source = self.source_size();
         for viewport in self.viewports_mut() {
-            viewport.resize_grid(old.0, new.0, area, aspect, |point| {
-                remap_center(point, old, new)
-            });
+            viewport.resize_grid(
+                (old.width, old.height),
+                (new.width, new.height),
+                area,
+                aspect,
+                |point| remap_center(point, old, new, source),
+            );
         }
-        self.viewport_basis = new;
     }
 
     fn refresh(&mut self, inset_mass: bool) {
@@ -1876,20 +1889,43 @@ impl App {
     }
 }
 
-/// Grid size, rotation and flip of the composed grid.
-type ViewportBasis = ((u32, u32), Rotation, bool);
+/// Composition placement that the stored viewport coordinates reference, absent without a source.
+type ViewportBasis = Option<Placement>;
 
-/// Maps a relative grid point to the same image point after a rotation or flip
-/// change. The grid is the source rotated clockwise, then mirrored.
-fn remap_center(mut point: (f64, f64), old: ViewportBasis, new: ViewportBasis) -> (f64, f64) {
-    if old.2 {
+/// Maps a relative grid point to the same source point after a rotation or flip.
+fn remap_center(
+    point: (f64, f64),
+    old: Placement,
+    new: Placement,
+    source: (u32, u32),
+) -> (f64, f64) {
+    if old.rotation == new.rotation && old.flip == new.flip {
+        return point;
+    }
+    let dot = (
+        point.0 * f64::from(old.width),
+        point.1 * f64::from(old.height),
+    );
+    if new.sw > 0
+        && new.sh > 0
+        && let Some(source_point) = old.source_point(dot, source)
+    {
+        let dot = new.dot_point(source_point, source);
+        return (dot.0 / f64::from(new.width), dot.1 / f64::from(new.height));
+    }
+    remap_grid_center(point, old, new)
+}
+
+/// Maps uncovered paper by normalized grid coordinates.
+fn remap_grid_center(mut point: (f64, f64), old: Placement, new: Placement) -> (f64, f64) {
+    if old.flip {
         point.0 = 1.0 - point.0;
     }
-    let turns = (360 + new.1.degrees() - old.1.degrees()) / 90 % 4;
+    let turns = (360 + new.rotation.degrees() - old.rotation.degrees()) / 90 % 4;
     for _ in 0..turns {
         point = (1.0 - point.1, point.0);
     }
-    if new.2 {
+    if new.flip {
         point.0 = 1.0 - point.0;
     }
     point

@@ -222,6 +222,7 @@ pub(crate) struct RelativeCenter {
     point: (f64, f64),
     origin: (u32, u32),
     zoom: Zoom,
+    area: Rect,
 }
 
 // The in-memory center is a rounding aid, not part of the saved view.
@@ -378,6 +379,7 @@ impl Viewport {
         if let Some(center) = self.center
             && center.origin == (self.x, self.y)
             && center.zoom == self.zoom
+            && center.area == area
         {
             return center.point;
         }
@@ -397,6 +399,7 @@ impl Viewport {
             point: self.relative_center(grid, area, cell_aspect),
             origin: (self.x, self.y),
             zoom: self.zoom,
+            area,
         });
     }
 
@@ -475,6 +478,7 @@ impl Viewport {
             point: center,
             origin: (self.x, self.y),
             zoom: self.zoom,
+            area,
         });
     }
 
