@@ -162,15 +162,35 @@ impl ListPicker {
         area: Rect,
         len: usize,
     ) -> Option<usize> {
-        self.row_at(position, content_area(area, block, len).0, len)
+        self.index_in(position, content_area(area, block, len).0, len)
     }
 
-    /// Uses the content area and scroll offset remembered by the last draw.
-    pub(crate) fn rendered_index_at(&self, position: Position, len: usize) -> Option<usize> {
-        self.row_at(position, self.area.get(), len)
+    /// Returns the item under a cell using the last render's content area and scroll.
+    /// Positions outside the content area and counts different from the last render
+    /// return `None`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ratatui::{buffer::Buffer, layout::{Position, Rect}, style::Style, text::Line, widgets::Block};
+    /// use rthid_widgets::ListPicker;
+    ///
+    /// let picker = ListPicker::new(0);
+    /// let area = Rect::new(0, 0, 10, 4);
+    /// picker.render(["a", "b"].map(Line::raw), Some(Block::bordered()),
+    ///     Style::default(), area, &mut Buffer::empty(area));
+    /// assert_eq!(picker.row_at(Position::new(2, 2), 2), Some(1));
+    /// assert_eq!(picker.row_at(Position::new(2, 2), 3), None);
+    /// assert_eq!(picker.row_at(Position::new(2, 0), 2), None);
+    /// ```
+    pub fn row_at(&self, position: Position, len: usize) -> Option<usize> {
+        if self.rendered_len.get() != len {
+            return None;
+        }
+        self.index_in(position, self.area.get(), len)
     }
 
-    fn row_at(&self, position: Position, content: Rect, len: usize) -> Option<usize> {
+    fn index_in(&self, position: Position, content: Rect, len: usize) -> Option<usize> {
         if !content.contains(position) {
             return None;
         }
@@ -212,7 +232,7 @@ impl ListPicker {
         }
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                let Some(index) = self.row_at(position, area, len) else {
+                let Some(index) = self.index_in(position, area, len) else {
                     return Outcome::Ignored;
                 };
                 if Some(index) == self.selected(len) {
@@ -460,6 +480,23 @@ mod tests {
         assert_eq!(picker.handle_mouse(click, 3), Outcome::Ignored);
         render(&picker, 3);
         assert_eq!(picker.handle_mouse(click, 3), Outcome::Submit(0));
+    }
+
+    #[test]
+    fn row_at_uses_the_last_rendered_area_and_count() {
+        let area = Rect::new(2, 3, 10, 4);
+        let picker = ListPicker::new(0);
+        picker.render(
+            ["a", "b"].map(Line::raw),
+            Some(Block::bordered()),
+            Style::default(),
+            area,
+            &mut Buffer::empty(area),
+        );
+
+        assert_eq!(picker.row_at(Position::new(4, 5), 2), Some(1));
+        assert_eq!(picker.row_at(Position::new(4, 5), 3), None);
+        assert_eq!(picker.row_at(Position::new(4, 3), 2), None);
     }
 
     #[test]
