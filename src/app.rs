@@ -1986,7 +1986,9 @@ mod tests {
     // Echoes the tag of the newest matching request, as the worker would.
     fn done(app: &App, outcome: IoOutcome) -> Done {
         let tag = match outcome {
-            IoOutcome::Opened(_) => app.open_request.as_ref().map_or(0, |r| r.token),
+            IoOutcome::Opened(_) | IoOutcome::Loaded(_) => {
+                app.open_request.as_ref().map_or(0, |r| r.token)
+            }
             IoOutcome::Listed(_) => app.dialog().unwrap_or(0),
             _ => app.last_token,
         };
@@ -2137,7 +2139,7 @@ mod tests {
         press(&mut app, KeyCode::Char('q'));
         assert!(matches!(app.modal, Some(Modal::Confirm { .. })));
         press(&mut app, KeyCode::Char('n'));
-        app.request_open("next.png".into(), None);
+        app.request_open(temp.path().join("next.png"), None);
         assert!(matches!(app.modal, Some(Modal::Confirm { .. })));
         press(&mut app, KeyCode::Char('n'));
         app.save_session(dir.clone());
@@ -2155,21 +2157,23 @@ mod tests {
 
     #[test]
     fn edits_during_load_require_confirmation_for_sessions_and_images() {
+        let temp = tempfile::tempdir().unwrap();
         for session_load in [false, true] {
             for accept in [false, true] {
                 let mut app = App::builtin(RgbaImage::new(2, 3), None);
                 let loaded = snapshot(&app);
-                app.request_open("next.png".into(), None);
+                let image = temp.path().join("next.png");
+                app.request_open(image.clone(), None);
                 let tag = app.open_request.as_ref().unwrap().token;
                 app.document.add_layer("Keep".into());
                 let outcome = if session_load {
                     IoOutcome::Loaded(Ok(rthid_io::io::Output {
-                        path: "next.rthid".into(),
+                        path: temp.path().join("next.rthid"),
                         value: Box::new(loaded),
                     }))
                 } else {
                     IoOutcome::Opened(Ok(Opened::Image {
-                        path: "next.png".into(),
+                        path: image,
                         image: RgbaImage::new(2, 3),
                     }))
                 };
@@ -2298,10 +2302,12 @@ mod tests {
 
     #[test]
     fn late_save_failure_is_reported_for_a_different_document() {
+        let temp = tempfile::tempdir().unwrap();
         let mut app = App::builtin(RgbaImage::new(2, 3), None);
+        app.open_image(temp.path().join("test.png"), RgbaImage::new(2, 3));
         ctrl(&mut app, 's');
         let tag = app.take_jobs().pop().unwrap().1;
-        app.open_image("other.png".into(), RgbaImage::new(1, 1));
+        app.open_image(temp.path().join("other.png"), RgbaImage::new(1, 1));
         assert!(app.complete(session_completion(tag, Path::new("photo.rthid"), false)));
         assert!(app.notice().unwrap().contains("injected save failure"));
         assert!(app.session.is_none());
@@ -2310,11 +2316,14 @@ mod tests {
 
     #[test]
     fn confirmed_open_failure_restores_the_dialog() {
+        let temp = tempfile::tempdir().unwrap();
+        let missing = temp.path().join("missing.png");
+        let photo = temp.path().join("photo.png");
         let mut app = App::builtin(RgbaImage::new(2, 3), None);
         app.settings.flip = true;
-        app.open_dialog(".".into());
+        app.open_dialog(temp.path().to_path_buf());
         let dialog = app.dialog();
-        app.request_open("missing.png".into(), Some(".".into()));
+        app.request_open(missing, Some(temp.path().to_path_buf()));
         press(&mut app, KeyCode::Char('y'));
         assert_eq!(app.dialog(), dialog);
         assert!(matches!(app.modal, Some(Modal::OpenFile(_))));
@@ -2325,7 +2334,7 @@ mod tests {
         ));
         assert!(matches!(app.modal, Some(Modal::OpenFile(_))));
         assert!(app.notice().is_some());
-        app.request_open("photo.png".into(), Some(".".into()));
+        app.request_open(photo, Some(temp.path().to_path_buf()));
         press(&mut app, KeyCode::Char('y'));
         app.take_jobs();
         app.complete(done(&app, opened_photo()));
@@ -2628,11 +2637,12 @@ mod tests {
         session::write(&target, snapshot(&app)).unwrap();
         let manifest = std::fs::read(target.join("manifest.toml")).unwrap();
 
-        app.request_open("next.png".into(), None);
+        let next = temp.path().join("next.png");
+        app.request_open(next.clone(), None);
         let open = done(
             &app,
             IoOutcome::Opened(Ok(Opened::Image {
-                path: "next.png".into(),
+                path: next,
                 image: RgbaImage::new(4, 5),
             })),
         );
@@ -2655,6 +2665,8 @@ mod tests {
 
     #[test]
     fn session_unsaved_quit_open_and_cancel_restore_the_dialog() {
+        let temp = tempfile::tempdir().unwrap();
+        let next = temp.path().join("next.png");
         let mut app = App::builtin(RgbaImage::new(2, 3), None);
         app.settings.flip = true;
         assert!(app.modified());
@@ -2666,17 +2678,17 @@ mod tests {
         press(&mut app, KeyCode::Char('y'));
         assert!(app.quit);
         app.quit = false;
-        app.request_open("next.png".into(), None);
+        app.request_open(next.clone(), None);
         assert!(app.take_jobs().is_empty());
         press(&mut app, KeyCode::Char('n'));
         assert!(app.take_jobs().is_empty());
-        app.open_dialog(".".into());
-        app.apply(Effect::Open("next.png".into(), ".".into()))
+        app.open_dialog(temp.path().to_path_buf());
+        app.apply(Effect::Open(next.clone(), temp.path().to_path_buf()))
             .unwrap();
         assert!(matches!(app.modal, Some(Modal::Confirm { .. })));
         press(&mut app, KeyCode::Char('n'));
         assert!(matches!(app.modal, Some(Modal::OpenFile(_))));
-        app.apply(Effect::Open("next.png".into(), ".".into()))
+        app.apply(Effect::Open(next, temp.path().to_path_buf()))
             .unwrap();
         press(&mut app, KeyCode::Char('y'));
         assert!(matches!(
@@ -2775,21 +2787,23 @@ mod tests {
 
     #[test]
     fn terminal_resize_during_open_does_not_ask_to_discard_edits() {
+        let temp = tempfile::tempdir().unwrap();
+        let next = temp.path().join("next.png");
         let mut app = panned_clean_app();
-        app.request_open("next.png".into(), None);
+        app.request_open(next.clone(), None);
         app.take_jobs();
 
         grow_terminal(&mut app);
         app.complete(done(
             &app,
             IoOutcome::Opened(Ok(Opened::Image {
-                path: "next.png".into(),
+                path: next.clone(),
                 image: RgbaImage::new(4, 5),
             })),
         ));
 
         assert!(app.modal.is_none());
-        assert_eq!(app.source_path(), Some(Path::new("next.png")));
+        assert_eq!(app.source_path(), Some(next.as_path()));
     }
 
     #[test]
@@ -3836,6 +3850,8 @@ mod tests {
 
     #[test]
     fn layer_delete_confirmation_skips_after_another_document_opens() {
+        let temp = tempfile::tempdir().unwrap();
+        let next_path = temp.path().join("next.rthid");
         let mut app = App::builtin(RgbaImage::new(8, 8), None);
         app.document.add_layer("Old".into());
         app.record_saved();
@@ -3843,7 +3859,7 @@ mod tests {
         next.source_path = "next.png".into();
         next.document.add_layer("New".into());
 
-        app.request_open("next.rthid".into(), None);
+        app.request_open(next_path.clone(), None);
         app.take_jobs();
         app.focus = Focus::Layers;
         press(&mut app, KeyCode::Char('x'));
@@ -3851,7 +3867,7 @@ mod tests {
         app.complete(done(
             &app,
             IoOutcome::Loaded(Ok(rthid_io::io::Output {
-                path: "next.rthid".into(),
+                path: next_path,
                 value: Box::new(next),
             })),
         ));
