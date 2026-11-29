@@ -10,7 +10,7 @@ use std::{
 
 use crate::{
     memo::Memo,
-    viewport::{PreviewGeometry, fit_aspect},
+    viewport::{CELL_ASPECT, PreviewGeometry},
 };
 use image::{
     RgbaImage,
@@ -19,7 +19,7 @@ use image::{
 use ratatui::{
     Frame,
     buffer::{Buffer, CellDiffOption},
-    layout::{Constraint, Rect},
+    layout::Rect,
 };
 use ratatui_image::{
     Resize, StatefulImage,
@@ -146,6 +146,17 @@ impl Graphics {
         self.name
     }
 
+    /// Terminal cell height divided by its width.
+    pub(crate) fn cell_aspect(&self) -> f64 {
+        let font = self.picker.font_size();
+        let aspect = f64::from(font.height) / f64::from(font.width);
+        if aspect.is_finite() && aspect > 0.0 {
+            aspect
+        } else {
+            CELL_ASPECT
+        }
+    }
+
     /// Returns the last encoding error, formatted for the status line. Cleared when
     /// the image is rebuilt or encodes successfully.
     pub fn error(&self) -> Option<&str> {
@@ -241,8 +252,8 @@ fn original_image(
     if area.is_empty() || w == 0 || h == 0 || fw == 0 || fh == 0 {
         return (Rect::new(area.x, area.y, 0, 0), RgbaImage::new(0, 0));
     }
-    let (cw, ch) = fit_aspect(w, h, area, f64::from(fh) / f64::from(fw));
-    let rect = area.centered(Constraint::Length(cw), Constraint::Length(ch));
+    let rect = geometry.target;
+    let (cw, ch) = (rect.width, rect.height);
     let (pw, ph) = (u32::from(cw) * fw, u32::from(ch) * fh);
     let filter = if pw < w || ph < h {
         FilterType::Triangle
@@ -293,6 +304,7 @@ mod tests {
                 &Viewport::default(),
                 pixels.dimensions(),
                 Rect::new(2, 3, 20, 10),
+                2.0,
             ),
             (8, 16),
         );
@@ -309,6 +321,7 @@ mod tests {
                 &Viewport::default(),
                 pixels.dimensions(),
                 Rect::new(2, 3, 20, 10),
+                1.0,
             ),
             (8, 8),
         );
@@ -325,6 +338,7 @@ mod tests {
                 &Viewport::default(),
                 grid.dimensions(),
                 Rect::new(0, 0, 1, 1),
+                CELL_ASPECT,
             ),
             (1, 2),
         );
@@ -340,6 +354,7 @@ mod tests {
                 &Viewport::default(),
                 pixels.dimensions(),
                 Rect::new(2, 3, 11, 10),
+                CELL_ASPECT,
             ),
             (7, 15),
         );
@@ -358,12 +373,31 @@ mod tests {
         for area in [Rect::new(0, 0, 0, 3), Rect::new(0, 0, 3, 0)] {
             let (rect, image) = original_image(
                 &pixels,
-                &crate::viewport::geometry(&Viewport::default(), pixels.dimensions(), area),
+                &crate::viewport::geometry(
+                    &Viewport::default(),
+                    pixels.dimensions(),
+                    area,
+                    CELL_ASPECT,
+                ),
                 (7, 15),
             );
             assert!(rect.is_empty());
             assert_eq!(image.dimensions(), (0, 0));
         }
+    }
+
+    #[test]
+    fn cell_and_graphics_fit_use_the_same_font_aspect() {
+        let pixels = RgbaImage::new(120, 120);
+        let geometry = crate::viewport::geometry(
+            &Viewport::default(),
+            pixels.dimensions(),
+            Rect::new(0, 0, 60, 40),
+            2.2,
+        );
+        let (rect, _) = original_image(&pixels, &geometry, (10, 22));
+
+        assert_eq!(geometry.target, rect);
     }
 
     use ratatui::{Terminal, backend::TestBackend};
@@ -386,8 +420,12 @@ mod tests {
             (2, Rect::new(1, 1, 59, 31), 3),
             (2, Rect::new(1, 1, 59, 31), 3),
         ] {
-            let geometry =
-                crate::viewport::geometry(&Viewport::default(), pixels.dimensions(), area);
+            let geometry = crate::viewport::geometry(
+                &Viewport::default(),
+                pixels.dimensions(),
+                area,
+                CELL_ASPECT,
+            );
             terminal
                 .draw(|frame| {
                     graphics.present(frame, Some((&pixels, grid_version, &geometry)));
@@ -410,6 +448,7 @@ mod tests {
             let mut picker = Picker::halfblocks();
             picker.set_protocol_type(protocol);
             let mut graphics = Graphics::new(picker);
+            let cell_aspect = graphics.cell_aspect();
             for placement in [Some(Rect::new(0, 6, 2, 1)), Some(old), None] {
                 graphics.placement = Some(old);
                 let mut terminal =
@@ -420,6 +459,7 @@ mod tests {
                             &Viewport::default(),
                             image.dimensions(),
                             placement.unwrap_or_default(),
+                            cell_aspect,
                         );
                         graphics.present(frame, placement.map(|_| (&image, 1, &geometry)));
                         assert_eq!(graphics.placement, placement);
@@ -439,6 +479,7 @@ mod tests {
                             &Viewport::default(),
                             image.dimensions(),
                             placement.unwrap_or_default(),
+                            cell_aspect,
                         );
                         graphics.present(frame, placement.map(|_| (&image, 1, &geometry)));
                     })

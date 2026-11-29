@@ -311,6 +311,7 @@ fn run() -> io::Result<()> {
         }));
         // Detection queries stdout directly, before any frame output is buffered.
         let mut renderer = ui::Renderer::new(graphics::detect(graphics, term_program.as_deref()));
+        app.set_cell_aspect(renderer.cell_aspect());
         event_loop(
             terminal,
             &mut app,

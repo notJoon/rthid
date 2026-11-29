@@ -10,7 +10,7 @@ use crate::{
     session::{self, Session, ViewState},
     settings::{GROUP_LENS, Setting, Settings, Template},
     store::{Change, Library, Loaded},
-    viewport::{PreviewGeometry, Viewport, Zoom},
+    viewport::{CELL_ASPECT, PreviewGeometry, Viewport, Zoom},
 };
 use image::RgbaImage;
 use ratatui::crossterm::event::{
@@ -171,6 +171,8 @@ pub struct App {
     pub glyphs: Glyphs,
     /// Preview zoom, minimap and dot origin.
     pub viewport: Viewport,
+    /// Terminal cell height divided by its width.
+    cell_aspect: f64,
     /// Region receiving local keys.
     pub focus: Focus,
     last_drag: Option<Drag>,
@@ -351,6 +353,7 @@ impl App {
             document_epoch: 0,
             glyphs: Glyphs::default(),
             viewport: Viewport::default(),
+            cell_aspect: CELL_ASPECT,
             focus: Focus::Parameters,
             last_drag: None,
             layer_drag: None,
@@ -955,7 +958,12 @@ impl App {
 
     /// Coordinates shared by preview input and rendering.
     pub fn geometry(&self, area: Rect) -> PreviewGeometry {
-        crate::viewport::geometry(&self.viewport, self.grid_size(), area)
+        crate::viewport::geometry(&self.viewport, self.grid_size(), area, self.cell_aspect)
+    }
+
+    /// Uses the detected terminal font dimensions for preview geometry.
+    pub(crate) fn set_cell_aspect(&mut self, cell_aspect: f64) {
+        self.cell_aspect = cell_aspect;
     }
 
     /// Keeps the viewport within the current grid and preview area.
@@ -964,17 +972,27 @@ impl App {
             return;
         }
         let (w, h) = self.grid_size();
-        self.viewport.clamp(w, h, area);
+        let aspect = self.cell_aspect;
         // Snapshots share the live clamp so a resize (or a grid-shrinking edit) never dirties.
-        if let Some(saved) = &mut self.saved {
-            saved.view.clamp_viewport(w, h, area);
+        for viewport in self.viewports_mut() {
+            viewport.clamp(w, h, area, aspect);
         }
-        for save in &mut self.saving {
-            save.state.view.clamp_viewport(w, h, area);
-        }
-        if let Some(request) = &mut self.open_request {
-            request.state.view.clamp_viewport(w, h, area);
-        }
+    }
+
+    /// Live viewport and every stored snapshot that follows it.
+    fn viewports_mut(&mut self) -> impl Iterator<Item = &mut Viewport> {
+        std::iter::once(&mut self.viewport)
+            .chain(self.saved.iter_mut().map(|saved| &mut saved.view.viewport))
+            .chain(
+                self.saving
+                    .iter_mut()
+                    .map(|save| &mut save.state.view.viewport),
+            )
+            .chain(
+                self.open_request
+                    .iter_mut()
+                    .map(|request| &mut request.state.view.viewport),
+            )
     }
 
     fn refresh(&mut self, inset_mass: bool) {
@@ -1344,7 +1362,10 @@ impl App {
             });
             return was_dragging;
         }
-        let (dx, dy) = geometry.zoom.dots_per_cell(geometry.grid, geometry.area);
+        let (dx, dy) =
+            geometry
+                .zoom
+                .dots_per_cell(geometry.grid, geometry.area, geometry.cell_aspect);
         let (sx, sy) = ((dx * 6.0).round() as i64, (dy * 6.0).round() as i64);
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Drag(MouseButton::Left) => {
@@ -1707,6 +1728,7 @@ impl App {
                 code != KeyCode::Char('-'),
                 geometry.grid,
                 geometry.area,
+                geometry.cell_aspect,
             ))),
             _ if self.focus == Focus::Preview => {
                 pan_delta(code, geometry.visible, geometry.pan_step())

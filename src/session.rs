@@ -9,7 +9,6 @@ use crate::{
     viewport::{Viewport, Zoom},
 };
 use image::{DynamicImage, ImageBuffer, ImageFormat, Luma, RgbaImage};
-use ratatui::layout::Rect;
 use rthid_dither::{dither::PaletteColor, mass::MassOptions};
 use rthid_io::atomic;
 use serde::{Deserialize, Serialize};
@@ -27,7 +26,7 @@ pub(crate) struct ViewState {
     mass_minimap: bool,
     mass: MassOptions,
     mass_tones: Option<[PaletteColor; 4]>,
-    viewport: Viewport,
+    pub(crate) viewport: Viewport,
 }
 
 impl ViewState {
@@ -41,11 +40,6 @@ impl ViewState {
             mass_tones: app.mass_tones,
             viewport: app.viewport,
         }
-    }
-
-    /// Applies the same terminal and grid bounds as the live viewport.
-    pub(crate) fn clamp_viewport(&mut self, w: u32, h: u32, area: Rect) {
-        self.viewport.clamp(w, h, area);
     }
 
     /// Restores preview controls without changing brush controls.

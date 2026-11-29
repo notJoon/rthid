@@ -1,6 +1,7 @@
 //! Pure preview geometry shared by input and rendering.
 //!
-//! Dots are grid pixels. Fit and Out preserve the terminal cell aspect.
+//! Dots are grid pixels. Fit and Out preserve the detected terminal cell aspect,
+//! or the default 2.25 aspect when it is unknown.
 //! In uses crisp half blocks, so dots look 12.5 percent taller.
 
 use ratatui::{
@@ -8,7 +9,7 @@ use ratatui::{
     widgets::Block,
 };
 
-/// Typical terminal cell height divided by its width, regardless of glyph set.
+/// Default terminal cell height divided by its width, regardless of glyph set.
 pub(crate) const CELL_ASPECT: f64 = 2.25;
 
 /// Largest (cols, rows) inside `area` that keeps the grid shape when a cell is
@@ -27,12 +28,12 @@ pub(crate) fn fit_aspect(w: u32, h: u32, area: Rect, aspect: f64) -> (u16, u16) 
 
 /// Preview scale, ordered from the fitted image to enlarged dots.
 ///
-/// A dot is one pixel of the composed card grid. A terminal cell is about
-/// [`CELL_ASPECT`] times taller than wide, so it splits into a top and a bottom
-/// half cell that are nearly square. The status line prints [`Zoom::scale`] as a
-/// percentage, so 100% means one dot per cell column.
+/// A dot is one pixel of the composed card grid. At the default 2.25 aspect a
+/// terminal cell splits into top and bottom halves that are nearly square. The
+/// status line prints the zoom scale as a percentage, so 100% means one dot per
+/// cell column.
 ///
-/// | Zoom     | Status          | Dots per cell, columns x rows ([`Zoom::dots_per_cell`]) |
+/// | Zoom     | Status          | Dots per cell, columns x rows |
 /// |----------|-----------------|------------------------------------|
 /// | `Fit`    | `Fit (sextant)` | whatever fits the whole grid       |
 /// | `Out(4)` | `25%`           | 4 x 9                              |
@@ -92,7 +93,7 @@ pub(crate) fn fit_aspect(w: u32, h: u32, area: Rect, aspect: f64) -> (u16, u16) 
 /// # Out(n) and Fit: sampled cells
 ///
 /// Many dots feed one cell. At Out(n) a cell covers n dot columns and
-/// n x [`CELL_ASPECT`] dot rows, so the image keeps its shape on screen.
+/// n x the detected cell aspect in dot rows, so the image keeps its shape on screen.
 /// Fractional row counts are rounded at each half cell or subcell boundary, so
 /// at Out(2) and Out(3) neighbouring cells cover slightly different row counts.
 /// Fit uses the same rules with the block that fits the whole grid into
@@ -130,8 +131,8 @@ pub enum Zoom {
     /// Labeled `Fit` with the glyph set name.
     #[default]
     Fit,
-    /// Dots per cell column, from two through four, with n x [`CELL_ASPECT`]
-    /// dot rows per cell row. Labeled 50%, 33% and 25%.
+    /// Dots per cell column, from two through four, with n x the detected cell
+    /// aspect in dot rows per cell row. Labeled 50%, 33% and 25%.
     Out(u8),
     /// Cells wide and half cells tall per dot, from one through four.
     /// Labeled 100% through 400%.
@@ -140,14 +141,14 @@ pub enum Zoom {
 
 impl Zoom {
     /// Cell columns per dot, with Fit determined by the available area.
-    pub fn scale(self, grid: (u32, u32), area: Rect) -> f64 {
+    pub(crate) fn scale(self, grid: (u32, u32), area: Rect, cell_aspect: f64) -> f64 {
         match self {
             Self::Fit => {
                 if grid.0 == 0 || grid.1 == 0 || area.is_empty() {
                     return 0.0;
                 }
                 (f64::from(area.width) / f64::from(grid.0))
-                    .min(f64::from(area.height) * CELL_ASPECT / f64::from(grid.1))
+                    .min(f64::from(area.height) * cell_aspect / f64::from(grid.1))
             }
             Self::Out(n) => 1.0 / f64::from(n),
             Self::In(k) => f64::from(k),
@@ -155,7 +156,7 @@ impl Zoom {
     }
 
     /// Next scale in the chosen direction, skipping scales no larger than Fit.
-    pub fn step(self, inward: bool, grid: (u32, u32), area: Rect) -> Self {
+    pub(crate) fn step(self, inward: bool, grid: (u32, u32), area: Rect, cell_aspect: f64) -> Self {
         let steps = [
             Self::Out(4),
             Self::Out(3),
@@ -165,19 +166,19 @@ impl Zoom {
             Self::In(3),
             Self::In(4),
         ];
-        let fit = Self::Fit.scale(grid, area);
-        let current = self.scale(grid, area);
+        let fit = Self::Fit.scale(grid, area, cell_aspect);
+        let current = self.scale(grid, area, cell_aspect);
         if inward {
             steps
                 .into_iter()
-                .find(|s| s.scale(grid, area) > current.max(fit))
+                .find(|s| s.scale(grid, area, cell_aspect) > current.max(fit))
                 .unwrap_or(self)
         } else {
             steps
                 .into_iter()
                 .rev()
                 .find(|s| {
-                    let scale = s.scale(grid, area);
+                    let scale = s.scale(grid, area, cell_aspect);
                     scale < current && scale > fit
                 })
                 .unwrap_or(Self::Fit)
@@ -185,12 +186,17 @@ impl Zoom {
     }
 
     /// Dots covered by one cell on each axis.
-    pub fn dots_per_cell(self, grid: (u32, u32), area: Rect) -> (f64, f64) {
+    pub(crate) fn dots_per_cell(
+        self,
+        grid: (u32, u32),
+        area: Rect,
+        cell_aspect: f64,
+    ) -> (f64, f64) {
         match self {
             Self::In(k) => (1.0 / f64::from(k), 2.0 / f64::from(k)),
             _ => {
-                let dots = 1.0 / self.scale(grid, area);
-                (dots, dots * CELL_ASPECT)
+                let dots = 1.0 / self.scale(grid, area, cell_aspect);
+                (dots, dots * cell_aspect)
             }
         }
     }
@@ -210,7 +216,7 @@ pub struct Viewport {
 }
 
 /// Preview coordinates shared by input and rendering without mutating the model.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PreviewGeometry {
     /// Grid dimensions in dots after scaling and rotation.
     pub grid: (u32, u32),
@@ -218,6 +224,8 @@ pub struct PreviewGeometry {
     pub area: Rect,
     /// Current preview scale.
     pub zoom: Zoom,
+    /// Terminal cell height divided by its width.
+    pub cell_aspect: f64,
     /// Fully visible dot dimensions used for navigation, status and overflow.
     pub visible: (u32, u32),
     /// Dot dimensions to paint, which at In(k) also include the partially visible edge dot.
@@ -244,7 +252,8 @@ impl PreviewGeometry {
                 f64::from(self.grid.1) / f64::from(self.target.height),
             )
         } else {
-            self.zoom.dots_per_cell(self.grid, self.area)
+            self.zoom
+                .dots_per_cell(self.grid, self.area, self.cell_aspect)
         };
         let last = |len: u32| f64::from(len.saturating_sub(1));
         Some((
@@ -265,7 +274,9 @@ impl PreviewGeometry {
         if self.zoom == Zoom::Fit || self.target.is_empty() {
             return (1, 1);
         }
-        let (x, y) = self.zoom.dots_per_cell(self.grid, self.area);
+        let (x, y) = self
+            .zoom
+            .dots_per_cell(self.grid, self.area, self.cell_aspect);
         (x.round().max(1.0) as u32, y.round().max(1.0) as u32)
     }
 }
@@ -282,11 +293,16 @@ pub struct Minimap {
 }
 
 /// Clamped visible region, target cells and optional minimap for this preview.
-pub fn geometry(viewport: &Viewport, grid: (u32, u32), area: Rect) -> PreviewGeometry {
+pub(crate) fn geometry(
+    viewport: &Viewport,
+    grid: (u32, u32),
+    area: Rect,
+    cell_aspect: f64,
+) -> PreviewGeometry {
     let (w, h) = grid;
     let mut viewport = *viewport;
-    viewport.clamp(w, h, area);
-    let visible = viewport.visible(w, h, area);
+    viewport.clamp(w, h, area, cell_aspect);
+    let visible = viewport.visible(w, h, area, cell_aspect);
     // In(k) paints the partial edge dot as well, capped by the grid remaining from the origin
     // so painting never reads past the image. Other zooms paint exactly the visible region.
     let drawn = if let Zoom::In(k) = viewport.zoom {
@@ -301,9 +317,9 @@ pub fn geometry(viewport: &Viewport, grid: (u32, u32), area: Rect) -> PreviewGeo
     let (cw, ch) = if area.is_empty() || w == 0 || h == 0 {
         (0, 0)
     } else if viewport.zoom == Zoom::Fit {
-        fit_aspect(w, h, area, CELL_ASPECT)
+        fit_aspect(w, h, area, cell_aspect)
     } else {
-        let (dx, dy) = viewport.zoom.dots_per_cell(grid, area);
+        let (dx, dy) = viewport.zoom.dots_per_cell(grid, area, cell_aspect);
         (
             ((f64::from(drawn.0) / dx).ceil() as u16).min(area.width),
             ((f64::from(drawn.1) / dy).ceil() as u16).min(area.height),
@@ -314,15 +330,18 @@ pub fn geometry(viewport: &Viewport, grid: (u32, u32), area: Rect) -> PreviewGeo
     } else {
         Rect::new(area.x, area.y, cw, ch)
     };
-    let minimap = viewport.minimap(w, h, area).map(|(frame, map)| Minimap {
-        frame,
-        map,
-        viewport: viewport.viewport_rect(w, h, visible, map),
-    });
+    let minimap = viewport
+        .minimap(w, h, area, cell_aspect)
+        .map(|(frame, map)| Minimap {
+            frame,
+            map,
+            viewport: viewport.viewport_rect(w, h, visible, map),
+        });
     PreviewGeometry {
         grid,
         area,
         zoom: viewport.zoom,
+        cell_aspect,
         visible,
         drawn,
         origin: (viewport.x, viewport.y),
@@ -333,11 +352,17 @@ pub fn geometry(viewport: &Viewport, grid: (u32, u32), area: Rect) -> PreviewGeo
 
 impl Viewport {
     /// Minimap border and fitted map, absent when hidden, unnecessary or too small.
-    pub fn minimap(&self, w: u32, h: u32, area: Rect) -> Option<(Rect, Rect)> {
+    pub(crate) fn minimap(
+        &self,
+        w: u32,
+        h: u32,
+        area: Rect,
+        cell_aspect: f64,
+    ) -> Option<(Rect, Rect)> {
         let fw = (area.width / 3).min(18);
         let frame = Rect::new(area.right() - fw, area.y, fw, (area.height / 3).min(10));
         let inner = Block::bordered().inner(frame);
-        let (vw, vh) = self.visible(w, h, area);
+        let (vw, vh) = self.visible(w, h, area, cell_aspect);
         if w == 0
             || h == 0
             || self.zoom == Zoom::Fit
@@ -348,7 +373,7 @@ impl Viewport {
         {
             return None;
         }
-        let (mw, mh) = fit_aspect(w, h, inner, CELL_ASPECT);
+        let (mw, mh) = fit_aspect(w, h, inner, cell_aspect);
         let frame = Rect::new(area.right() - mw - 2, area.y, mw + 2, mh + 2);
         let map = Block::bordered().inner(frame);
         Some((frame, map))
@@ -356,21 +381,21 @@ impl Viewport {
 
     /// Whole dots that fit. A clipped edge dot is excluded so it stays reachable by panning
     /// and the status line does not report it as shown.
-    pub(crate) fn visible(&self, w: u32, h: u32, area: Rect) -> (u32, u32) {
+    pub(crate) fn visible(&self, w: u32, h: u32, area: Rect, cell_aspect: f64) -> (u32, u32) {
         if self.zoom == Zoom::Fit {
             return (w, h);
         }
         if area.is_empty() {
             return (0, 0);
         }
-        let (dx, dy) = self.zoom.dots_per_cell((w, h), area);
+        let (dx, dy) = self.zoom.dots_per_cell((w, h), area, cell_aspect);
         let count = |cells: u16, dots: f64| (f64::from(cells) * dots).floor() as u32;
         (w.min(count(area.width, dx)), h.min(count(area.height, dy)))
     }
 
     /// Keeps the visible region inside the grid.
-    pub fn clamp(&mut self, w: u32, h: u32, area: Rect) {
-        let (vw, vh) = self.visible(w, h, area);
+    pub(crate) fn clamp(&mut self, w: u32, h: u32, area: Rect, cell_aspect: f64) {
+        let (vw, vh) = self.visible(w, h, area, cell_aspect);
         self.x = self.x.min(w.saturating_sub(vw));
         self.y = self.y.min(h.saturating_sub(vh));
     }
@@ -379,10 +404,10 @@ impl Viewport {
     pub fn set_zoom(&mut self, zoom: Zoom, geometry: &PreviewGeometry) {
         self.zoom = zoom;
         let (w, h) = geometry.grid;
-        let next = self.visible(w, h, geometry.area);
+        let next = self.visible(w, h, geometry.area, geometry.cell_aspect);
         self.x = (geometry.origin.0 + geometry.visible.0 / 2).saturating_sub(next.0 / 2);
         self.y = (geometry.origin.1 + geometry.visible.1 / 2).saturating_sub(next.1 / 2);
-        self.clamp(w, h, geometry.area);
+        self.clamp(w, h, geometry.area, geometry.cell_aspect);
     }
 
     /// Shifts the visible region by dots and clamps to the grid.
@@ -393,7 +418,12 @@ impl Viewport {
         self.y = i64::from(geometry.origin.1)
             .saturating_add(dy)
             .clamp(0, i64::from(u32::MAX)) as u32;
-        self.clamp(geometry.grid.0, geometry.grid.1, geometry.area);
+        self.clamp(
+            geometry.grid.0,
+            geometry.grid.1,
+            geometry.area,
+            geometry.cell_aspect,
+        );
     }
 
     /// Centers the visible region on the dots under a terminal cell inside the map.
@@ -466,7 +496,7 @@ mod tests {
                 y: 8,
                 ..Viewport::default()
             };
-            let g = geometry(&viewport, (100, 90), area);
+            let g = geometry(&viewport, (100, 90), area, CELL_ASPECT);
             assert_eq!(g.target, target);
             assert_eq!(g.dot_at(target.x, target.y), Some(first));
             assert_eq!(g.dot_at(target.x + 1, target.y + 1), Some(second));
@@ -484,7 +514,7 @@ mod tests {
         };
         let area = Rect::new(0, 0, 20, 10);
         for (grid, row, y) in [((10, 1), 0, 0.0), ((10, 3), 1, 2.0)] {
-            let g = geometry(&viewport, grid, area);
+            let g = geometry(&viewport, grid, area, CELL_ASPECT);
             assert_eq!(g.dot_at(g.target.x, g.target.y + row), Some((0.0, y)));
         }
     }
@@ -501,7 +531,7 @@ mod tests {
                 zoom,
                 ..Viewport::default()
             };
-            let before = geometry(&viewport, (16, 16), area);
+            let before = geometry(&viewport, (16, 16), area, CELL_ASPECT);
             assert_eq!(before.visible, visible);
             assert_eq!(before.drawn, (16, 16));
             assert_eq!(before.target, area);
@@ -512,7 +542,7 @@ mod tests {
                 viewport.viewport_rect(16, 16, visible, map.map)
             );
             viewport.pan(i64::MAX, i64::MAX, &before);
-            let after = geometry(&viewport, (16, 16), area);
+            let after = geometry(&viewport, (16, 16), area, CELL_ASPECT);
             assert_eq!(after.origin, origin);
             assert_eq!(after.drawn, visible);
             assert_eq!(
@@ -527,8 +557,14 @@ mod tests {
         let grid = (1000, 1000);
         let area = Rect::new(2, 3, 48, 18);
         for (i, zoom) in STEPS.into_iter().enumerate() {
-            assert_eq!(zoom.step(true, grid, area), STEPS[(i + 1).min(7)]);
-            assert_eq!(zoom.step(false, grid, area), STEPS[i.saturating_sub(1)]);
+            assert_eq!(
+                zoom.step(true, grid, area, CELL_ASPECT),
+                STEPS[(i + 1).min(7)]
+            );
+            assert_eq!(
+                zoom.step(false, grid, area, CELL_ASPECT),
+                STEPS[i.saturating_sub(1)]
+            );
         }
         assert_eq!(Zoom::default(), Zoom::Fit);
     }
@@ -548,8 +584,16 @@ mod tests {
             (600, Zoom::Fit),
         ] {
             let area = Rect::new(0, 0, width, 100);
-            assert_eq!(Zoom::Fit.step(true, grid, area), first, "width {width}");
-            assert_eq!(first.step(false, grid, area), Zoom::Fit, "width {width}");
+            assert_eq!(
+                Zoom::Fit.step(true, grid, area, CELL_ASPECT),
+                first,
+                "width {width}"
+            );
+            assert_eq!(
+                first.step(false, grid, area, CELL_ASPECT),
+                Zoom::Fit,
+                "width {width}"
+            );
         }
     }
 
@@ -573,7 +617,7 @@ mod tests {
                 y: 9999,
                 ..Viewport::default()
             };
-            let g = geometry(&viewport, grid, area);
+            let g = geometry(&viewport, grid, area, CELL_ASPECT);
             assert_eq!(g.zoom, zoom);
             assert_eq!(g.visible, visible);
             assert_eq!(g.origin, (1000 - visible.0, 1000 - visible.1));
@@ -588,9 +632,13 @@ mod tests {
             );
             viewport.pan(i64::MAX, i64::MAX, &g);
             assert_eq!((viewport.x, viewport.y), g.origin);
-            viewport.pan(i64::MIN, i64::MIN, &geometry(&viewport, grid, area));
+            viewport.pan(
+                i64::MIN,
+                i64::MIN,
+                &geometry(&viewport, grid, area, CELL_ASPECT),
+            );
             assert_eq!((viewport.x, viewport.y), (0, 0));
-            viewport.pan(1, 1, &geometry(&viewport, grid, area));
+            viewport.pan(1, 1, &geometry(&viewport, grid, area, CELL_ASPECT));
             assert_eq!(
                 (viewport.x, viewport.y),
                 if zoom == Zoom::Fit { (0, 0) } else { (1, 1) }
@@ -604,13 +652,13 @@ mod tests {
         let grid = (1000, 1000);
         let mut viewport = Viewport::default();
         for zoom in STEPS.into_iter().chain(STEPS.into_iter().rev()) {
-            let before = geometry(&viewport, grid, area);
+            let before = geometry(&viewport, grid, area, CELL_ASPECT);
             let center = (
                 before.origin.0 + before.visible.0 / 2,
                 before.origin.1 + before.visible.1 / 2,
             );
             viewport.set_zoom(zoom, &before);
-            let after = geometry(&viewport, grid, area);
+            let after = geometry(&viewport, grid, area, CELL_ASPECT);
             assert_eq!(
                 (
                     after.origin.0 + after.visible.0 / 2,
@@ -620,7 +668,7 @@ mod tests {
             );
         }
         viewport.zoom = Zoom::In(4);
-        viewport.set_zoom(Zoom::Out(4), &geometry(&viewport, grid, area));
+        viewport.set_zoom(Zoom::Out(4), &geometry(&viewport, grid, area, CELL_ASPECT));
         assert_eq!((viewport.x, viewport.y), (0, 0));
     }
 
@@ -635,10 +683,10 @@ mod tests {
                         hide_minimap: hidden,
                         ..Viewport::default()
                     };
-                    let g = geometry(&viewport, grid, area);
+                    let g = geometry(&viewport, grid, area, CELL_ASPECT);
                     assert_eq!(g.minimap.is_some(), !hidden && g.overflows());
                     assert!(
-                        geometry(&viewport, grid, Rect::new(0, 0, 10, 5))
+                        geometry(&viewport, grid, Rect::new(0, 0, 10, 5), CELL_ASPECT)
                             .minimap
                             .is_none()
                     );
@@ -652,7 +700,7 @@ mod tests {
             ..Viewport::default()
         };
         assert_eq!(
-            geometry(&viewport, (120, 120), area).minimap,
+            geometry(&viewport, (120, 120), area, CELL_ASPECT).minimap,
             Some(Minimap {
                 frame: Rect::new(39, 3, 11, 6),
                 map: Rect::new(40, 4, 9, 4),
@@ -669,7 +717,7 @@ mod tests {
             ..Viewport::default()
         };
         assert_eq!(
-            viewport.minimap(480, 120, area),
+            viewport.minimap(480, 120, area, CELL_ASPECT),
             Some((Rect::new(34, 3, 16, 3), Rect::new(35, 4, 14, 1)))
         );
     }
@@ -686,7 +734,7 @@ mod tests {
                 Rect::new(2, 3, 0, 5),
                 Rect::new(2, 3, 5, 0),
             ] {
-                let g = geometry(&viewport, (100, 100), area);
+                let g = geometry(&viewport, (100, 100), area, CELL_ASPECT);
                 assert!(g.target.is_empty());
                 assert!(g.minimap.is_none());
             }
