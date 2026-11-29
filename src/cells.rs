@@ -679,9 +679,12 @@ mod tests {
     #[test]
     fn minimap_glyphs_are_single_width() {
         use ratatui::buffer::CellWidth;
-        for ch in ('\u{1fb00}'..='\u{1fb3b}').chain(" ▘▝▀▖▌▞▛▗▚▐▜▄▙▟█┌┐└┘─│".chars())
-        {
-            assert_eq!(ch.to_string().cell_width(), 1, "{ch:?}");
+        for glyphs in [Glyphs::Sextant, Glyphs::Quadrant] {
+            let (columns, rows) = glyphs.subcells();
+            for mask in 0..1 << (columns * rows) {
+                let ch = glyphs.glyph(mask);
+                assert_eq!(ch.to_string().cell_width(), 1, "{glyphs:?} {ch:?}");
+            }
         }
     }
 
@@ -1092,18 +1095,22 @@ mod tests {
             zoom: Zoom::In(1),
             ..Viewport::default()
         };
+        let geometry = crate::viewport::geometry(&viewport, (120, 120), area, CELL_ASPECT);
         render_with_new_caches(
             indexed(&vec![0; 120 * 120], &palette),
             Glyphs::default(),
-            &crate::viewport::geometry(&viewport, (120, 120), area, CELL_ASPECT),
+            &geometry,
             &mut buffer,
         );
-        assert_eq!(buffer[(37, 0)].symbol(), "┌");
-        assert_eq!(buffer[(47, 5)].symbol(), "┘");
+        let minimap = geometry.minimap.unwrap();
+        assert_eq!(buffer[(minimap.frame.x, minimap.frame.y)].symbol(), "┌");
+        assert_eq!(
+            buffer[(minimap.frame.right() - 1, minimap.frame.bottom() - 1)].symbol(),
+            "┘"
+        );
         assert_eq!(buffer[(33, 2)].symbol(), " ");
         assert_eq!(buffer[(33, 2)].bg, Color::Rgb(0, 0, 0));
-        let (_, map) = viewport.minimap(120, 120, area, CELL_ASPECT).unwrap();
-        assert_eq!(buffer[(map.x, map.y)].fg, Color::Reset);
+        assert_eq!(buffer[(minimap.map.x, minimap.map.y)].fg, Color::Reset);
 
         let geometry = crate::viewport::geometry(&viewport, (480, 120), area, CELL_ASPECT);
         let mut buffer = Buffer::empty(area);

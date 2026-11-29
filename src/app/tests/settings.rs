@@ -1,4 +1,5 @@
 use super::*;
+use crate::settings::Palettes;
 
 #[test]
 fn sync_reports_only_grid_or_dither_rebuilds() {
@@ -798,14 +799,24 @@ fn toggles_and_palette_cycle() {
     let serpentine = app.settings.serpentine;
     assert!(!serpentine);
     let mut app = app_at(Setting::Palette);
+    let palettes = Palettes::builtin();
+    let expected: Vec<_> = palettes.iter().collect();
     // Wrapping back lands on the last built-in, which also switches to its Color mode.
     press(&mut app, KeyCode::Left);
-    assert_eq!(app.settings.palette.name(), "Pratt");
-    assert_eq!(app.settings.palette.colors().len(), 5);
+    assert_eq!(
+        app.settings.palette,
+        Settings::default()
+            .with_preset(expected.last().unwrap())
+            .palette
+    );
     assert_eq!(app.settings.mode, Mode::Color);
     press(&mut app, KeyCode::Right);
-    assert_eq!(app.settings.palette.name(), "Black/white");
-    assert_eq!(app.settings.palette.colors().len(), 2);
+    assert_eq!(
+        app.settings.palette,
+        Settings::default()
+            .with_preset(expected.first().unwrap())
+            .palette
+    );
 }
 
 #[test]

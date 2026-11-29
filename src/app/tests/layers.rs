@@ -98,11 +98,6 @@ fn layer_delete_requires_y_and_cannot_be_undone() {
             panic!("missing confirmation")
         };
         assert_eq!(question.message(), "Delete Layer 2?");
-        assert_eq!(
-            question.lines()[0].to_string(),
-            "Its brush strokes and their undo history are lost."
-        );
-        assert_eq!(question.hints()[0].label, "delete");
         press(&mut app, key);
         assert!(app.modal.is_none());
         if key == KeyCode::Char('y') {

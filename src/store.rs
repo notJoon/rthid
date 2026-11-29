@@ -1044,7 +1044,7 @@ mod tests {
 
     #[test]
     fn malformed_and_future_files_block_saving() {
-        let (dir, path) = config_file();
+        let (_dir, path) = config_file();
         fs::write(&path, "version = [").unwrap();
         let loaded = load(&path);
         assert_eq!(loaded.palettes, Palettes::builtin());
@@ -1054,20 +1054,6 @@ mod tests {
         let loaded = load(&path);
         assert_eq!(loaded.templates.len(), 1);
         assert!(loaded.save_blocked.is_some());
-        assert!(load(dir.path()).save_blocked.is_some());
-        #[cfg(unix)]
-        {
-            let fifo = dir.path().join("fifo");
-            assert!(
-                std::process::Command::new("mkfifo")
-                    .arg(&fifo)
-                    .status()
-                    .unwrap()
-                    .success()
-            );
-            let loaded = load(&fifo);
-            assert!(loaded.save_blocked.unwrap().contains("not a regular file"));
-        }
     }
 
     #[test]

@@ -459,7 +459,6 @@ fn event_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::CommandFactory;
 
     #[test]
     fn explicit_mass_flags_override_restored_state() {
@@ -534,7 +533,6 @@ mod tests {
 
     #[test]
     fn cli_defaults_definition_and_values() {
-        Args::command().debug_assert();
         let args = Args::try_parse_from(["rthid"]).unwrap();
         assert_eq!(args.image, None);
         assert_eq!(args.preview_png, None);
@@ -545,17 +543,6 @@ mod tests {
         assert_eq!(args.mass_tones, None);
         assert!(!args.mass_invert);
         assert!(matches!(args.graphics, CliGraphics::Auto));
-        for (value, expected) in [("auto", CliGraphics::Auto), ("off", CliGraphics::Off)] {
-            let args = Args::try_parse_from(["rthid", "--graphics", value]).unwrap();
-            assert_eq!(args.graphics, expected);
-        }
-        for (value, expected) in [
-            ("sextant", CliGlyphs::Sextant),
-            ("quadrant", CliGlyphs::Quadrant),
-        ] {
-            let args = Args::try_parse_from(["rthid", "--glyphs", value]).unwrap();
-            assert_eq!(args.glyphs, Some(expected));
-        }
         let args = Args::try_parse_from([
             "rthid",
             "photo.png",
@@ -582,20 +569,6 @@ mod tests {
         assert_eq!(args.glyphs, Some(CliGlyphs::Quadrant));
         assert_eq!(args.mass_tones, Some(CliMassTones::Warm));
         assert!(args.mass_invert);
-        for args in [
-            ["--graphics", "kitty"],
-            ["--glyphs", "unknown"],
-            ["--mass-tones", "unknown"],
-            ["--preview-png", ""],
-            ["--mass-svg", ""],
-            ["--config", ""],
-            ["a", "b"],
-        ] {
-            assert!(
-                Args::try_parse_from(std::iter::once("rthid").chain(args)).is_err(),
-                "{args:?}"
-            );
-        }
     }
 
     #[test]

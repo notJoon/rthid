@@ -156,12 +156,14 @@ fn unchanged_strokes_keep_redo_and_auto_created_layer() {
     app.brush.strength = 50;
     app.start_stroke((4.0, 4.0));
     app.end_stroke();
-    assert!(app.document.undo(0));
+    let painted = app.document.clone();
+    press(&mut app, KeyCode::Char('u'));
     app.brush.strength = 0;
     app.start_stroke((4.0, 4.0));
     app.end_stroke();
     assert!(app.document.can_redo(0));
-    assert!(app.document.redo(0));
+    press(&mut app, KeyCode::Char('U'));
+    crate::document::assert_same_content(&app.document, &painted);
 }
 
 #[test]

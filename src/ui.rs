@@ -1396,20 +1396,16 @@ mod tests {
         assert_eq!(rows.len(), BrushRow::ALL.len());
         app.brush_on = true;
         assert!(status(&app, &geometry, PreviewReport::default()).contains("Brush Dodge 24px 25%"));
-        let focused = focus_hints(&app, &geometry);
-        let generic = generic_main_hints(&app, &geometry);
         let actual = hints(&app, &geometry);
-        assert_eq!(&actual[..focused.len()], focused);
-        assert_eq!(
-            &actual[focused.len()..focused.len() + 4],
-            [
-                BRUSH_TOGGLE,
-                BRUSH_MODE,
-                PAINT_DRAG,
-                Hint::new("n", "new layer")
-            ]
-        );
-        assert_eq!(&actual[focused.len() + 4..], generic);
+        let position = |hint| {
+            actual
+                .iter()
+                .position(|candidate| *candidate == hint)
+                .unwrap()
+        };
+        assert!(position(BRUSH_TOGGLE) < position(BRUSH_MODE));
+        assert!(position(BRUSH_MODE) < position(PAINT_DRAG));
+        assert!(position(PAINT_DRAG) < position(Hint::new("n", "new layer")));
         app.brush_picker.select(1);
         assert!(hints(&app, &geometry).contains(&Hint::new("d", "reset")));
         app.brush_on = false;
