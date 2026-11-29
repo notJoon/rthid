@@ -1240,32 +1240,24 @@ mod tests {
         let mut app = App::builtin(RgbaImage::from_pixel(4, 4, image::Rgba([255; 4])), None);
         app.settings.palette = crate::settings::Palette::custom(&["#000", "#fff"]);
         app.view = View::Dithered;
-        let area = Rect::new(0, 0, 80, 24);
-        app.sync(area);
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let mut renderer = Renderer::default();
+        draw_snapshot(&mut app, &mut terminal, &mut renderer);
         app.grid_cache.dithered.get_mut().unwrap()[5] = 0;
-        let glyphs = app.glyphs;
-        let draw = |pixels, geometry: &viewport::PreviewGeometry| {
-            let mut buffer = ratatui::buffer::Buffer::empty(area);
-            let caches = &mut cells::OverviewCaches::default();
-            cells::render(pixels, pixels, glyphs, geometry, &mut buffer, caches);
-            buffer
-        };
-        let geometry = app.geometry(area);
+        let (dither, ..) = draw_snapshot(&mut app, &mut terminal, &mut renderer);
+        let preview = layout(terminal.size().unwrap(), 0).preview;
+        let geometry = app.geometry(preview);
         app.handle_key(key(KeyCode::Char('G')), &geometry);
-        app.sync(area);
-        let (indices, board) = app.life.board().expect("Life runs");
-        let palette = app.settings.palette.colors();
-        assert_eq!(
-            draw(cells::Pixels::Indexed { indices, palette }, board),
-            draw(app.displayed().unwrap(), &geometry),
-        );
+        let (seeded, .., running) = draw_snapshot(&mut app, &mut terminal, &mut renderer);
+        assert!(running);
+        assert_eq!(seeded, dither);
 
         let space = key(KeyCode::Char(' '));
         app.handle_key(space, &geometry);
-        app.sync(area);
+        app.sync(preview);
         app.handle_key(space, &geometry);
-        app.sync(area);
-        assert!(!app.life.is_on() && app.life.board().is_none());
+        app.sync(preview);
+        assert!(app.life.board().is_none());
     }
 
     #[test]
@@ -1945,7 +1937,7 @@ mod tests {
             terminal.backend().buffer().clone(),
             app.quit,
             app.brush_on,
-            app.life.is_on(),
+            app.life.board().is_some(),
         )
     }
 

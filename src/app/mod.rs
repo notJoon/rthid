@@ -995,9 +995,13 @@ impl App {
         let inset_mass = self.mass_minimap && self.geometry(preview).minimap.is_some();
         self.refresh(inset_mass);
         self.clamp_viewport(preview);
-        self.minimap_visible = self.geometry(preview).minimap.is_some();
-        let dither = (self.grid_cache.dithered())
-            .map(|dither| (dither.as_slice(), self.grid_cache.dithered.version()));
+        let geometry = self.geometry(preview);
+        self.minimap_visible = geometry.minimap.is_some();
+        let version = self.grid_cache.dithered.version();
+        let dither = self
+            .grid_cache
+            .dithered()
+            .map(|dither| (dither.as_slice(), version));
         self.life.sync(Preview {
             dithered: self.view == View::Dithered,
             painting: self.brush_on,
@@ -1005,7 +1009,7 @@ impl App {
             dither,
             paper: (self.settings.palette.colors().len() - 1) as u8,
             glyphs: self.glyphs,
-            geometry: self.geometry(preview),
+            geometry,
         });
         before != versions(&self.grid_cache)
     }
@@ -1675,11 +1679,7 @@ impl App {
                         self.view = View::Mass;
                     }
                 }
-                PreviewKey::ToggleLife => {
-                    if key.kind == KeyEventKind::Press {
-                        self.life.toggle();
-                    }
-                }
+                PreviewKey::ToggleLife => self.life.toggle(),
                 PreviewKey::ToggleMinimap => {
                     self.viewport.hide_minimap = !self.viewport.hide_minimap;
                 }

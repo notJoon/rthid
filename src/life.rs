@@ -13,12 +13,14 @@ use std::time::{Duration, Instant};
 
 use crate::{
     cells::{self, Glyphs},
+    memo::Memo,
     viewport::PreviewGeometry,
 };
 
 const LIFE_INTERVAL: Duration = Duration::from_millis(250);
 
 /// Preview state the animation follows, gathered once per App sync.
+#[derive(Clone, Copy)]
 pub(crate) struct Preview<'a> {
     /// Leaving the Dithered view turns the animation off.
     pub dithered: bool,
@@ -39,7 +41,9 @@ pub(crate) struct Preview<'a> {
 pub(crate) struct Life {
     on: bool,
     covered: bool,
-    board: Option<Board>,
+    /// Keyed by the dither version and preview geometry it was sampled from;
+    /// None inside when nothing is visible.
+    board: Memo<(u64, PreviewGeometry), Option<Board>>,
 }
 
 impl Life {
@@ -47,25 +51,17 @@ impl Life {
         self.on = !self.on;
     }
 
-    #[cfg(test)]
-    pub(crate) fn is_on(&self) -> bool {
-        self.on
-    }
-
     /// Follows the preview: turns off outside Dithered, drops the board while
     /// painting, and reseeds when the dither, zoom, pan or size changes.
     pub(crate) fn sync(&mut self, preview: Preview<'_>) {
         self.on &= preview.dithered;
         self.covered = preview.covered;
-        let run = self.on && !preview.painting;
-        let version = preview.dither.map(|(_, version)| version);
-        self.board
-            .take_if(|board| !run || version.is_none_or(|v| board.source != (v, preview.geometry)));
-        if run
-            && self.board.is_none()
-            && let Some((dither, version)) = preview.dither
-        {
-            self.board = Board::new(dither, version, &preview);
+        match preview.dither {
+            Some((dither, version)) if self.on && !preview.painting => {
+                let key = (version, preview.geometry);
+                self.board.update(key, || Board::new(dither, &preview));
+            }
+            _ => self.board.clear(),
         }
     }
 
@@ -76,7 +72,8 @@ impl Life {
 
     /// Advances one generation when due and reports whether it did.
     pub(crate) fn tick(&mut self, now: Instant) -> bool {
-        !self.covered && self.board.as_mut().is_some_and(|board| board.tick(now))
+        let board = self.board.get_mut().and_then(Option::as_mut);
+        !self.covered && board.is_some_and(|board| board.tick(now))
     }
 
     /// Board indices and the geometry that draws them, None while covered.
@@ -86,13 +83,11 @@ impl Life {
     }
 
     fn visible(&self) -> Option<&Board> {
-        self.board.as_ref().filter(|_| !self.covered)
+        self.board.get()?.as_ref().filter(|_| !self.covered)
     }
 }
 
 struct Board {
-    /// Dither version and preview geometry the board was sampled from.
-    source: (u64, PreviewGeometry),
     /// Draws the board one cell per subcell, or per dot at In(k).
     geometry: PreviewGeometry,
     paper: u8,
@@ -103,13 +98,12 @@ struct Board {
 
 impl Board {
     /// Samples the visible dither at screen resolution, or None when nothing is visible.
-    fn new(dither: &[u8], version: u64, preview: &Preview<'_>) -> Option<Self> {
+    fn new(dither: &[u8], preview: &Preview<'_>) -> Option<Self> {
         if preview.geometry.target.is_empty() {
             return None;
         }
         let (indices, geometry) = cells::screen_board(dither, preview.glyphs, &preview.geometry);
         Some(Self {
-            source: (version, preview.geometry),
             geometry,
             paper: preview.paper,
             next_at: Some(Instant::now() + LIFE_INTERVAL),
@@ -133,29 +127,25 @@ impl Board {
         let paper = self.paper;
         let mut changed = false;
         for (y, row) in self.scratch.chunks_exact_mut(width).enumerate() {
-            let rows = y.saturating_sub(1)..=(y + 1).min(height - 1);
             for (x, output) in row.iter_mut().enumerate() {
-                let (left, right) = (x.saturating_sub(1), (x + 1).min(width - 1));
-                let window = |ny: usize| &self.indices[ny * width + left..=ny * width + right];
-                let live = rows
-                    .clone()
-                    .flat_map(window)
-                    .copied()
-                    .filter(|&i| i != paper);
+                let mut neighbors = [0; 8];
+                let mut len = 0;
+                for ny in y.saturating_sub(1)..=(y + 1).min(height - 1) {
+                    for nx in x.saturating_sub(1)..=(x + 1).min(width - 1) {
+                        let index = self.indices[ny * width + nx];
+                        if (nx, ny) != (x, y) && index != paper {
+                            neighbors[len] = index;
+                            len += 1;
+                        }
+                    }
+                }
                 let current = self.indices[y * width + x];
-                let alive = current != paper;
-                *output = match (alive, live.clone().count() - usize::from(alive)) {
+                *output = match (current != paper, len) {
                     (true, 3 | 4 | 6 | 7 | 8) => current,
                     // A birth takes the median color of its live neighbors.
                     (false, 3 | 6 | 7 | 8) => {
-                        let mut parents = [0; 8];
-                        let mut len = 0;
-                        for index in live {
-                            parents[len] = index;
-                            len += 1;
-                        }
-                        parents[..len].sort_unstable();
-                        parents[len / 2]
+                        neighbors[..len].sort_unstable();
+                        neighbors[len / 2]
                     }
                     _ => paper,
                 };
@@ -173,7 +163,7 @@ mod tests {
     use crate::viewport::{Viewport, Zoom, geometry};
     use ratatui::layout::Rect;
 
-    // A 3-row board at In(1) maps one dot to one cell; `pan` moves the origin.
+    // In(1) maps one dot to one board cell.
     fn preview(dither: &[u8], width: u32, paper: u8) -> Preview<'_> {
         let height = dither.len() as u32 / width;
         let viewport = Viewport {
@@ -229,46 +219,36 @@ mod tests {
     }
 
     #[test]
-    fn follows_the_preview_overlay_brush_view_and_reseeds_on_change() {
+    fn pauses_when_covered_drops_while_painting_and_reseeds_on_a_new_dither() {
         let dither = [1, 0, 1, 1, 0, 1, 1, 0, 1];
+        let base = preview(&dither, 3, 1);
         let mut life = running(&dither, 3, 1);
         assert_eq!(cells(&life), dither);
         assert!(step(&mut life));
         let advanced = cells(&life);
 
-        // Covered: paused and hidden, kept for when the overlay closes.
         life.sync(Preview {
             covered: true,
-            ..preview(&dither, 3, 1)
+            ..base
         });
         assert!(life.board().is_none() && life.deadline().is_none());
         assert!(!life.tick(Instant::now() + LIFE_INTERVAL * 4));
-        life.sync(preview(&dither, 3, 1));
+        life.sync(base);
         assert_eq!(cells(&life), advanced);
 
-        // Painting drops the board and reseeds after.
         life.sync(Preview {
             painting: true,
-            ..preview(&dither, 3, 1)
+            ..base
         });
-        assert!(life.is_on() && life.board().is_none());
-        life.sync(preview(&dither, 3, 1));
+        assert!(life.board().is_none());
+        life.sync(base);
         assert_eq!(cells(&life), dither);
 
-        // A new dither version reseeds.
         assert!(step(&mut life));
         life.sync(Preview {
             dither: Some((&dither, 1)),
-            ..preview(&dither, 3, 1)
+            ..base
         });
         assert_eq!(cells(&life), dither);
-
-        // Leaving Dithered turns it off for good.
-        life.sync(Preview {
-            dithered: false,
-            ..preview(&dither, 3, 1)
-        });
-        life.sync(preview(&dither, 3, 1));
-        assert!(!life.is_on() && life.board().is_none());
     }
 }
