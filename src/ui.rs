@@ -49,7 +49,6 @@ const PREVIEW_KEYS: KeySection = (
 const NEW_LAYER: Hint = Hint::new("n", "new layer");
 const UNDO_LAYER: Hint = Hint::new("Ctrl+Z / u", "undo layer");
 const REDO_LAYER: Hint = Hint::new("Ctrl+Y / U", "redo layer");
-const REDO_SHIFT: Hint = Hint::new("Ctrl+Shift+Z", "redo layer");
 const TARGET_LAYER: Hint = Hint::new("Enter", "target on/off");
 const SHOW_LAYER: Hint = Hint::new("v", "show/hide");
 const DELETE_LAYER: Hint = Hint::new("x", "delete");
@@ -142,10 +141,7 @@ const KEY_HELP_REGIONS: &[(Focus, &str, &[KeySection])] = &[
 const KEY_HELP_GLOBAL: &[KeySection] = &[
     GENERAL_KEYS,
     IMAGE_KEYS,
-    (
-        "Layer history",
-        &[NEW_LAYER, UNDO_LAYER, REDO_LAYER, REDO_SHIFT],
-    ),
+    ("Layer history", &[NEW_LAYER, UNDO_LAYER, REDO_LAYER]),
 ];
 const KEY_HELP_LEFT: &[KeySection] = &[
     ("Parameters / Brush", PARAMETERS_KEYS.1),
@@ -156,7 +152,6 @@ const KEY_HELP_LEFT: &[KeySection] = &[
             NEW_LAYER,
             UNDO_LAYER,
             REDO_LAYER,
-            REDO_SHIFT,
             ListPicker::MOVE,
             TARGET_LAYER,
             SHOW_LAYER,
@@ -1764,10 +1759,6 @@ mod tests {
                 "End" => vec![key(KeyCode::End)],
                 "Ctrl+C" => vec![KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)],
                 "Ctrl+Z" => vec![KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL)],
-                "Ctrl+Shift+Z" => vec![KeyEvent::new(
-                    KeyCode::Char('Z'),
-                    KeyModifiers::CONTROL | KeyModifiers::SHIFT,
-                )],
                 "Ctrl+Y" => vec![KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL)],
                 "Ctrl+S" => vec![KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)],
                 "arrows" => [KeyCode::Up, KeyCode::Down, KeyCode::Left, KeyCode::Right]
@@ -1896,9 +1887,13 @@ mod tests {
             for code in ['+', '=', '-', '0', 'm', 'M', 'n', 'u', 'U'] {
                 assert!(keys.contains(&KeyEvent::new(KeyCode::Char(code), KeyModifiers::NONE)));
             }
-            for key in named_keys("Ctrl+Z Ctrl+Y Ctrl+Shift+Z") {
+            for key in named_keys("Ctrl+Z Ctrl+Y") {
                 assert!(keys.contains(&key));
             }
+            assert!(!keys.contains(&KeyEvent::new(
+                KeyCode::Char('Z'),
+                KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+            )));
             assert!(!keys.contains(&KeyEvent::new(KeyCode::Left, KeyModifiers::NONE)));
             assert!(!keys.contains(&KeyEvent::new(KeyCode::Char('H'), KeyModifiers::NONE)));
         }

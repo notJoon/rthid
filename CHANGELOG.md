@@ -23,6 +23,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Ctrl+Shift+Z is no longer treated as redo; Ctrl+Y and U remain the redo keys
 - Undo and redo refuse a hidden target layer, matching painting
 - Session errors no longer suggest saving elsewhere, which rthid cannot do
 - Startup and in-app session opens report protected export paths consistently

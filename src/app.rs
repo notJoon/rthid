@@ -1552,13 +1552,9 @@ impl App {
             }
             return;
         }
-        if (key.modifiers == KeyModifiers::CONTROL && matches!(key.code, KeyCode::Char('z' | 'y')))
-            || (key.modifiers == (KeyModifiers::CONTROL | KeyModifiers::SHIFT)
-                && matches!(key.code, KeyCode::Char('z' | 'Z')))
-        {
+        if key.modifiers == KeyModifiers::CONTROL && matches!(key.code, KeyCode::Char('z' | 'y')) {
             if self.modal.is_none() {
-                let undo =
-                    key.code == KeyCode::Char('z') && !key.modifiers.contains(KeyModifiers::SHIFT);
+                let undo = key.code == KeyCode::Char('z');
                 self.handle_layer_key(KeyCode::Char(if undo { 'u' } else { 'U' }));
             }
             return;
@@ -3545,7 +3541,7 @@ mod tests {
     }
 
     #[test]
-    fn brush_toggle_ends_stroke_and_history_chords_undo_and_redo_it() {
+    fn brush_toggle_ends_stroke_and_history_chords_exclude_ctrl_shift_z() {
         let mut empty = App::empty();
         press(&mut empty, KeyCode::Char('B'));
         assert_eq!(empty.brush.mode.name(), "Dodge");
@@ -3570,8 +3566,7 @@ mod tests {
         let painted = app.document.clone();
         ctrl(&mut app, 'z');
         assert!(app.document.layers()[0].exposure.is_empty());
-        for redo in [
-            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL),
+        for unbound in [
             KeyEvent::new(
                 KeyCode::Char('z'),
                 KeyModifiers::CONTROL | KeyModifiers::SHIFT,
@@ -3581,10 +3576,12 @@ mod tests {
                 KeyModifiers::CONTROL | KeyModifiers::SHIFT,
             ),
         ] {
-            app.handle_key(redo, &geometry);
-            crate::document::assert_same_content(&app.document, &painted);
-            ctrl(&mut app, 'z');
+            app.handle_key(unbound, &geometry);
+            assert!(app.document.layers()[0].exposure.is_empty());
         }
+        ctrl(&mut app, 'y');
+        crate::document::assert_same_content(&app.document, &painted);
+        ctrl(&mut app, 'z');
         app.handle_key(
             KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL),
             &geometry,
