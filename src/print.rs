@@ -338,6 +338,14 @@ mod tests {
         settings.card.size_mm = Some((u32::MAX, 90));
         settings.bleed = i32::MAX;
         assert!(png_size(&settings, (300, 200), 4800).is_err());
+        settings.dot = i32::MAX;
+        settings.bleed = 0;
+        assert_eq!(
+            png_size(&settings, (300, 200), 600)
+                .unwrap_err()
+                .to_string(),
+            "PNG dimension must be positive and fit in u32"
+        );
         settings.card = Card::from_id("business-portrait");
         settings.bleed = i32::MIN;
         assert!(png_size(&settings, (300, 200), 600).is_err());

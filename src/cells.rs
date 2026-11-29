@@ -595,15 +595,18 @@ mod tests {
         viewport.zoom = Zoom::In(1);
         let geometry = geometry(&viewport, (w, h), area, CELL_ASPECT);
         let Minimap { map, .. } = geometry.minimap.unwrap();
-        render_minimap(
+        let mut buffer = Buffer::empty(area);
+        render_with_new_caches(
             indexed(&indices, &palette),
             Glyphs::Quadrant,
             &geometry,
             &mut buffer,
-            &mut Memo::default(),
         );
         assert!(map.positions().all(|pos| is_block(&buffer[pos])));
-        assert!(map.positions().any(|pos| buffer[pos].symbol() != " "));
+        assert!(
+            map.positions()
+                .any(|pos| !matches!(buffer[pos].symbol(), " " | "▀"))
+        );
     }
 
     fn minimap_fixture() -> (u32, u32, Vec<PaletteColor>, Vec<u8>, Viewport) {

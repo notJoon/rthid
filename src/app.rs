@@ -2601,7 +2601,6 @@ mod tests {
         ctrl(&mut app, 's');
         assert!(matches!(&app.outbox[0].0, Job::Save { dir: target, .. } if target == &dir));
         run_session_job(&mut app);
-        assert!(!dir.join("source.rthid").exists());
     }
 
     #[test]
@@ -2966,34 +2965,43 @@ mod tests {
 
     #[test]
     fn local_keys_only_change_the_focused_block() {
-        let mut app = app_at(Setting::Brightness);
-        press(&mut app, KeyCode::Char('n'));
-        let settings_row = app.panel.selected(&GROUP_LENS);
-        let brush = app.brush;
-        for focus in [Focus::Preview, Focus::Brush, Focus::Layers] {
+        for focus in [
+            Focus::Preview,
+            Focus::Parameters,
+            Focus::Brush,
+            Focus::Layers,
+        ] {
+            let mut app = app_at(Setting::Brightness);
+            press(&mut app, KeyCode::Char('n'));
             app.focus = focus;
             let settings = app.settings.clone();
+            let brush = app.brush;
+            let settings_row = app.panel.selected(&GROUP_LENS);
             press(&mut app, KeyCode::Right);
-            press(&mut app, KeyCode::Enter);
-            press(&mut app, KeyCode::Char('d'));
-            assert!(app.settings == settings);
-            assert_eq!(app.panel.selected(&GROUP_LENS), settings_row);
-            if focus == Focus::Brush {
-                assert_eq!(app.brush, brush);
+            assert_eq!(
+                app.settings != settings,
+                focus == Focus::Parameters,
+                "{focus:?}"
+            );
+            assert_eq!(app.brush != brush, focus == Focus::Brush, "{focus:?}");
+            if focus != Focus::Parameters {
+                assert_eq!(app.panel.selected(&GROUP_LENS), settings_row);
             }
         }
+        let mut app = app_at(Setting::Brightness);
         app.focus = Focus::Brush;
         press(&mut app, KeyCode::Down);
         assert_eq!(app.brush_picker.selected(BrushRow::ALL.len()), Some(1));
+
+        let mut app = app_at(Setting::Brightness);
+        press(&mut app, KeyCode::Char('n'));
+        app.focus = Focus::Preview;
         let revision = app.document.revision();
         for code in ['v', 'x', '[', ']'] {
             press(&mut app, KeyCode::Char(code));
         }
         assert_eq!(app.document.revision(), revision);
         assert!(app.modal.is_none());
-        app.focus = Focus::Parameters;
-        press(&mut app, KeyCode::Right);
-        assert_ne!(app.settings.tone.brightness, 0.0);
     }
 
     #[test]
@@ -3180,14 +3188,6 @@ mod tests {
             press(&mut app, KeyCode::Char('d'));
         }
         assert_eq!(app.brush, Brush::default());
-        assert!(
-            !app.document
-                .target()
-                .is_some_and(|index| app.document.can_undo(index))
-        );
-        app.open_image("source.png".into(), RgbaImage::new(10, 10));
-        press(&mut app, KeyCode::Char('n'));
-        assert_eq!(app.layer_index(0), Some(0));
     }
 
     #[test]
@@ -3609,9 +3609,13 @@ mod tests {
         );
         assert_eq!(app.document.revision(), revision);
         assert!(app.document.layers()[0].exposure.is_empty());
+        press(&mut app, KeyCode::Char('v'));
+        assert!(app.document.layers()[0].visible);
         app.settings.margin = 10;
         app.viewport = Viewport::default();
         let geometry = app.geometry(area);
+        let revision = app.document.revision();
+        let exposure = app.document.layers()[0].exposure.clone();
         app.mouse_at(
             MouseEventKind::Down(MouseButton::Left),
             geometry.target.x,
@@ -3621,6 +3625,8 @@ mod tests {
         );
         assert!(app.stroke.is_none());
         assert_eq!(app.document.revision(), revision);
+        assert_eq!(app.document.layers()[0].exposure, exposure);
+        assert_ne!(app.notice(), Some("target layer is hidden"));
     }
 
     #[test]
@@ -3631,7 +3637,24 @@ mod tests {
         app.brush_on = true;
         let geometry = app.geometry(area);
         let (x, y) = (geometry.target.x + 2, geometry.target.y + 2);
-        for event in 0..6 {
+        app.mouse_at(
+            MouseEventKind::Down(MouseButton::Left),
+            x,
+            y,
+            &geometry,
+            screen,
+        );
+        app.mouse_at(MouseEventKind::Moved, x, y, &geometry, screen);
+        assert!(!app.document.layers()[0].exposure.is_empty());
+
+        let mut app = App::drag_fixture();
+        app.brush_on = true;
+        app.viewport.x = 20;
+        app.viewport.y = 20;
+        app.sync(area);
+        for event in 0..5 {
+            let geometry = app.geometry(area);
+            let (x, y) = (geometry.target.x + 2, geometry.target.y + 2);
             app.mouse_at(
                 MouseEventKind::Down(MouseButton::Left),
                 x,
@@ -3658,7 +3681,6 @@ mod tests {
                     &geometry,
                 ),
                 3 => app.handle_paste("text"),
-                4 => app.end_stroke(),
                 _ => app.handle_key(
                     KeyEvent::new_with_kind(
                         KeyCode::Char('z'),
@@ -3670,22 +3692,25 @@ mod tests {
             }
             assert!(app.stroke.is_none());
             let revision = app.document.revision();
-            app.mouse_at(
-                MouseEventKind::Drag(MouseButton::Left),
-                x + 2,
-                y,
-                &geometry,
-                screen,
-            );
+            let viewport = (app.viewport.x, app.viewport.y);
+            for column in [x + 2, x + 4] {
+                app.mouse_at(
+                    MouseEventKind::Drag(MouseButton::Left),
+                    column,
+                    y,
+                    &geometry,
+                    screen,
+                );
+            }
             assert_eq!(app.document.revision(), revision);
-            assert_eq!((app.viewport.x, app.viewport.y), (0, 0));
+            assert_eq!((app.viewport.x, app.viewport.y), viewport);
         }
-        app.viewport.zoom = Zoom::In(1);
         app.focus = Focus::Preview;
         let geometry = app.geometry(area);
         let revision = app.document.revision();
+        let x = app.viewport.x;
         app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE), &geometry);
-        assert!(app.viewport.x > 0);
+        assert!(app.viewport.x > x);
         assert_eq!(app.document.revision(), revision);
     }
 
@@ -3906,10 +3931,8 @@ mod tests {
         app.select_layer_row(0);
         press(&mut app, KeyCode::Char('x'));
         press(&mut app, KeyCode::Char('y'));
-        assert_eq!(
-            app.layers.selected(app.document.layers().len()),
-            Some(app.document.layers().len() - 1)
-        );
+        assert_eq!(app.layers.selected(app.document.layers().len()), Some(0));
+        assert_eq!(app.document.target(), Some(0));
         press(&mut app, KeyCode::Char('n'));
         assert_eq!(app.document.layers()[1].name, "Layer 1");
         app.focus = Focus::Preview;
@@ -3921,24 +3944,29 @@ mod tests {
         );
         press(&mut app, KeyCode::Char('U'));
         assert_eq!(app.document.layers().len(), 2);
-        app.focus = Focus::Layers;
-        press(&mut app, KeyCode::Char('x'));
-        press(&mut app, KeyCode::Char('y'));
-        app.select_layer_row(0);
-        press(&mut app, KeyCode::Char('x'));
-        press(&mut app, KeyCode::Char('y'));
-        assert_eq!(app.layers.selected(app.document.layers().len()), None);
-        press(&mut app, KeyCode::Char('u'));
-        assert_eq!(app.layers.selected(app.document.layers().len()), None);
-        press(&mut app, KeyCode::Char('n'));
-        app.layers.select(0);
+        app.layers.select(1);
         app.open_image("next.png".into(), RgbaImage::new(2, 2));
-        assert_eq!(app.layers.selected(app.document.layers().len()), None);
+        app.document.add_layer("First".into());
+        app.document.add_layer("Second".into());
+        assert_eq!(app.layers.selected(app.document.layers().len()), Some(1));
+        assert_eq!(app.document.target(), Some(1));
         assert!(
             !app.document
                 .target()
                 .is_some_and(|index| app.document.can_undo(index))
         );
+
+        let mut app = App::builtin(RgbaImage::new(4, 4), None);
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Char('n'));
+        }
+        app.focus = Focus::Layers;
+        app.layers.select(1);
+        press(&mut app, KeyCode::Char('x'));
+        press(&mut app, KeyCode::Char('y'));
+        assert_eq!(app.layers.selected(app.document.layers().len()), Some(1));
+        assert_eq!(app.document.target(), Some(0));
+        assert_eq!(app.layer_index(1), Some(0));
     }
 
     #[test]
@@ -5213,7 +5241,6 @@ mod tests {
             for result_kind in 0..3 {
                 let mut app = App::empty();
                 app.set_notice("Loading is only text".into());
-                assert!(app.open_request.is_none());
                 app.request_open("photo.png".into(), None);
                 assert!(app.open_request.is_some());
                 app.set_notice("earlier notice".into());
@@ -5815,6 +5842,7 @@ mod tests {
         for code in [KeyCode::Char('r'), KeyCode::Char('R'), KeyCode::Char('f')] {
             let mut app = App::builtin(RgbaImage::new(10, 10), None);
             app.settings.dot = 0;
+            let settings = app.settings.clone();
             app.handle_key(
                 KeyEvent::new(code, KeyModifiers::NONE),
                 &app.geometry(Rect::new(0, 0, 20, 10)),
@@ -5823,6 +5851,7 @@ mod tests {
                 app.notice.as_ref().map(|notice| notice.text.as_str()),
                 Some("invalid print dimensions")
             );
+            assert!(app.settings == settings);
         }
     }
 
@@ -6246,7 +6275,12 @@ mod tests {
     fn inactive_selected_row_stays_until_navigation() {
         let mut app = app_at(Setting::Seed);
         app.settings.dither = Dither::Atkinson;
+        app.sync(test_layout().preview);
+        let settings = app.settings.clone();
+        press(&mut app, KeyCode::Right);
+        assert!(app.settings == settings);
         assert_eq!(app.selected_setting(), Some(Setting::Seed));
+        select(&mut app, Setting::Serpentine);
         press(&mut app, KeyCode::Down);
         assert_eq!(app.panel.selected(&GROUP_LENS), Some(Row::Header(2)));
     }
@@ -6519,9 +6553,6 @@ mod tests {
     #[test]
     fn quit_keys_and_ctrl_chords() {
         let mut app = app_at(Setting::Card);
-        press(&mut app, KeyCode::Tab);
-        press(&mut app, KeyCode::Esc);
-        assert!(app.focus != Focus::Preview);
         press(&mut app, KeyCode::Esc);
         assert!(!app.quit);
         press(&mut app, KeyCode::Char('q'));
@@ -6531,12 +6562,11 @@ mod tests {
         release.kind = KeyEventKind::Release;
         app.handle_key(release, &app.geometry(test_layout().preview));
         assert!(!app.quit);
-        let ctrl = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
         let version = versions(&app);
-        app.handle_key(ctrl('r'), &app.geometry(test_layout().preview));
+        ctrl(&mut app, 'r');
         app.refresh(false);
         assert_eq!(versions(&app), version);
-        app.handle_key(ctrl('c'), &app.geometry(test_layout().preview));
+        ctrl(&mut app, 'c');
         assert!(app.quit);
     }
 

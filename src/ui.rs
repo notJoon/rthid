@@ -1196,7 +1196,11 @@ mod tests {
 
     #[test]
     fn parameter_dropdowns_draw_at_the_selected_row_with_list_hints() {
-        for setting in [Setting::Dither, Setting::Card, Setting::Mode] {
+        for (setting, choice) in [
+            (Setting::Dither, "Floyd-Steinberg"),
+            (Setting::Card, "Postcard 100x148"),
+            (Setting::Mode, "color"),
+        ] {
             let mut app = App::builtin(RgbaImage::new(4, 4), None);
             let index = Setting::ALL
                 .iter()
@@ -1220,7 +1224,23 @@ mod tests {
             let popup = modal.layout(anchor, screen.screen, &app.modal_ctx()).dialog;
             assert_eq!(popup.y, anchor.bottom());
             let text = draw_text(&mut terminal, &app, &mut renderer);
-            assert!(text.contains(setting.list_title().unwrap()));
+            let buffer = terminal.backend().buffer();
+            let rows: Vec<String> = popup
+                .rows()
+                .map(|row| {
+                    row.columns()
+                        .map(|column| buffer[(column.x, row.y)].symbol())
+                        .collect()
+                })
+                .collect();
+            let top = &rows[0];
+            assert!(top.starts_with('┌') && top.ends_with('┐'), "{top}");
+            assert!(top.contains(setting.list_title().unwrap()), "{top}");
+            assert!(
+                rows.iter()
+                    .any(|row| row.trim_matches(['│', ' ']).trim_start_matches("> ") == choice),
+                "{choice}: {rows:?}"
+            );
             assert!(text.contains("> "));
             if setting == Setting::Dither {
                 for header in ["Diffusion", "Ordered", "Noise"] {
@@ -1312,10 +1332,20 @@ mod tests {
             }
         }
         app.layers.select(11);
-        let text = draw_text(&mut terminal, &app, &mut renderer);
+        draw_text(&mut terminal, &app, &mut renderer);
         assert!(app.layers.offset() > 0);
-        assert!(text.contains("Layer 1"));
-        assert!(!text.contains("Layer 12"));
+        let buffer = terminal.backend().buffer();
+        let rows: Vec<String> = Block::bordered()
+            .inner(regions.layers)
+            .rows()
+            .map(|row| {
+                row.columns()
+                    .map(|column| buffer[(column.x, row.y)].symbol())
+                    .collect()
+            })
+            .collect();
+        assert!(rows.iter().any(|row| row.trim_end().ends_with("Layer 1")));
+        assert!(!rows.iter().any(|row| row.trim_end().ends_with("Layer 12")));
     }
 
     #[test]
@@ -1943,21 +1973,27 @@ mod tests {
         assert!(before.contains("Keys"));
         assert!(before.contains("Esc: close"));
         let geometry = app.geometry(layout(terminal.size().unwrap(), 0).preview);
+        let view = app.view;
         app.handle_key(
-            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
             &geometry,
         );
+        assert_eq!(app.view, view);
         assert_eq!(draw_text(&mut terminal, &app, &mut renderer), before);
-        assert!(!app.handle_mouse(
-            ratatui::crossterm::event::MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: 1,
-                row: 1,
-                modifiers: KeyModifiers::NONE,
-            },
+        let screen = Rect::new(0, 0, 80, 30);
+        let screen_layout = layout(screen, 0);
+        let geometry = app.geometry(screen_layout.preview);
+        app.focus = Focus::Preview;
+        let selected = app.panel.selected(&GROUP_LENS);
+        assert!(!app.mouse_at(
+            MouseEventKind::Down(MouseButton::Left),
+            screen_layout.parameters.x + 2,
+            screen_layout.parameters.y + 3,
             &geometry,
-            Rect::new(0, 0, 36, 6),
+            screen,
         ));
+        assert_eq!(app.focus, Focus::Preview);
+        assert_eq!(app.panel.selected(&GROUP_LENS), selected);
         assert!(app.keys_open);
         app.set_notice("notice".into());
         app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &geometry);
@@ -3273,7 +3309,6 @@ mod tests {
         let print =
             "Card 50x90+3mm | Dots 280x480 @0.20mm | Rot 90° Flip | PNG 10583x18142 @4800dpi";
         assert!(text.starts_with(&format!("modified | {print}")), "{text}");
-        assert!(print.chars().count() <= 80);
         app.settings = crate::settings::Settings {
             margin: 100,
             ..crate::settings::Settings::for_pixels(8, 8)

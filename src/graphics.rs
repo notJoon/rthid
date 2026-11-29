@@ -70,7 +70,7 @@ const KITTY_IMAGE_ID: u32 = 0x727468;
 /// Returns None when graphics are off, the terminal is Apple Terminal, the query
 /// fails, or only half blocks are available. iTerm2 always gets the iTerm2 protocol.
 pub fn detect(mode: Mode, term_program: Option<&str>) -> Option<Graphics> {
-    if mode == Mode::Off || term_program == Some("Apple_Terminal") {
+    if !should_query(mode, term_program) {
         return None;
     }
     // iTerm2 draws nothing for a Kitty virtual placement sent without c= and r=,
@@ -91,6 +91,10 @@ pub fn detect(mode: Mode, term_program: Option<&str>) -> Option<Graphics> {
     .ok()
     .filter(|picker| picker.protocol_type() != ProtocolType::Halfblocks)?;
     Some(Graphics::new(picker))
+}
+
+fn should_query(mode: Mode, term_program: Option<&str>) -> bool {
+    mode != Mode::Off && term_program != Some("Apple_Terminal")
 }
 
 /// Deletes the pinned Kitty image so it does not linger after exit.
@@ -393,9 +397,9 @@ mod tests {
             &Viewport::default(),
             pixels.dimensions(),
             Rect::new(0, 0, 60, 40),
-            2.2,
+            2.25,
         );
-        let (rect, _) = original_image(&pixels, &geometry, (10, 22));
+        let (rect, _) = original_image(&pixels, &geometry, (10, 20));
 
         assert_eq!(geometry.target, rect);
     }
@@ -404,8 +408,10 @@ mod tests {
 
     #[test]
     fn disabled_and_apple_terminal_skip_detection() {
-        assert!(detect(Mode::Off, None).is_none());
-        assert!(detect(Mode::Auto, Some("Apple_Terminal")).is_none());
+        assert!(!should_query(Mode::Off, None));
+        assert!(!should_query(Mode::Auto, Some("Apple_Terminal")));
+        assert!(should_query(Mode::Auto, Some("iTerm.app")));
+        assert!(should_query(Mode::Auto, None));
     }
 
     #[test]

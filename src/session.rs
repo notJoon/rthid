@@ -1416,23 +1416,21 @@ mod tests {
     fn session_file_symlinks_cannot_overwrite_the_original_source() {
         use std::os::unix::fs::symlink;
         let temp = tempfile::tempdir().unwrap();
-        let original = temp.path().join("original.png");
-        fs::write(&original, b"original image bytes").unwrap();
+        let original = temp.path().join("original.rthid");
+        write(&original, fixture()).unwrap();
+        let original = original.join("manifest.toml");
+        let bytes = fs::read(&original).unwrap();
         let dir = temp.path().join("photo.rthid");
         fs::create_dir(&dir).unwrap();
-        {
-            let name = "manifest.toml";
-            let link = dir.join(name);
-            symlink(&original, &link).unwrap();
-            assert!(
-                write(&dir, fixture())
-                    .unwrap_err()
-                    .to_string()
-                    .contains(name)
-            );
-            assert_eq!(fs::read(&original).unwrap(), b"original image bytes");
-            fs::remove_file(link).unwrap();
-        }
+        symlink(&original, dir.join("manifest.toml")).unwrap();
+
+        let error = write(&dir, fixture()).unwrap_err().to_string();
+
+        assert!(
+            error.contains("session files must not be symlinks"),
+            "{error}"
+        );
+        assert_eq!(fs::read(&original).unwrap(), bytes);
     }
 
     #[test]
