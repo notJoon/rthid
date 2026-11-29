@@ -2249,7 +2249,7 @@ checksum = "47b34b781b31e5d73e9fbc8689c70551fd1ade9a19e3e28cfec8580a79290cc4"
 
 [[package]]
 name = "rthid"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "image",
@@ -2269,7 +2269,7 @@ dependencies = [
 
 [[package]]
 name = "rthid-dither"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "codspeed-divan-compat",
  "image",
@@ -2277,7 +2277,7 @@ dependencies = [
 
 [[package]]
 name = "rthid-io"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "image",
  "libc",
@@ -2305,7 +2305,7 @@ dependencies = [
 
 [[package]]
 name = "rthid-widgets"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ratatui",
 ]
