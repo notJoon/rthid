@@ -257,7 +257,7 @@ pub(crate) fn map_rgb_colors(
 
 // Draws the minimap overview and its gray border, then dims map cells outside the
 // viewport to half brightness.
-fn draw_minimap(
+pub(crate) fn draw_minimap(
     pixels: Pixels<'_>,
     glyphs: Glyphs,
     geometry: &PreviewGeometry,
@@ -307,6 +307,68 @@ fn render_overview(
     }
 }
 
+/// Grid index of the dot sampled for subcell (sx, sy) at Fit and Out(n).
+fn overview_dot(geometry: &PreviewGeometry, (cols, rows): (u32, u32), sx: u32, sy: u32) -> usize {
+    let (w, h) = geometry.visible;
+    let (ox, oy) = geometry.origin;
+    let (cw, ch) = (geometry.target.width, geometry.target.height);
+    let (x, y) = if let Zoom::Out(n) = geometry.zoom {
+        (
+            ((f64::from(sx) + 0.5) * f64::from(n) / f64::from(cols)) as u32,
+            ((f64::from(sy) + 0.5) * f64::from(n) * geometry.cell_aspect / f64::from(rows)) as u32,
+        )
+    } else {
+        (
+            ((u64::from(sx) * 2 + 1) * u64::from(w) / (u64::from(cw) * u64::from(cols) * 2)) as u32,
+            ((u64::from(sy) * 2 + 1) * u64::from(h) / (u64::from(ch) * u64::from(rows) * 2)) as u32,
+        )
+    };
+    let (x, y) = (x.min(w - 1), y.min(h - 1));
+    ((oy + y) * geometry.grid.0 + ox + x) as usize
+}
+
+/// Samples the visible region of an indexed grid at the resolution the preview
+/// draws: one subcell at Fit and Out(n), one dot at In(k). The returned geometry
+/// renders the board back one sample per subcell or dot, without a minimap.
+pub(crate) fn screen_board(
+    indices: &[u8],
+    glyphs: Glyphs,
+    geometry: &PreviewGeometry,
+) -> (Vec<u8>, PreviewGeometry) {
+    let (board, (w, h), zoom) = if let Zoom::In(_) = geometry.zoom {
+        let (w, h) = geometry.drawn;
+        let (ox, oy) = geometry.origin;
+        let board = (oy..oy + h)
+            .flat_map(|y| {
+                let start = (y * geometry.grid.0 + ox) as usize;
+                indices[start..start + w as usize].iter().copied()
+            })
+            .collect();
+        (board, (w, h), geometry.zoom)
+    } else {
+        let (cols, rows) = glyphs.subcells();
+        let w = u32::from(geometry.target.width) * cols;
+        let h = u32::from(geometry.target.height) * rows;
+        let board = (0..h)
+            .flat_map(|sy| {
+                (0..w).map(move |sx| indices[overview_dot(geometry, (cols, rows), sx, sy)])
+            })
+            .collect();
+        // Fit maps subcell n to board dot n.
+        (board, (w, h), Zoom::Fit)
+    };
+    let board_geometry = PreviewGeometry {
+        grid: (w, h),
+        zoom,
+        visible: (w, h),
+        drawn: (w, h),
+        origin: (0, 0),
+        minimap: None,
+        ..*geometry
+    };
+    (board, board_geometry)
+}
+
 /// Draws averaged half blocks for RGB views, see the Original column on [`Zoom`].
 /// Colors rebuild when the view, build version or preview geometry changes.
 fn render_overview_rgb(
@@ -354,8 +416,6 @@ fn render_overview_indexed(
     geometry: &PreviewGeometry,
     buffer: &mut Buffer,
 ) -> bool {
-    let (w, h) = geometry.visible;
-    let (ox, oy) = geometry.origin;
     let target = geometry.target;
     let (cw, ch) = (target.width, target.height);
     let color = |i: u8| Color::from(palette[usize::from(i)].rgb);
@@ -368,22 +428,7 @@ fn render_overview_indexed(
             for (n, sample) in samples.iter_mut().enumerate() {
                 let sx = u32::from(cx) * cols + n as u32 % cols;
                 let sy = u32::from(cy) * rows + n as u32 / cols;
-                let (x, y) = if let Zoom::Out(n) = geometry.zoom {
-                    (
-                        ((f64::from(sx) + 0.5) * f64::from(n) / f64::from(cols)) as u32,
-                        ((f64::from(sy) + 0.5) * f64::from(n) * geometry.cell_aspect
-                            / f64::from(rows)) as u32,
-                    )
-                } else {
-                    (
-                        ((u64::from(sx) * 2 + 1) * u64::from(w)
-                            / (u64::from(cw) * u64::from(cols) * 2)) as u32,
-                        ((u64::from(sy) * 2 + 1) * u64::from(h)
-                            / (u64::from(ch) * u64::from(rows) * 2)) as u32,
-                    )
-                };
-                let (x, y) = (x.min(w - 1), y.min(h - 1));
-                *sample = indices[((oy + y) * geometry.grid.0 + ox + x) as usize];
+                *sample = indices[overview_dot(geometry, (cols, rows), sx, sy)];
             }
             let (mask, fg, bg, reduced) = reduce_cell(samples, palette);
             approximate |= reduced;

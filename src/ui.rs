@@ -121,6 +121,8 @@ const GENERAL_KEYS: KeySection = (
         Hint::new("T", "templates"),
     ],
 );
+const LIFE: Hint = Hint::new("G", "Life");
+const DITHERED_KEYS: KeySection = ("Dithered", &[LIFE]);
 const IMAGE_KEYS: KeySection = (
     "Image",
     &[
@@ -148,6 +150,7 @@ const KEY_HELP_REGIONS: &[(Focus, &str, &[KeySection])] = &[
 ];
 const KEY_HELP_GLOBAL: &[KeySection] = &[
     GENERAL_KEYS,
+    DITHERED_KEYS,
     IMAGE_KEYS,
     (
         "Layer history",
@@ -175,6 +178,7 @@ const KEY_HELP_LEFT: &[KeySection] = &[
 ];
 const KEY_HELP_RIGHT: &[KeySection] = &[
     GENERAL_KEYS,
+    DITHERED_KEYS,
     (
         "Mouse: blocks/preview",
         &[
@@ -221,7 +225,7 @@ fn zoom_hint(app: &App, geometry: &viewport::PreviewGeometry) -> Option<Hint> {
 }
 
 fn hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hint> {
-    if app.modal.is_some() || app.keys_open || app.source_path().is_none() {
+    if app.overlay_open() || app.source_path().is_none() {
         return main_hints(app, geometry);
     }
 
@@ -255,6 +259,9 @@ fn hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hint> {
     }
     if !layer_focus {
         result.push(NEW_LAYER);
+    }
+    if app.can_toggle_life() {
+        result.push(LIFE);
     }
     result.extend(generic_main_hints(app, geometry));
     result
@@ -417,7 +424,7 @@ fn generic_main_hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hi
 }
 
 fn more_hint(app: &App) -> Option<Hint> {
-    (app.modal.is_none() && !app.keys_open).then_some(Hint::new("?", "keys"))
+    (!app.overlay_open()).then_some(Hint::new("?", "keys"))
 }
 
 /// Terminal regions shared by input handling and rendering.
@@ -1053,8 +1060,7 @@ fn draw_preview(
         );
         return PreviewReport::default();
     };
-    let image_mode = app.modal.is_none()
-        && !app.keys_open
+    let image_mode = !app.overlay_open()
         && !app.brush_on
         && renderer.graphics.is_some()
         && app.view == View::Original
@@ -1063,14 +1069,25 @@ fn draw_preview(
     let approximate = if image_mode {
         false
     } else {
+        let inset = app.inset().unwrap_or(pixels);
+        let buffer = frame.buffer_mut();
+        let palette = app.settings.palette.colors();
+        let life = (app.life.board())
+            .map(|(indices, board)| (cells::Pixels::Indexed { indices, palette }, board));
+        let (main, main_geometry) = life.unwrap_or((pixels, geometry));
         let approximate = cells::render(
-            pixels,
-            app.inset().unwrap_or(pixels),
+            main,
+            inset,
             app.glyphs,
-            geometry,
-            frame.buffer_mut(),
+            main_geometry,
+            buffer,
             &mut renderer.overviews,
         );
+        // The board geometry has no minimap, so the dither minimap is drawn after it.
+        if life.is_some() {
+            let cache = &mut renderer.overviews.inset;
+            cells::draw_minimap(inset, app.glyphs, geometry, buffer, cache);
+        }
         if app.dragging() && matches!(pixels, cells::Pixels::Rgb { .. }) {
             cells::map_rgb_colors(
                 frame.buffer_mut(),
@@ -1217,6 +1234,39 @@ mod tests {
         },
     };
     use std::io::{self, BufWriter, Write};
+
+    #[test]
+    fn g_starts_life_from_the_visible_dither_and_space_turns_it_off() {
+        let mut app = App::builtin(RgbaImage::from_pixel(4, 4, image::Rgba([255; 4])), None);
+        app.settings.palette = crate::settings::Palette::custom(&["#000", "#fff"]);
+        app.view = View::Dithered;
+        let area = Rect::new(0, 0, 80, 24);
+        app.sync(area);
+        app.grid_cache.dithered.get_mut().unwrap()[5] = 0;
+        let glyphs = app.glyphs;
+        let draw = |pixels, geometry: &viewport::PreviewGeometry| {
+            let mut buffer = ratatui::buffer::Buffer::empty(area);
+            let caches = &mut cells::OverviewCaches::default();
+            cells::render(pixels, pixels, glyphs, geometry, &mut buffer, caches);
+            buffer
+        };
+        let geometry = app.geometry(area);
+        app.handle_key(key(KeyCode::Char('G')), &geometry);
+        app.sync(area);
+        let (indices, board) = app.life.board().expect("Life runs");
+        let palette = app.settings.palette.colors();
+        assert_eq!(
+            draw(cells::Pixels::Indexed { indices, palette }, board),
+            draw(app.displayed().unwrap(), &geometry),
+        );
+
+        let space = key(KeyCode::Char(' '));
+        app.handle_key(space, &geometry);
+        app.sync(area);
+        app.handle_key(space, &geometry);
+        app.sync(area);
+        assert!(!app.life.is_on() && app.life.board().is_none());
+    }
 
     #[test]
     fn parameter_dropdowns_draw_at_the_selected_row_with_list_hints() {
@@ -1570,6 +1620,7 @@ mod tests {
         HiddenTarget,
         FitPreview,
         SmallFitPreview,
+        DitheredPreview,
         OverflowPreview,
         Seed,
         SeedPreview,
@@ -1614,6 +1665,10 @@ mod tests {
             HintState::EmptyPanel => app.panel.select(Row::Item(row(Setting::Zoom)), &GROUP_LENS),
             HintState::EmptyPreview | HintState::FitPreview | HintState::SmallFitPreview => {
                 app.focus = Focus::Preview
+            }
+            HintState::DitheredPreview => {
+                app.focus = Focus::Preview;
+                app.view = View::Dithered;
             }
             HintState::Layer
             | HintState::LayerRedo
@@ -1819,6 +1874,7 @@ mod tests {
         HintState::HiddenTarget,
         HintState::FitPreview,
         HintState::SmallFitPreview,
+        HintState::DitheredPreview,
         HintState::OverflowPreview,
         HintState::Seed,
         HintState::SeedPreview,
@@ -1878,14 +1934,19 @@ mod tests {
         app: &mut App,
         terminal: &mut Terminal<TestBackend>,
         renderer: &mut Renderer,
-    ) -> (ratatui::buffer::Buffer, bool, bool) {
+    ) -> (ratatui::buffer::Buffer, bool, bool, bool) {
         let screen = layout(terminal.size().unwrap(), app.document.layers().len());
         app.sync(screen.preview);
         terminal
             .draw(|frame| draw(frame, app, &screen, renderer))
             .unwrap();
         // Controls can change while their status and hints are clipped.
-        (terminal.backend().buffer().clone(), app.quit, app.brush_on)
+        (
+            terminal.backend().buffer().clone(),
+            app.quit,
+            app.brush_on,
+            app.life.is_on(),
+        )
     }
 
     #[test]
@@ -2140,7 +2201,7 @@ mod tests {
             );
             assert_eq!(
                 right.sections.iter().map(|s| s.0).collect::<Vec<_>>(),
-                ["General", "Image", "Layer history"]
+                ["General", "Dithered", "Image", "Layer history"]
             );
             let keys: Vec<_> = right
                 .sections

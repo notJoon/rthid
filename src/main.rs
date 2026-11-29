@@ -35,6 +35,8 @@ mod export;
 mod graphics;
 /// Source image, card grid and dithered indices caches.
 mod grid;
+/// Easter egg Life animation for the dithered preview.
+mod life;
 /// Single entry caches with build versions.
 mod memo;
 /// Modal input and preset editing.
@@ -384,7 +386,9 @@ fn event_loop(
             log_done(&done, &mut debug_log)?;
             redraw |= app.complete(done);
         }
-        if redraw {
+        // Life generations redraw without a minimap log record each.
+        let ticked = app.life.tick(Instant::now());
+        if redraw || ticked {
             layout = ui::layout(layout.screen, app.document.layers().len());
             let started = Instant::now();
             let rebuilt = app.sync(layout.preview);
@@ -395,7 +399,7 @@ fn event_loop(
                 let frame = terminal.draw(|frame| {
                     ui::draw(frame, app, &layout, renderer);
                 })?;
-                if let Some(log) = &mut debug_log {
+                if redraw && let Some(log) = &mut debug_log {
                     ui::log_minimap(app, log, &frame, &app.geometry(layout.preview))?;
                 }
                 Ok(())
@@ -412,6 +416,9 @@ fn event_loop(
                 .retry_at()
                 .map(|deadline| deadline.saturating_duration_since(Instant::now())),
             io.busy().then_some(Duration::from_millis(30)),
+            app.life
+                .deadline()
+                .map(|deadline| deadline.saturating_duration_since(Instant::now())),
         ]
         .into_iter()
         .flatten()

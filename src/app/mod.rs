@@ -6,6 +6,7 @@ use crate::{
     document::{Document, ExposureMap, Revision},
     export::{Export, MassExport},
     grid::GridCache,
+    life::{Life, Preview},
     modal::{Ctx, Effect, Modal, Next, Step},
     print::Placement,
     session::{self, Session, ViewState},
@@ -111,6 +112,7 @@ enum Source {
 enum PreviewKey {
     ToggleOriginal,
     ToggleMass,
+    ToggleLife,
     ToggleMinimap,
     ToggleMinimapMass,
     Zoom(Zoom),
@@ -203,6 +205,8 @@ pub struct App {
     pub layers: ListPicker,
     /// Selected view, initially Original.
     pub view: View,
+    /// Easter egg animation over the Dithered preview, toggled by G.
+    pub(crate) life: Life,
     /// View that `a` returns to from the mass study.
     pub mass_return: View,
     /// Whether the minimap shows the mass study instead of the main view.
@@ -237,6 +241,16 @@ impl App {
             .then(|| self.layers.selected(self.document.layers().len()))
             .flatten()
             .and_then(|row| self.layer_index(row))
+    }
+
+    /// Whether G may start or stop the Life animation.
+    pub(crate) fn can_toggle_life(&self) -> bool {
+        self.view == View::Dithered && !self.brush_on
+    }
+
+    /// Whether a dialog or the key overlay covers the main screen.
+    pub(crate) fn overlay_open(&self) -> bool {
+        self.modal.is_some() || self.keys_open
     }
 
     /// Whether paint and paint history may change the target layer.
@@ -405,6 +419,7 @@ impl App {
             brush_picker: ListPicker::new(0),
             layers: ListPicker::new(0),
             view: View::Original,
+            life: Life::default(),
             mass_return: View::Original,
             mass_minimap: true,
             mass: MassOptions::default(),
@@ -981,6 +996,17 @@ impl App {
         self.refresh(inset_mass);
         self.clamp_viewport(preview);
         self.minimap_visible = self.geometry(preview).minimap.is_some();
+        let dither = (self.grid_cache.dithered())
+            .map(|dither| (dither.as_slice(), self.grid_cache.dithered.version()));
+        self.life.sync(Preview {
+            dithered: self.view == View::Dithered,
+            painting: self.brush_on,
+            covered: self.overlay_open(),
+            dither,
+            paper: (self.settings.palette.colors().len() - 1) as u8,
+            glyphs: self.glyphs,
+            geometry: self.geometry(preview),
+        });
         before != versions(&self.grid_cache)
     }
 
@@ -1649,6 +1675,11 @@ impl App {
                         self.view = View::Mass;
                     }
                 }
+                PreviewKey::ToggleLife => {
+                    if key.kind == KeyEventKind::Press {
+                        self.life.toggle();
+                    }
+                }
                 PreviewKey::ToggleMinimap => {
                     self.viewport.hide_minimap = !self.viewport.hide_minimap;
                 }
@@ -1769,6 +1800,7 @@ impl App {
         match code {
             KeyCode::Char(' ') => Some(PreviewKey::ToggleOriginal),
             KeyCode::Char('a') => Some(PreviewKey::ToggleMass),
+            KeyCode::Char('G') if self.can_toggle_life() => Some(PreviewKey::ToggleLife),
             KeyCode::Char('m') => Some(PreviewKey::ToggleMinimap),
             KeyCode::Char('M') => Some(PreviewKey::ToggleMinimapMass),
             KeyCode::Char('0') => Some(PreviewKey::Zoom(Zoom::Fit)),

@@ -143,6 +143,7 @@ start at the panel edge; an item's two-column indent becomes `> ` when selected.
 | Any, outside modals | `u` / `U`, `Ctrl+Z` / `Ctrl+Y` | Undo / redo paint on the target layer; refused while it is hidden |
 | Any | `+` / `=` / `-` | Zoom in / in / out |
 | Any | `0` | Return to Fit |
+| Dithered, brush off | `G` | Start / stop the Life animation, seeded from the visible dither; it pauses under dialogs and reseeds on pan, zoom, resize or dither changes |
 | Any | `m` | Toggle minimap |
 | Any | `M` | Switch minimap between mass study and main layer |
 | Preview | Arrows or `h` / `j` / `k` / `l` | Pan one cell worth of dots, at least one dot |
