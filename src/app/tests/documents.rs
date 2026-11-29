@@ -387,3 +387,56 @@ fn reverted_grid_resize_keeps_saved_and_open_snapshots_equal() {
     assert!(app.modal.is_none());
     assert_eq!(app.source_path(), Some(Path::new("next.png")));
 }
+
+fn pending_save_for_old_document() -> (App, PathBuf, u64) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.keep();
+    let source = root.join("photo.png");
+    let mut app = App::builtin(RgbaImage::new(2, 3), None);
+    app.open_image(source.clone(), RgbaImage::new(2, 3));
+    ctrl(&mut app, 's');
+    let (job, tag) = app.take_jobs().pop().unwrap();
+    let Job::Save { dir, write } = job else {
+        panic!("expected save")
+    };
+    write(&dir).unwrap();
+    (app, source, tag)
+}
+
+#[test]
+fn pending_save_for_old_document_does_not_modify_new_document() {
+    let (mut app, _, _) = pending_save_for_old_document();
+
+    app.open_image("next.png".into(), RgbaImage::new(2, 3));
+
+    assert!(!app.modified());
+}
+
+#[test]
+fn pending_save_for_old_document_does_not_block_new_document_save() {
+    let (mut app, source, _) = pending_save_for_old_document();
+    app.open_image(source, RgbaImage::new(2, 3));
+
+    ctrl(&mut app, 's');
+
+    assert!(app.take_jobs().is_empty());
+    assert!(matches!(app.modal, Some(Modal::Confirm { .. })));
+}
+
+#[test]
+fn superseded_old_document_save_failure_does_not_make_new_document_uncertain() {
+    let (mut app, source, _) = pending_save_for_old_document();
+    ctrl(&mut app, 's');
+    let (job, tag) = app.take_jobs().pop().unwrap();
+    let Job::Save { dir, .. } = job else {
+        panic!("expected save")
+    };
+    app.open_image("next.png".into(), RgbaImage::new(2, 3));
+
+    app.complete(session_completion(tag, &dir, false));
+
+    assert!(!app.modified());
+    assert_eq!(app.source_path(), Some(Path::new("next.png")));
+    assert!(app.notice().unwrap().contains("injected save failure"));
+    assert_ne!(app.source_path(), Some(source.as_path()));
+}

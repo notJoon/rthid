@@ -361,7 +361,14 @@ fn layer_mouse_selects_marks_and_drag_does_not_undo() {
     assert!(release(&mut app, x, top + 2, &geometry, screen));
     assert!(app.layer_drag.is_none());
     assert_ne!(app.document.revision(), revision);
-    assert_eq!(app.document.layers()[0].name, "Layer 3");
+    assert_eq!(
+        app.document
+            .layers()
+            .iter()
+            .map(|layer| layer.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Layer 3", "Layer 1", "Layer 2"]
+    );
     assert_eq!(app.document.selected(), Some(0));
     assert_eq!(app.document.target(), Some(0));
     assert_eq!(

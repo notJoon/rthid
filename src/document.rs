@@ -541,6 +541,16 @@ mod tests {
     }
 
     #[test]
+    fn empty_document_revisions_are_stable_and_unique() {
+        let first = Document::new(1, 1);
+        let second = Document::new(1, 1);
+
+        assert_eq!(first.revision(), first.revision());
+        assert_eq!(second.revision(), second.revision());
+        assert_ne!(first.revision(), second.revision());
+    }
+
+    #[test]
     fn unchanged_stroke_restores_the_map_revision() {
         let mut document = Document::new(1, 1);
         document.add_layer("Layer 1".into());
