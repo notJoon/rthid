@@ -3,6 +3,12 @@
 All notable changes to rthid-dither are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+
+- Make mass morphology O(r) per pixel with row prefix counts, with unchanged output
+
 ## [0.2.0] - 2026-11-28
 
 ### Breaking
