@@ -305,14 +305,11 @@ fn parse_manifest(path: &Path, text: &str) -> io::Result<Manifest> {
         .ok_or_else(|| broken("missing or invalid version"))?;
     if version != 1 {
         let reason = if version > 1 {
-            "was written by a newer rthid"
+            format!("was written by a newer rthid (version {version}), upgrade rthid")
         } else {
-            "has an unsupported session version"
+            format!("has an unsupported session version (version {version})")
         };
-        return Err(named(
-            path,
-            format!("{reason} (version {version}), upgrade rthid"),
-        ));
+        return Err(named(path, reason));
     }
     toml::from_str(text).map_err(|error| broken(error.message()))
 }
@@ -1086,6 +1083,26 @@ mod tests {
             after.sort();
             assert_eq!(after, names);
         }
+    }
+
+    #[test]
+    fn unsupported_manifest_versions_only_recommend_a_useful_upgrade() {
+        let path = Path::new("photo.rthid/manifest.toml");
+        let old = parse_manifest(path, "version = 0")
+            .err()
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            old,
+            "has an unsupported session version (version 0): photo.rthid/manifest.toml"
+        );
+        assert!(!old.contains("upgrade"));
+
+        let new = parse_manifest(path, "version = 2")
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(new.contains("upgrade rthid"), "{new}");
     }
 
     #[test]
