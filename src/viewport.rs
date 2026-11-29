@@ -400,6 +400,30 @@ impl Viewport {
         self.y = self.y.min(h.saturating_sub(vh));
     }
 
+    /// Keeps the visible center on the same relative image point after a grid resize.
+    pub(crate) fn resize_grid(
+        &mut self,
+        old: (u32, u32),
+        new: (u32, u32),
+        area: Rect,
+        cell_aspect: f64,
+    ) {
+        if old.0 == 0 || old.1 == 0 || new.0 == 0 || new.1 == 0 {
+            return;
+        }
+        let old_visible = self.visible(old.0, old.1, area, cell_aspect);
+        let new_visible = self.visible(new.0, new.1, area, cell_aspect);
+        let origin = |start: u32, visible: u32, old: u32, new: u32, next_visible: u32| {
+            ((f64::from(start) + f64::from(visible) / 2.0) * f64::from(new) / f64::from(old)
+                - f64::from(next_visible) / 2.0)
+                .round()
+                .max(0.0) as u32
+        };
+        self.x = origin(self.x, old_visible.0, old.0, new.0, new_visible.0);
+        self.y = origin(self.y, old_visible.1, old.1, new.1, new_visible.1);
+        self.clamp(new.0, new.1, area, cell_aspect);
+    }
+
     /// Changes scale around the visible center, then clamps to the grid.
     pub fn set_zoom(&mut self, zoom: Zoom, geometry: &PreviewGeometry) {
         self.zoom = zoom;

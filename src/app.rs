@@ -173,6 +173,10 @@ pub struct App {
     pub viewport: Viewport,
     /// Terminal cell height divided by its width.
     cell_aspect: f64,
+    /// Grid dimensions that the stored viewport coordinates reference.
+    viewport_grid: (u32, u32),
+    /// Preview area used by settings edits between draws.
+    preview_area: Rect,
     /// Region receiving local keys.
     pub focus: Focus,
     last_drag: Option<Drag>,
@@ -354,6 +358,8 @@ impl App {
             glyphs: Glyphs::default(),
             viewport: Viewport::default(),
             cell_aspect: CELL_ASPECT,
+            viewport_grid: (0, 0),
+            preview_area: Rect::default(),
             focus: Focus::Parameters,
             last_drag: None,
             layer_drag: None,
@@ -470,6 +476,7 @@ impl App {
         self.viewport = Viewport::default();
         self.last_drag = None;
         self.settings.reset_composition();
+        self.viewport_grid = self.grid_size();
         self.view = View::Original;
         self.mass_return = View::Original;
     }
@@ -511,6 +518,7 @@ impl App {
         self.layers.select(row);
         self.settings = session.settings;
         session.view.restore(self);
+        self.viewport_grid = self.grid_size();
         self.session = Some(dir);
         self.refresh(false);
         self.record_saved();
@@ -949,6 +957,8 @@ impl App {
             )
         };
         let before = versions(&self.grid_cache);
+        self.preview_area = preview;
+        self.resize_viewports(self.grid_size(), preview);
         let inset_mass = self.mass_minimap && self.geometry(preview).minimap.is_some();
         self.refresh(inset_mass);
         self.clamp_viewport(preview);
@@ -971,7 +981,9 @@ impl App {
         if !self.grid_cache.has_source() {
             return;
         }
+        self.preview_area = area;
         let (w, h) = self.grid_size();
+        self.resize_viewports((w, h), area);
         let aspect = self.cell_aspect;
         // Snapshots share the live clamp so a resize (or a grid-shrinking edit) never dirties.
         for viewport in self.viewports_mut() {
@@ -993,6 +1005,18 @@ impl App {
                     .iter_mut()
                     .map(|request| &mut request.state.view.viewport),
             )
+    }
+
+    fn resize_viewports(&mut self, grid: (u32, u32), area: Rect) {
+        let old = self.viewport_grid;
+        if old == grid {
+            return;
+        }
+        let aspect = self.cell_aspect;
+        for viewport in self.viewports_mut() {
+            viewport.resize_grid(old, grid, area, aspect);
+        }
+        self.viewport_grid = grid;
     }
 
     fn refresh(&mut self, inset_mass: bool) {
@@ -1671,9 +1695,9 @@ impl App {
                     self.quit = true;
                 }
             }
-            KeyCode::Char('f') => self.settings.flip = !self.settings.flip,
-            KeyCode::Char('r') => self.settings.rotation = self.settings.rotation.cw(),
-            KeyCode::Char('R') => self.settings.rotation = self.settings.rotation.ccw(),
+            KeyCode::Char('f') => self.edit_settings(|s| s.flip = !s.flip),
+            KeyCode::Char('r') => self.edit_settings(|s| s.rotation = s.rotation.cw()),
+            KeyCode::Char('R') => self.edit_settings(|s| s.rotation = s.rotation.ccw()),
             KeyCode::Char('d') if self.focus == Focus::Parameters => {
                 let Some(setting) = self.selected_setting() else {
                     return;
@@ -1808,9 +1832,16 @@ impl App {
         self.apply_setting(setting, next);
     }
 
+    fn edit_settings(&mut self, edit: impl FnOnce(&mut Settings)) {
+        let mut next = self.settings.clone();
+        edit(&mut next);
+        let _ = self.set_settings(next, self.view);
+    }
+
     fn set_settings(&mut self, settings: Settings, view: View) -> Result<(), String> {
         settings.dimensions(self.source_size())?;
         self.settings = settings;
+        self.resize_viewports(self.grid_size(), self.preview_area);
         self.view = view;
         Ok(())
     }
@@ -5539,6 +5570,89 @@ mod tests {
                 app.grid_size()
             );
         }
+    }
+
+    #[test]
+    fn grid_resize_preserves_the_relative_view_center() {
+        let area = Rect::new(0, 0, 20, 10);
+        let mut app = App::builtin(RgbaImage::new(240, 240), None);
+        app.settings = Settings::for_pixels(240, 240);
+        app.viewport = Viewport {
+            zoom: Zoom::In(1),
+            x: 180,
+            y: 180,
+            ..Viewport::default()
+        };
+        app.sync(area);
+
+        app.settings = Settings::for_pixels(120, 120);
+        app.sync(area);
+        assert_eq!((app.viewport.x, app.viewport.y), (85, 85));
+
+        app.settings = Settings::for_pixels(240, 240);
+        app.sync(area);
+        assert_eq!((app.viewport.x, app.viewport.y), (180, 180));
+    }
+
+    #[test]
+    fn reverted_grid_resize_keeps_saved_and_open_snapshots_equal() {
+        let area = Rect::new(0, 0, 20, 10);
+        let mut app = App::builtin(RgbaImage::new(240, 240), None);
+        app.settings = Settings::for_pixels(240, 240);
+        app.sync(area);
+        app.viewport = Viewport {
+            zoom: Zoom::In(1),
+            x: 180,
+            y: 180,
+            ..Viewport::default()
+        };
+        app.record_saved();
+        app.request_open("next.png".into(), None);
+        let tag = app.open_request.as_ref().unwrap().token;
+        let original = app.settings.clone();
+
+        app.settings = Settings::for_pixels(120, 120);
+        app.sync(area);
+        app.settings = original;
+        app.sync(area);
+
+        assert_eq!((app.viewport.x, app.viewport.y), (180, 180));
+        assert!(!app.modified());
+        assert!(app.open_request.as_ref().unwrap().state == app.current_state());
+        app.complete(Done::new(
+            tag,
+            std::time::Duration::ZERO,
+            IoOutcome::Opened(Ok(Opened::Image {
+                path: "next.png".into(),
+                image: RgbaImage::new(1, 1),
+            })),
+        ));
+        assert!(app.modal.is_none());
+        assert_eq!(app.source_path(), Some(Path::new("next.png")));
+    }
+
+    #[test]
+    fn grid_resize_then_pan_before_sync_uses_the_resized_viewport() {
+        let area = Rect::new(0, 0, 20, 10);
+        let mut app = App::builtin(RgbaImage::new(240, 240), None);
+        app.settings = Settings::for_pixels(240, 240);
+        app.sync(area);
+        app.viewport = Viewport {
+            zoom: Zoom::In(1),
+            x: 180,
+            y: 180,
+            ..Viewport::default()
+        };
+
+        app.set_settings(Settings::for_pixels(120, 120), app.view)
+            .unwrap();
+        app.focus = Focus::Preview;
+        app.handle_key(
+            KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
+            &app.geometry(area),
+        );
+
+        assert_eq!((app.viewport.x, app.viewport.y), (86, 85));
     }
 
     #[test]
