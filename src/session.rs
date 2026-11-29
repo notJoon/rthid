@@ -237,19 +237,19 @@ pub(crate) fn named(path: &Path, error: impl std::fmt::Display) -> io::Error {
     with_path(path, io::ErrorKind::Other, error)
 }
 
+fn has_session_extension(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "rthid")
+}
+
 /// Recognizes session directories without teaching the IO crate their format.
 pub(crate) fn is_session(path: &Path) -> bool {
-    path.extension().is_some_and(|ext| ext == "rthid")
-        && path.is_dir()
-        && path.join("manifest.toml").is_file()
+    has_session_extension(path) && path.is_dir() && path.join("manifest.toml").is_file()
 }
 
 /// Recognizes a directory a save may write: a session, or what a failed or
 /// interrupted first save left before its manifest.
 pub(crate) fn is_saveable(path: &Path) -> bool {
-    is_session(path)
-        || path.extension().is_some_and(|ext| ext == "rthid")
-            && only_save_leftovers(path).unwrap_or(false)
+    is_session(path) || has_session_extension(path) && only_save_leftovers(path).unwrap_or(false)
 }
 
 /// Whether `dir` would sit directly inside a session or a save's leftovers.
@@ -510,8 +510,31 @@ fn generation_number(name: &str) -> Option<u64> {
     Some(number)
 }
 
+/// Returns the session directory represented by `path`, if any.
+pub(crate) fn route(path: &Path) -> Option<PathBuf> {
+    if has_session_extension(path) && path.is_dir() {
+        return Some(path.to_path_buf());
+    }
+    containing(path)
+}
+
+/// Loads a session after checking that its files and exports are not protected.
+pub(crate) fn load(dir: &Path, protect: &[impl AsRef<Path>]) -> io::Result<Session> {
+    let session = read(dir)?;
+    for source in [&session.source_path, &dir.join("manifest.toml")] {
+        rthid_io::image::check_not_source(source, protect).map_err(|error| match error {
+            rthid_io::io::Cause::IsSource(path) => {
+                named(&path, "source image cannot be overwritten")
+            }
+            error => io::Error::other(error.to_string()),
+        })?;
+    }
+    check_exports(dir, protect)?;
+    Ok(session)
+}
+
 /// Routes a file inside a session directory back to that session.
-pub(crate) fn containing(path: &Path) -> Option<PathBuf> {
+fn containing(path: &Path) -> Option<PathBuf> {
     let path = path.canonicalize().ok()?;
     if !path.is_file() {
         return None;
@@ -732,6 +755,48 @@ mod tests {
     use super::*;
     use crate::settings::{BUSINESS_CARD, Dither, Palette};
     use image::{GrayImage, Rgba};
+
+    #[test]
+    fn route_recognizes_session_directories() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("photo.rthid");
+        write(&dir, fixture()).unwrap();
+
+        assert_eq!(route(&dir), Some(dir));
+    }
+
+    #[test]
+    fn route_recognizes_files_inside_sessions() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("photo.rthid");
+        write(&dir, fixture()).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let source = read(&dir).unwrap().source_path;
+
+        assert_eq!(route(&source), Some(dir.clone()));
+        assert_eq!(route(&dir.join("manifest.toml")), Some(dir));
+    }
+
+    #[test]
+    fn route_prefers_a_nested_session_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let outer = temp.path().join("outer.rthid");
+        write(&outer, fixture()).unwrap();
+        let nested = outer.join("nested.rthid");
+        write(&nested, fixture()).unwrap();
+
+        assert_eq!(route(&nested), Some(nested));
+    }
+
+    #[test]
+    fn route_ignores_plain_images_and_directories() {
+        let temp = tempfile::tempdir().unwrap();
+        let image = temp.path().join("photo.png");
+        RgbaImage::new(1, 1).save(&image).unwrap();
+
+        assert_eq!(route(&image), None);
+        assert_eq!(route(temp.path()), None);
+    }
 
     #[test]
     fn check_exports_handles_missing_session_directory() {

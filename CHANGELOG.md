@@ -24,6 +24,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - Session errors no longer suggest saving elsewhere, which rthid cannot do
+- Startup and in-app session opens report protected export paths consistently
 - Session open and save errors, and export errors, show the reason before the path, so a
   cut-off status line still says what went wrong
 - The right column is split into Parameters, Brush and Layers blocks with their own focus

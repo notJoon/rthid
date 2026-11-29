@@ -877,7 +877,8 @@ impl App {
 
     fn start_open(&mut self, path: PathBuf, dir: Option<PathBuf>) {
         let resolved = Self::resolve_open(&path, dir.as_deref());
-        let resolved = session::containing(&resolved).unwrap_or(resolved);
+        let routed = session::route(&resolved);
+        let display = routed.as_ref().unwrap_or(&resolved);
         let token = self.next_token();
         self.open_request = Some(OpenRequest {
             state: self.current_state(),
@@ -885,7 +886,7 @@ impl App {
             dialog: self.dialog(),
             label: format!(
                 "Loading {}",
-                resolved
+                display
                     .file_name()
                     .unwrap_or(resolved.as_os_str())
                     .to_string_lossy()
@@ -893,24 +894,8 @@ impl App {
         });
         self.notice = None;
         let protect = self.protected_exports();
-        let job = if session::is_session(&resolved)
-            || (resolved.is_dir() && resolved.extension().is_some_and(|ext| ext == "rthid"))
-        {
-            Job::load(resolved, move |dir| {
-                let session = session::read(dir)?;
-                for source in [&session.source_path, &dir.join("manifest.toml")] {
-                    rthid_io::image::check_not_source(source, &protect).map_err(
-                        |error| match error {
-                            IoCause::IsSource(path) => {
-                                session::named(&path, "source image cannot be overwritten")
-                            }
-                            error => std::io::Error::other(error.to_string()),
-                        },
-                    )?;
-                }
-                session::check_exports(dir, &protect)?;
-                Ok(session)
-            })
+        let job = if let Some(resolved) = routed {
+            Job::load(resolved, move |dir| session::load(dir, &protect))
         } else {
             Job::Open { path, dir, protect }
         };
@@ -2438,7 +2423,7 @@ mod tests {
     }
 
     #[test]
-    fn session_source_paths_route_to_sessions_and_protect_the_manifest() {
+    fn session_source_paths_route_to_sessions_and_match_shared_load_errors() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path().canonicalize().unwrap().join("photo.rthid");
         let mut app = App::builtin(RgbaImage::new(2, 3), None);
@@ -2458,7 +2443,8 @@ mod tests {
         run_session_job(&mut app);
         assert_eq!(app.session.as_ref(), Some(&dir));
         let before = std::fs::read(dir.join("manifest.toml")).unwrap();
-        let mut protected = App::builtin(RgbaImage::new(1, 1), Some(dir.join("manifest.toml")));
+        let shared_error = session::load(&dir, &[&source]).err().unwrap().to_string();
+        let mut protected = App::builtin(RgbaImage::new(1, 1), Some(source.clone()));
         protected.take_jobs();
         protected.request_open(dir.clone(), None);
         let (job, tag) = protected.take_jobs().pop().unwrap();
@@ -2466,6 +2452,7 @@ mod tests {
             panic!("expected session load")
         };
         let error = read(&path).err().unwrap();
+        assert_eq!(error.to_string(), shared_error);
         protected.complete(Done::new(
             tag,
             std::time::Duration::ZERO,
@@ -2481,7 +2468,7 @@ mod tests {
             Some(
                 format!(
                     "open: source image cannot be overwritten: {}",
-                    dir.join("manifest.toml").display()
+                    source.display()
                 )
                 .as_str()
             )
