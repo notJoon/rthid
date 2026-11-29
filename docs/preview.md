@@ -116,6 +116,7 @@ start at the panel edge; an item's two-column indent becomes `> ` when selected.
 | Context | Key | Action |
 | --- | --- | --- |
 | Any, outside modals | `o` | Open an image |
+| Any, outside modals | `Ctrl+S` | Save the editing session |
 | Any, outside modals | `P` / `T` | Manage palette presets / settings templates |
 | Any, outside modals | `?` | Show all keys |
 | Any, outside modals | `Tab` / `Shift+Tab` | Cycle Preview, Parameters, Brush, Layers forwards / backwards |
@@ -124,6 +125,8 @@ start at the panel edge; an item's two-column indent becomes `> ` when selected.
 | Preview | `Esc` | Return focus to Parameters |
 | Any | `r` / `R` | Rotate 90° clockwise / counterclockwise |
 | Any, outside modals | `f` | Flip left and right on the card |
+| Any, outside modals | `b` | Toggle brush painting |
+| Any, outside modals | `B` | Switch the brush between dodge and burn |
 | Parameters / Brush | `d` | Reset the selected control |
 | Any | `q` / `Ctrl+C` | Quit |
 | Parameters | `↑` / `↓`, `k` / `j` | Select parameter |
@@ -246,7 +249,7 @@ zoom regardless of keyboard focus.
 | Left click on a parameter | Select it |
 | Left click on a parameter group header | Select and toggle it |
 | Left click or drag on the minimap image | Center the viewport there; a drag that leaves the map pauses until it returns |
-| Left drag on the main preview | Move the image with the pointer, including over the minimap |
+| Left drag on the main preview | Paint while the brush is on; otherwise move the image with the pointer, including over the minimap |
 | Wheel or horizontal trackpad scroll | Pan six cells worth of dots per step in the scroll direction |
 
 ## Options
