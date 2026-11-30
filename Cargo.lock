@@ -2280,9 +2280,11 @@ name = "rthid-graphics"
 version = "0.1.0"
 dependencies = [
  "codspeed-divan-compat",
+ "icy_sixel",
  "image",
  "ratatui",
  "ratatui-image",
+ "rayon",
  "rthid-graphics",
 ]
 

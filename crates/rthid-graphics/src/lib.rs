@@ -1,6 +1,7 @@
 #![doc = include_str!("../README.md")]
 
 mod fit;
+mod sixel;
 
 use std::{
     io::{self, Write},
@@ -39,7 +40,13 @@ pub struct Graphics {
 
 struct Encoded {
     key: u64,
-    protocol: Protocol,
+    size: Size,
+    image: EncodedImage,
+}
+
+enum EncodedImage {
+    Single(Protocol),
+    Sixel(sixel::Bands),
 }
 
 /// Fixed id ("rth" in ASCII) so each upload replaces the last image and exit can delete it.
@@ -182,8 +189,21 @@ impl Graphics {
         self.picker.protocol_type() == ProtocolType::Kitty
     }
 
-    fn encode(&self, image: RgbaImage, size: Size) -> Result<Protocol, Errors> {
-        if self.kitty() {
+    fn encode(
+        &self,
+        image: RgbaImage,
+        size: Size,
+        previous: Option<sixel::Bands>,
+    ) -> Result<EncodedImage, Errors> {
+        // Small images cost less to encode whole than to split among several encoders.
+        if self.picker.protocol_type() == ProtocolType::Sixel
+            && size.height > sixel::BAND_ROWS
+            && image.len() >= 256 * 1024
+        {
+            return sixel::Bands::encode(image, size, &self.picker, previous)
+                .map(EncodedImage::Sixel);
+        }
+        let protocol = if self.kitty() {
             Kitty::new(
                 image.into(),
                 size,
@@ -197,7 +217,8 @@ impl Graphics {
         } else {
             self.picker
                 .new_protocol(image.into(), size, Resize::Fit(None))
-        }
+        }?;
+        Ok(EncodedImage::Single(protocol))
     }
 
     /// Draws `image` centered and fitted in `target`, ignoring source alpha. Returns false when
@@ -212,9 +233,13 @@ impl Graphics {
         if !self
             .cache
             .as_ref()
-            .is_some_and(|c| c.key == key && c.protocol.size() == target.as_size())
+            .is_some_and(|c| c.key == key && c.size == target.as_size())
         {
-            self.cache = None;
+            let size = target.as_size();
+            let previous = self.cache.take().and_then(|cache| match cache.image {
+                EncodedImage::Sixel(bands) if cache.size == size => Some(bands),
+                _ => None,
+            });
             self.error = None;
             let font = self.picker.font_size();
             let fitted = fit::fit_opaque(image, target, (font.width, font.height));
@@ -222,15 +247,15 @@ impl Graphics {
                 self.hide(buf);
                 return false;
             }
-            let protocol = match self.encode(fitted, target.as_size()) {
-                Ok(protocol) => protocol,
+            let image = match self.encode(fitted, size, previous) {
+                Ok(image) => image,
                 Err(error) => {
                     self.hide(buf);
                     self.error = Some(error.to_string());
                     return false;
                 }
             };
-            self.cache = Some(Encoded { key, protocol });
+            self.cache = Some(Encoded { key, size, image });
             #[cfg(test)]
             {
                 self.builds += 1;
@@ -238,7 +263,10 @@ impl Graphics {
         }
         self.repaint_previous(Some(target), buf);
         let cached = self.cache.as_ref().expect("nonempty image has a protocol");
-        Image::new(&cached.protocol).render(target, buf);
+        match &cached.image {
+            EncodedImage::Single(protocol) => Image::new(protocol).render(target, buf),
+            EncodedImage::Sixel(bands) => bands.render(target, buf),
+        }
         true
     }
 
@@ -308,6 +336,38 @@ mod tests {
                 .all(|p| buf[p].diff_option == CellDiffOption::AlwaysUpdate)
         );
         assert_eq!(graphics.builds, 3);
+    }
+
+    #[test]
+    fn sixel_edit_updates_one_band_and_preserves_padding_and_the_last_row() {
+        let mut graphics = Graphics::fake(ProtocolType::Sixel);
+        let target = Rect::new(2, 1, 30, 13);
+        let mut before = Buffer::empty(Rect::new(0, 0, 33, 15));
+        let mut image = RgbaImage::from_pixel(26, 26, image::Rgba([255; 4]));
+        assert!(graphics.show(&mut before, 1, target, &image));
+        image.put_pixel(0, 12, image::Rgba([0, 0, 0, 255]));
+        let mut after = Buffer::empty(before.area);
+        assert!(graphics.show(&mut after, 2, target, &image));
+        let updates = before.diff(&after);
+        assert_eq!(updates.len(), 1);
+        assert_eq!((updates[0].0, updates[0].1), (2, 7));
+        for (y, height) in [(1, 120_usize), (7, 120), (13, 20)] {
+            let symbol = after[(2, y)].symbol();
+            let start = symbol.find("\x1bP").unwrap();
+            let band = icy_sixel::SixelImage::decode(&symbol.as_bytes()[start..]).unwrap();
+            assert!(symbol[start..].contains(&format!("\"1;1;300;{height}#")));
+            assert_eq!((band.width, band.height), (300, height.next_multiple_of(6)));
+            for (i, &rgba) in band.pixels.as_chunks::<4>().0.iter().enumerate() {
+                let (x, row) = (i % band.width, i / band.width);
+                if row >= height || !(20..280).contains(&x) {
+                    assert_eq!(rgba[3], 0);
+                } else if y == 7 && x < 30 && row < 10 {
+                    assert_eq!(rgba, [0, 0, 0, 255]);
+                } else {
+                    assert_eq!(rgba, [255; 4]);
+                }
+            }
+        }
     }
 
     #[test]
