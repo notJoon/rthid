@@ -16,15 +16,14 @@ pub(super) fn fit_opaque(image: &RgbaImage, target: Rect, font: (u16, u16)) -> R
     let scale = (f64::from(pw) / f64::from(w)).min(f64::from(ph) / f64::from(h));
     let rw = (f64::from(w) * scale).round().max(1.0) as u32;
     let rh = (f64::from(h) * scale).round().max(1.0) as u32;
-    let resized = if scale > 1.0 {
-        upscale_opaque(image, rw, rh)
+    let mut resized = if scale > 1.0 {
+        upscale_nearest(image, rw, rh)
     } else {
-        let mut resized = imageops::resize(image, rw, rh, FilterType::Triangle);
-        for pixel in resized.pixels_mut() {
-            pixel[3] = 255;
-        }
-        resized
+        imageops::resize(image, rw, rh, FilterType::Triangle)
     };
+    for pixel in resized.pixels_mut() {
+        pixel[3] = 255;
+    }
     if resized.dimensions() == (pw, ph) {
         return resized;
     }
@@ -35,7 +34,7 @@ pub(super) fn fit_opaque(image: &RgbaImage, target: Rect, font: (u16, u16)) -> R
     image
 }
 
-fn upscale_opaque(image: &RgbaImage, width: u32, height: u32) -> RgbaImage {
+fn upscale_nearest(image: &RgbaImage, width: u32, height: u32) -> RgbaImage {
     // Match imageops' nearest neighbor pixel centers without an intermediate float image.
     let x_ratio = image.width() as f32 / width as f32;
     let y_ratio = image.height() as f32 / height as f32;
@@ -48,7 +47,6 @@ fn upscale_opaque(image: &RgbaImage, width: u32, height: u32) -> RgbaImage {
         let source_y = (((y as f32 + 0.5) * y_ratio) as u32).min(image.height() - 1);
         for (pixel, &source_x) in row.zip(&columns) {
             *pixel = *image.get_pixel(source_x, source_y);
-            pixel[3] = 255;
         }
     }
     result
@@ -72,11 +70,10 @@ mod tests {
     fn upscale_matches_nearest_at_fractional_pixel_centers() {
         let source = RgbaImage::from_fn(7, 5, |x, y| Rgba([x as u8, y as u8, 80, 0]));
         for (w, h) in [(8, 6), (14, 10), (19, 13), (37, 5)] {
-            let mut expected = imageops::resize(&source, w, h, FilterType::Nearest);
-            for pixel in expected.pixels_mut() {
-                pixel[3] = 255;
-            }
-            assert_eq!(upscale_opaque(&source, w, h), expected);
+            assert_eq!(
+                upscale_nearest(&source, w, h),
+                imageops::resize(&source, w, h, FilterType::Nearest)
+            );
         }
     }
 

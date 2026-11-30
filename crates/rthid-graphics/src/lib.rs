@@ -27,7 +27,7 @@ use ratatui_image::{
 /// a pinned Kitty image id, and drop it before leaving the alternate screen.
 pub struct Graphics {
     picker: Picker,
-    // Only detect sets this so fakes never write to stdout.
+    // Only a detected Kitty renderer deletes its image.
     delete_on_drop: bool,
     name: &'static str,
     cache: Option<Encoded>,
@@ -60,9 +60,8 @@ pub fn detect() -> Option<Graphics> {
         ..QueryStdioOptions::default()
     })
     .ok()?;
-    let mut graphics = Graphics::new(picker)?;
-    graphics.delete_on_drop = graphics.kitty();
-    Some(graphics)
+    let delete_on_drop = picker.protocol_type() == ProtocolType::Kitty;
+    Graphics::new(picker, delete_on_drop)
 }
 
 /// Terminals whose protocol detection needs special handling.
@@ -112,7 +111,7 @@ impl Drop for Graphics {
 }
 
 impl Graphics {
-    fn new(picker: Picker) -> Option<Self> {
+    fn new(picker: Picker, delete_on_drop: bool) -> Option<Self> {
         let name = match picker.protocol_type() {
             ProtocolType::Kitty => "kitty",
             ProtocolType::Iterm2 => "iTerm2",
@@ -121,7 +120,7 @@ impl Graphics {
         };
         Some(Self {
             picker,
-            delete_on_drop: false,
+            delete_on_drop,
             name,
             cache: None,
             error: None,
@@ -146,7 +145,7 @@ impl Graphics {
     fn fake(protocol: ProtocolType) -> Self {
         let mut picker = Picker::halfblocks();
         picker.set_protocol_type(protocol);
-        Self::new(picker).expect("test renderers select an image protocol")
+        Self::new(picker, false).expect("test renderers select an image protocol")
     }
 
     /// Protocol label: `kitty`, `iTerm2` or `sixel`.
@@ -204,7 +203,6 @@ impl Graphics {
     /// Draws `image` centered and fitted in `target`, ignoring source alpha. Returns false when
     /// nothing was placed or encoding failed (see [`Self::error`]). `key` must change whenever
     /// the pixels change.
-    #[must_use]
     pub fn show(&mut self, buf: &mut Buffer, key: u64, target: Rect, image: &RgbaImage) -> bool {
         if target.intersection(buf.area).is_empty() {
             self.hide(buf);

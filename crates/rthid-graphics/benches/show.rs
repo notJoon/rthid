@@ -6,6 +6,8 @@ use image::{Rgba, RgbaImage};
 use ratatui::{buffer::Buffer, layout::Rect};
 use rthid_graphics::Graphics;
 
+const PROTOCOLS: [&str; 3] = ["kitty", "iTerm2", "sixel"];
+
 #[derive(Clone, Copy, Debug)]
 enum Frame {
     Redraw,
@@ -13,17 +15,17 @@ enum Frame {
     Edit,
 }
 
-#[divan::bench(args = ["kitty", "iTerm2", "sixel"])]
+#[divan::bench(args = PROTOCOLS)]
 fn redraw(bencher: Bencher, protocol: &str) {
     show(bencher, protocol, Frame::Redraw);
 }
 
-#[divan::bench(args = ["kitty", "iTerm2", "sixel"])]
+#[divan::bench(args = PROTOCOLS)]
 fn move_preview(bencher: Bencher, protocol: &str) {
     show(bencher, protocol, Frame::Move);
 }
 
-#[divan::bench(args = ["kitty", "iTerm2", "sixel"])]
+#[divan::bench(args = PROTOCOLS)]
 fn edit(bencher: Bencher, protocol: &str) {
     show(bencher, protocol, Frame::Edit);
 }

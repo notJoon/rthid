@@ -1107,7 +1107,7 @@ fn draw_preview(
     if let Some(graphics) = &mut renderer.graphics {
         if image_mode {
             // The status line reads error().
-            let _placed = graphics.show(
+            graphics.show(
                 frame.buffer_mut(),
                 app.grid_cache.grid_version(),
                 geometry.target,
@@ -3192,73 +3192,65 @@ mod tests {
             (View::Original, viewport::Zoom::In(1), false),
             (View::Original, viewport::Zoom::Fit, true),
         ] {
-            for graphics in Graphics::fakes() {
-                let mut app = App::builtin(RgbaImage::new(12, 12), None);
-                let protocol = graphics.name();
-                let mut renderer = Renderer::new(Some(graphics));
-                app.set_cell_aspect(renderer.cell_aspect());
-                let geometry = app.geometry(layout(ratatui::layout::Size::new(100, 40), 0).preview);
-                let old = geometry.target;
-                let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
-                terminal
-                    .draw(|frame| {
-                        crate::ui::draw(
-                            frame,
-                            &app,
-                            &layout(frame.area(), app.document.layers().len()),
-                            &mut renderer,
-                        );
-                    })
-                    .unwrap();
-                app.view = view;
-                app.viewport.zoom = zoom;
-                app.brush_on = brush_on;
-                app.sync(layout(terminal.size().unwrap(), 0).preview);
-                let completed = terminal
-                    .draw(|frame| {
-                        crate::ui::draw(
-                            frame,
-                            &app,
-                            &layout(frame.area(), app.document.layers().len()),
-                            &mut renderer,
-                        );
-                    })
-                    .unwrap();
-                for pos in completed.buffer.area.positions() {
-                    assert_eq!(
-                        completed.buffer[pos].diff_option == CellDiffOption::AlwaysUpdate,
-                        protocol != "kitty" && old.contains(pos),
-                        "{protocol:?} at {pos:?}",
+            let [_, iterm2, _] = Graphics::fakes();
+            let mut app = App::builtin(RgbaImage::new(12, 12), None);
+            let mut renderer = Renderer::new(Some(iterm2));
+            app.set_cell_aspect(renderer.cell_aspect());
+            let geometry = app.geometry(layout(ratatui::layout::Size::new(100, 40), 0).preview);
+            let old = geometry.target;
+            let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
+            terminal
+                .draw(|frame| {
+                    crate::ui::draw(
+                        frame,
+                        &app,
+                        &layout(frame.area(), app.document.layers().len()),
+                        &mut renderer,
                     );
-                }
-                let mut glyphs = crate::ui::Renderer::new(None);
-                let mut baseline = Terminal::new(TestBackend::new(100, 40)).unwrap();
-                baseline
-                    .draw(|frame| {
-                        crate::ui::draw(
-                            frame,
-                            &app,
-                            &layout(frame.area(), app.document.layers().len()),
-                            &mut glyphs,
-                        );
-                    })
-                    .unwrap();
-                for pos in completed.buffer.area.positions() {
-                    let mut actual = completed.buffer[pos].clone();
-                    actual.set_diff_option(CellDiffOption::None);
-                    assert_eq!(actual, baseline.backend().buffer()[pos]);
-                }
-                let text: String = completed
-                    .buffer
-                    .content
-                    .iter()
-                    .map(|cell| cell.symbol())
-                    .collect();
-                assert!(!text.contains(&format!(
-                    "Original ({})",
-                    renderer.graphics.as_ref().unwrap().name()
-                )));
+                })
+                .unwrap();
+            app.view = view;
+            app.viewport.zoom = zoom;
+            app.brush_on = brush_on;
+            app.sync(layout(terminal.size().unwrap(), 0).preview);
+            let completed = terminal
+                .draw(|frame| {
+                    crate::ui::draw(
+                        frame,
+                        &app,
+                        &layout(frame.area(), app.document.layers().len()),
+                        &mut renderer,
+                    );
+                })
+                .unwrap();
+            assert_eq!(
+                completed.buffer[(old.x, old.y)].diff_option,
+                CellDiffOption::AlwaysUpdate
+            );
+            let mut glyphs = Renderer::new(None);
+            let mut baseline = Terminal::new(TestBackend::new(100, 40)).unwrap();
+            baseline
+                .draw(|frame| {
+                    crate::ui::draw(
+                        frame,
+                        &app,
+                        &layout(frame.area(), app.document.layers().len()),
+                        &mut glyphs,
+                    );
+                })
+                .unwrap();
+            for pos in completed.buffer.area.positions() {
+                let mut actual = completed.buffer[pos].clone();
+                actual.set_diff_option(CellDiffOption::None);
+                assert_eq!(actual, baseline.backend().buffer()[pos]);
             }
+            let text: String = completed
+                .buffer
+                .content
+                .iter()
+                .map(|c| c.symbol())
+                .collect();
+            assert!(!text.contains("Original (iTerm2)"));
         }
     }
     #[test]

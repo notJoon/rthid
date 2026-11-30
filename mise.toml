@@ -9,7 +9,7 @@ run = "cargo run"
 run = "cargo test --workspace"
 
 [tasks.bench]
-run = "cargo bench -p rthid-dither -p rthid-graphics -p rthid-render -p rthid-term --features rthid-graphics/test-util"
+run = "cargo bench -p rthid-dither -p rthid-graphics -p rthid-render -p rthid-term"
 
 [tasks.lint]
 run = ["cargo fmt --all --check", "cargo clippy --workspace --all-targets -- -D warnings"]
@@ -41,8 +41,8 @@ run = [
 env = { RUSTDOCFLAGS = "-D warnings" }
 run = [
   "cargo fmt -p rthid-graphics --check",
-  "cargo clippy -p rthid-graphics --all-targets --features test-util -- -D warnings",
-  "cargo test -p rthid-graphics --features test-util",
+  "cargo clippy -p rthid-graphics --all-targets -- -D warnings",
+  "cargo test -p rthid-graphics",
   "cargo doc -p rthid-graphics --no-deps",
 ]
 

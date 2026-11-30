@@ -15,11 +15,11 @@ test-util = []
 
 [dev-dependencies]
 divan.workspace = true
+rthid-graphics = { path = ".", features = ["test-util"] }
 
 [[bench]]
 name = "show"
 harness = false
-required-features = ["test-util"]
 
 [lints]
 workspace = true
