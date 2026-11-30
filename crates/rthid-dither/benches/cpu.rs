@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 use divan::Bencher;
 use rthid_dither::{
     dither::{Algorithm, BayerSize, Diffusion, Kernel, Mode, Options, dither},
-    mass::{MassOptions, mass_study, rasterize},
+    mass::{MONO, MassOptions, Ring, mass_study, rasterize},
 };
 
 const LONG_SIDE: u32 = 256;
@@ -104,6 +104,32 @@ fn mass_study_rasterize(bencher: Bencher) {
     let study = mass_study(rgba, *w, *h, &MassOptions::default()).unwrap();
     let rings = study.rings();
     bencher.bench_local(|| rasterize(&rings, study.w(), study.h(), 1));
+}
+
+/// A dotted mask stresses scan conversion with many short, disjoint contours.
+#[divan::bench]
+fn rasterize_dots(bencher: Bencher) {
+    let (w, h) = (512, 4096);
+    let mut dots = Vec::new();
+    for y in (0..h).step_by(8) {
+        for x in (0..w).step_by(8) {
+            let (x, y) = (x as f64, y as f64);
+            dots.push(Ring {
+                points: vec![[x, y], [x + 2.0, y], [x + 2.0, y + 2.0], [x, y + 2.0]],
+                hole: false,
+                parent: None,
+            });
+        }
+    }
+    let tiers = [dots, vec![], vec![]];
+    bencher.bench_local(|| rasterize(&tiers, w, h, 1));
+}
+
+#[divan::bench(args = [1, 8])]
+fn mass_study_rgba(bencher: Bencher, scale: usize) {
+    let (rgba, w, h) = input();
+    let study = mass_study(rgba, *w, *h, &MassOptions::default()).unwrap();
+    bencher.bench_local(|| study.rgba(w * scale, h * scale, &MONO));
 }
 
 fn main() {

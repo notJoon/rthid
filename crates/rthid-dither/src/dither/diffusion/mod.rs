@@ -6,7 +6,7 @@
 //! identical across them.
 //!
 //! Adding a kernel means adding a table file, a `Kernel` variant with its
-//! entry in `Kernel::weights`, and contract and golden tests. The loop is
+//! entry in `Kernel::with_weights`, and contract and golden tests. The loop is
 //! never copied. There is no public kernel trait or registration on purpose,
 //! the supported set is a closed enum.
 
@@ -72,13 +72,14 @@ pub enum Kernel {
 }
 
 impl Kernel {
-    fn weights(self) -> &'static Weights {
+    // Dispatch outside the pixel loop so each instantiation sees constant taps and divisor.
+    fn with_weights<T>(self, apply: impl FnOnce(&'static Weights) -> T) -> T {
         match self {
-            Self::Atkinson => &ATKINSON,
-            Self::FloydSteinberg => &FLOYD_STEINBERG,
-            Self::JarvisJudiceNinke => &JARVIS_JUDICE_NINKE,
-            Self::Stucki => &STUCKI,
-            Self::SierraLite => &SIERRA_LITE,
+            Self::Atkinson => apply(&ATKINSON),
+            Self::FloydSteinberg => apply(&FLOYD_STEINBERG),
+            Self::JarvisJudiceNinke => apply(&JARVIS_JUDICE_NINKE),
+            Self::Stucki => apply(&STUCKI),
+            Self::SierraLite => apply(&SIERRA_LITE),
         }
     }
 }
@@ -107,24 +108,52 @@ pub(super) fn diffuse(
     colors: &[[f64; 3]],
     settings: &Diffusion,
 ) -> Vec<u8> {
+    settings.kernel.with_weights(|weights| match mode {
+        Mode::Tone => run::<1>(
+            work.try_into().unwrap(),
+            w,
+            h,
+            levels,
+            colors,
+            settings,
+            weights,
+        ),
+        Mode::Color => run::<3>(
+            work.try_into().unwrap(),
+            w,
+            h,
+            levels,
+            colors,
+            settings,
+            weights,
+        ),
+    })
+}
+
+#[inline(always)]
+fn run<const N: usize>(
+    work: &mut [Vec<f32>; N],
+    w: usize,
+    h: usize,
+    levels: f64,
+    colors: &[[f64; 3]],
+    settings: &Diffusion,
+    weights: &Weights,
+) -> Vec<u8> {
     let mut out = vec![0; w * h];
-    let weights = settings.kernel.weights();
     for y in 0..h {
         let reverse = settings.serpentine && y % 2 == 1;
         for k in 0..w {
             let x = if reverse { w - 1 - k } else { k };
             let i = y * w + x;
-            let (q, target) = match mode {
-                Mode::Tone => {
-                    let v = f64::from(work[0][i]);
-                    let q = tone_level(v, levels, 0.5);
-                    (q, [q as f64 / levels; 3])
-                }
-                Mode::Color => {
-                    let px: [f64; 3] = std::array::from_fn(|c| f64::from(work[c][i]));
-                    let q = nearest(px, colors);
-                    (q, colors[q])
-                }
+            let (q, target) = if N == 1 {
+                let v = f64::from(work[0][i]);
+                let q = tone_level(v, levels, 0.5);
+                (q, [q as f64 / levels; 3])
+            } else {
+                let px: [f64; 3] = std::array::from_fn(|c| f64::from(work[c][i]));
+                let q = nearest(px, colors);
+                (q, colors[q])
             };
             out[i] = q as u8;
             for (channel, t) in work.iter_mut().zip(target) {
@@ -134,9 +163,10 @@ pub(super) fn diffuse(
                     // Kept apart on purpose. The two forms differ in the last bit when
                     // the divisor is not a power of two, and that bit can flip a later
                     // quantization. Goldens guard both forms, so do not merge them.
-                    let share = match mode {
-                        Mode::Tone => e * weight / divisor,
-                        Mode::Color => e * (weight / divisor),
+                    let share = if N == 1 {
+                        e * weight / divisor
+                    } else {
+                        e * (weight / divisor)
                     };
                     let xx = x.checked_add_signed(if reverse { -dx } else { dx });
                     let yy = y + dy;
@@ -170,7 +200,7 @@ mod tests {
     #[test]
     fn kernel_tables_preserve_error_fraction_and_bounds() {
         for kernel in KERNELS {
-            let weights = kernel.weights();
+            let weights = kernel.with_weights(|weights| weights);
             let sum = if kernel == Kernel::Atkinson {
                 6
             } else {
