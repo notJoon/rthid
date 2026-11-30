@@ -3,7 +3,7 @@
 //! The source is loaded and shrunk once. `grid::GridCache` places it inside
 //! the grid and, when Dithered or a companion PNG needs it, dithers the grid
 //! into palette indices. `app::App` holds `settings::Settings` and the
-//! `viewport::Viewport`. `ui::draw` turns them into a frame through `cells` (cell glyphs) or `graphics`
+//! `viewport::Viewport`. `ui::draw` turns them into a frame through `cells` (cell glyphs) or `rthid_graphics`
 //! (terminal images), and the exporters write companion PNG and SVG files.
 //!
 //! Glossary:
@@ -31,8 +31,6 @@ mod cells;
 mod document;
 /// Companion PNG and mass-study SVG writers and their status.
 mod export;
-/// Terminal image detection, placement and cleanup (Kitty, iTerm2, Sixel) for Original at Fit.
-mod graphics;
 /// Source image, card grid and dithered indices caches.
 mod grid;
 /// Easter egg Life animation for the dithered preview.
@@ -73,7 +71,7 @@ use rthid_io::{
 };
 use rthid_term::{BufferedTerminal, SessionOptions, run_terminal_with_options, synchronized_draw};
 
-use crate::{app::App, cells::Glyphs, graphics::Mode as Graphics, ui::Renderer};
+use crate::{app::App, cells::Glyphs, ui::Renderer};
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -107,8 +105,8 @@ struct Args {
     graphics: CliGraphics,
 }
 
-// TODO: These enums mirror cells::Glyphs and graphics::Mode to keep clap out of lower modules.
-// Revisit deriving ValueEnum on domain enums if that separation stops mattering.
+// TODO: CliGlyphs mirrors cells::Glyphs to keep clap out of lower modules.
+// Revisit deriving ValueEnum on the domain enum if that separation stops mattering.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum CliGlyphs {
     Sextant,
@@ -208,10 +206,6 @@ fn run() -> io::Result<()> {
         CliGlyphs::Sextant => Glyphs::Sextant,
         CliGlyphs::Quadrant => Glyphs::Quadrant,
     });
-    let graphics = match graphics {
-        CliGraphics::Auto => Graphics::Auto,
-        CliGraphics::Off => Graphics::Off,
-    };
     if let Some(path) = &path {
         let protected: Vec<&Path> = preview_png
             .iter()
@@ -312,7 +306,11 @@ fn run() -> io::Result<()> {
             }
         }));
         // Detection queries stdout directly, before any frame output is buffered.
-        let mut renderer = ui::Renderer::new(graphics::detect(graphics, term_program.as_deref()));
+        let mut renderer = ui::Renderer::new(
+            (graphics == CliGraphics::Auto)
+                .then(rthid_graphics::detect)
+                .flatten(),
+        );
         app.set_cell_aspect(renderer.cell_aspect());
         event_loop(
             terminal,

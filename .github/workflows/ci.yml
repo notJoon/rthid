@@ -28,6 +28,7 @@ jobs:
     # Decides whether the library jobs have anything new to test.
     runs-on: ubuntu-latest
     outputs:
+      graphics: ${{ steps.filter.outputs.graphics }}
       term: ${{ steps.filter.outputs.term }}
       widgets: ${{ steps.filter.outputs.widgets }}
       dither: ${{ steps.filter.outputs.dither }}
@@ -56,6 +57,9 @@ jobs:
             io:
               - *shared
               - 'crates/rthid-io/**'
+            graphics:
+              - *shared
+              - 'crates/rthid-graphics/**'
             term:
               - *shared
               - 'crates/rthid-term/**'
@@ -76,6 +80,20 @@ jobs:
       # rust-cache keys entries by job, so this cache is separate from the check job's.
       - uses: Swatinem/rust-cache@v2
       - run: mise run ci:widgets
+
+  graphics:
+    # Unit tests and rustdoc warnings for rthid-graphics, in parallel with check.
+    # The crate is platform independent, so one runner is enough.
+    # A skipped job counts as passing for required checks.
+    needs: changes
+    if: needs.changes.outputs.graphics == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+      # rust-cache keys entries by job, so this cache is separate from the check job's.
+      - uses: Swatinem/rust-cache@v2
+      - run: mise run ci:graphics
 
   term:
     # Unit tests and rustdoc warnings for rthid-term, in parallel with check.

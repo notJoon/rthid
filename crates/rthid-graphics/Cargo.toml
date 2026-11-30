@@ -1,0 +1,17 @@
+[package]
+name = "rthid-graphics"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+image.workspace = true
+ratatui.workspace = true
+ratatui-image = { version = "11.1", default-features = false }
+
+[features]
+# Protocol renderers for tests that never query the terminal.
+test-util = []
+
+[lints]
+workspace = true

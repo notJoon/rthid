@@ -2255,8 +2255,8 @@ dependencies = [
  "image",
  "portable-pty",
  "ratatui",
- "ratatui-image",
  "rthid-dither",
+ "rthid-graphics",
  "rthid-io",
  "rthid-render",
  "rthid-term",
@@ -2273,6 +2273,15 @@ version = "0.2.1"
 dependencies = [
  "codspeed-divan-compat",
  "image",
+]
+
+[[package]]
+name = "rthid-graphics"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "ratatui",
+ "ratatui-image",
 ]
 
 [[package]]
