@@ -129,6 +129,13 @@ impl Palettes {
                     vec!["#ffffff", "#f3c25a", "#ee6a45", "#7a4527", "#1c0d07"],
                     Some(Mode::Color),
                 ),
+                ("Riso duo", vec!["#fffdf8", "#ff6c2f", "#5b3424"], None),
+                ("Blue riso", vec!["#ffffff", "#0078bf", "#1b1840"], None),
+                (
+                    "Game Boy",
+                    vec!["#e0f8d0", "#88c070", "#346856", "#081820"],
+                    None,
+                ),
             ]
             .into_iter()
             .map(|(name, colors, mode)| Preset {

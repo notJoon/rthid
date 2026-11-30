@@ -801,7 +801,7 @@ fn toggles_and_palette_cycle() {
     let mut app = app_at(Setting::Palette);
     let palettes = Palettes::builtin();
     let expected: Vec<_> = palettes.iter().collect();
-    // Wrapping back lands on the last built-in, which also switches to its Color mode.
+    // Wrapping back lands on the last built-in and applies its mode, if it has one.
     press(&mut app, KeyCode::Left);
     assert_eq!(
         app.settings.palette,
@@ -809,7 +809,14 @@ fn toggles_and_palette_cycle() {
             .with_preset(expected.last().unwrap())
             .palette
     );
-    assert_eq!(app.settings.mode, Mode::Color);
+    assert_eq!(
+        app.settings.mode,
+        expected
+            .last()
+            .unwrap()
+            .mode
+            .unwrap_or(Settings::default().mode)
+    );
     press(&mut app, KeyCode::Right);
     assert_eq!(
         app.settings.palette,
