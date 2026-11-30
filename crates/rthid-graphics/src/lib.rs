@@ -49,10 +49,11 @@ const KITTY_IMAGE_ID: u32 = 0x727468;
 /// mode before the first frame. It blocks up to 200 ms writing queries to stdout and enables
 /// `allow-passthrough` for the pane inside tmux.
 pub fn detect() -> Option<Graphics> {
-    let blacklist_protocols = excluded_protocols(
+    let terminal = Terminal::from_env(
         std::env::var("TERM_PROGRAM").ok().as_deref(),
         std::env::var("LC_TERMINAL").ok().as_deref(),
-    )?;
+    );
+    let blacklist_protocols = excluded_protocols(terminal)?;
     let picker = Picker::from_query_stdio_with_options(QueryStdioOptions {
         timeout: Duration::from_millis(200),
         blacklist_protocols,
@@ -64,20 +65,33 @@ pub fn detect() -> Option<Graphics> {
     Some(graphics)
 }
 
-// None skips the query because the terminal is known to lack image support.
-fn excluded_protocols(
-    term_program: Option<&str>,
-    lc_terminal: Option<&str>,
-) -> Option<Vec<ProtocolType>> {
-    if term_program == Some("Apple_Terminal") {
-        return None;
+/// Terminals whose protocol detection needs special handling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Terminal {
+    Apple,
+    Iterm2,
+    Other,
+}
+
+impl Terminal {
+    // LC_TERMINAL survives inside tmux, where TERM_PROGRAM becomes tmux.
+    fn from_env(term_program: Option<&str>, lc_terminal: Option<&str>) -> Self {
+        match (term_program, lc_terminal) {
+            (Some("Apple_Terminal"), _) => Self::Apple,
+            (Some("iTerm.app"), _) | (_, Some("iTerm2")) => Self::Iterm2,
+            _ => Self::Other,
+        }
     }
-    // iTerm2 shows nothing for the Kitty placements ratatui-image sends, so force its own
-    // protocol. LC_TERMINAL survives inside tmux, where TERM_PROGRAM becomes tmux.
-    if term_program == Some("iTerm.app") || lc_terminal == Some("iTerm2") {
-        Some(vec![ProtocolType::Kitty, ProtocolType::Sixel])
-    } else {
-        Some(Vec::new())
+}
+
+// None skips the query because the terminal is known to lack image support.
+fn excluded_protocols(terminal: Terminal) -> Option<Vec<ProtocolType>> {
+    match terminal {
+        Terminal::Apple => None,
+        // iTerm2 shows nothing for the Kitty placements ratatui-image sends, so force its
+        // own protocol.
+        Terminal::Iterm2 => Some(vec![ProtocolType::Kitty, ProtocolType::Sixel]),
+        Terminal::Other => Some(Vec::new()),
     }
 }
 
@@ -247,18 +261,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn excluded_protocols_respects_terminal_and_tmux() {
-        assert_eq!(
-            excluded_protocols(Some("Apple_Terminal"), Some("iTerm2")),
-            None
-        );
-        for (program, lc) in [("iTerm.app", None), ("tmux", Some("iTerm2"))] {
-            assert_eq!(
-                excluded_protocols(Some(program), lc),
-                Some(vec![ProtocolType::Kitty, ProtocolType::Sixel])
-            );
+    fn terminal_from_env_respects_tmux() {
+        for (program, lc, terminal) in [
+            (Some("Apple_Terminal"), Some("iTerm2"), Terminal::Apple),
+            (Some("iTerm.app"), None, Terminal::Iterm2),
+            (Some("tmux"), Some("iTerm2"), Terminal::Iterm2),
+            (Some("other"), None, Terminal::Other),
+            (None, None, Terminal::Other),
+        ] {
+            assert_eq!(Terminal::from_env(program, lc), terminal);
         }
-        assert_eq!(excluded_protocols(Some("other"), None), Some(vec![]));
+    }
+
+    #[test]
+    fn excluded_protocols_skip_apple_terminal_and_force_iterm2() {
+        assert_eq!(excluded_protocols(Terminal::Apple), None);
+        assert_eq!(
+            excluded_protocols(Terminal::Iterm2),
+            Some(vec![ProtocolType::Kitty, ProtocolType::Sixel])
+        );
+        assert_eq!(excluded_protocols(Terminal::Other), Some(vec![]));
     }
 
     #[test]
