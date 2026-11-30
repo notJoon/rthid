@@ -49,9 +49,73 @@ pub(in crate::dither) fn threshold(size: BayerSize) -> impl Fn(usize, usize) -> 
     move |x, y| thresholds[y % n][x % n]
 }
 
+// For two unadjusted tone levels, compare byte luma directly to 1 - threshold.
+// The closest unequal integer luma and cutoff differ by at least 1/16 in
+// these units, larger than both f32 rounding errors combined (< 0.016).
+// At equality normalized u8 channels round upward or exactly, preserving >=.
+pub(in crate::dither) fn binary_tone(rgba: &[u8], w: usize, size: BayerSize) -> Vec<u8> {
+    let threshold = threshold(size);
+    let cutoffs: [[u32; 8]; 8] = std::array::from_fn(|y| {
+        std::array::from_fn(|x| ((1.0 - threshold(x, y)) * 255_000.0).ceil() as u32)
+    });
+    let pixels = rgba.as_chunks::<4>().0;
+    let mut output = vec![0; pixels.len()];
+    for (y, (row, dest)) in pixels
+        .chunks_exact(w)
+        .zip(output.chunks_exact_mut(w))
+        .enumerate()
+    {
+        let cutoffs = &cutoffs[y % 8];
+        let quantize = |[r, g, b, _]: [u8; 4], cutoff| {
+            let luma = 299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b);
+            u8::from(luma >= cutoff)
+        };
+        let (blocks, tail) = row.as_chunks::<8>();
+        let (blocks_out, tail_out) = dest.as_chunks_mut::<8>();
+        for (block, out) in blocks.iter().zip(blocks_out) {
+            *out = std::array::from_fn(|x| quantize(block[x], cutoffs[x]));
+        }
+        for (x, out) in tail_out.iter_mut().enumerate() {
+            *out = quantize(tail[x], cutoffs[x]);
+        }
+    }
+    output
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn binary_tone_agrees_at_cutoffs_and_row_tails() {
+        use crate::dither::{luma, tone_level};
+        for size in [BayerSize::Two, BayerSize::Four, BayerSize::Eight] {
+            let threshold = threshold(size);
+            let w = 259;
+            let mut rgba = Vec::new();
+            let mut expected = Vec::new();
+            for y in 0..256 {
+                for x in 0..w {
+                    let t = threshold(x, y);
+                    let r = (x * 37 % 256) as u8;
+                    let g = y as u8;
+                    let boundary =
+                        ((1.0 - t) * 255000.0 - 299.0 * f64::from(r) - 587.0 * f64::from(g))
+                            / 114.0;
+                    let b = if x % 2 == 0 {
+                        boundary.ceil()
+                    } else {
+                        boundary.floor()
+                    } as u8;
+                    rgba.extend_from_slice(&[r, g, b, 0]);
+                    let v =
+                        luma([r, g, b].map(|c| f64::from((f64::from(c) / 255.0) as f32))) as f32;
+                    expected.push(tone_level(f64::from(v), 1.0, t) as u8);
+                }
+            }
+            assert_eq!(binary_tone(&rgba, w, size), expected);
+        }
+    }
 
     #[test]
     fn recursive_matrices_have_expected_ranks() {
