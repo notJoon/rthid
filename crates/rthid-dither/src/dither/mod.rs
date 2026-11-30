@@ -25,7 +25,8 @@
 //! for a single color palette, normalizes palette colors when Color mode needs
 //! them, converts RGB to `f32` channel buffers with [`Tone`] applied, collapses
 //! them to luma for Tone mode, then runs the selected path. The result is one
-//! palette index per pixel in row major order.
+//! palette index per pixel in row major order. Two-level Bayer with default tone
+//! compares byte luma directly against equivalent cutoffs.
 //!
 //! Inputs are borrowed and never mutated. Diffusion only changes buffers owned by
 //! the call, so comparing algorithms on the same input leaves no error behind.
@@ -247,6 +248,19 @@ fn to_channels(rgba: &[u8], w: usize, h: usize, tone: &Tone) -> [Vec<f32>; 3] {
     let cf = 1.0 + tone.contrast;
     let span = (tone.white - tone.black).max(0.02);
     let g = 1.0 / tone.gamma;
+    let adjust = |value: f32| {
+        let v = ((f64::from(value) - 0.5) * cf + 0.5 + tone.brightness).clamp(0.0, 1.0);
+        ((v.powf(g) - tone.black) / span).clamp(0.0, 1.0) as f32
+    };
+    if tone.sharpen <= 0.0 && n >= 256 {
+        let table: [f32; 256] = std::array::from_fn(|byte| adjust((byte as f64 / 255.0) as f32));
+        for (c, channel) in channels.iter_mut().enumerate() {
+            for (value, pixel) in channel.iter_mut().zip(rgba.as_chunks::<4>().0) {
+                *value = table[usize::from(pixel[c])];
+            }
+        }
+        return channels;
+    }
     for (c, channel) in channels.iter_mut().enumerate() {
         for (value, pixel) in channel.iter_mut().zip(rgba.as_chunks::<4>().0) {
             *value = (f64::from(pixel[c]) / 255.0) as f32;
@@ -259,8 +273,7 @@ fn to_channels(rgba: &[u8], w: usize, h: usize, tone: &Tone) -> [Vec<f32>; 3] {
             }
         }
         for value in channel {
-            let v = ((f64::from(*value) - 0.5) * cf + 0.5 + tone.brightness).clamp(0.0, 1.0);
-            *value = ((v.powf(g) - tone.black) / span).clamp(0.0, 1.0) as f32;
+            *value = adjust(*value);
         }
     }
     channels
@@ -388,8 +401,15 @@ pub fn dither(rgba: &[u8], w: usize, h: usize, options: &Options) -> Vec<u8> {
     let palette = &options.palette;
     // One color needs no work, and tone mode would divide by zero levels. This
     // runs after validation so a single color palette cannot hide invalid options.
-    if palette.len() == 1 {
+    if n == 0 || palette.len() == 1 {
         return vec![0; n];
+    }
+    if let Algorithm::Bayer(size) = options.algorithm
+        && options.mode == Mode::Tone
+        && palette.len() == 2
+        && options.tone == Tone::default()
+    {
+        return threshold::bayer::binary_tone(rgba, w, size);
     }
     // Normalized palette for Color mode, built once per call. Tone mode never
     // reads palette colors.
@@ -771,6 +791,22 @@ mod tests {
             to_channels(&[0, 51, 255, 0], 1, 1, &tone),
             [vec![0.0], vec![0.270_284_7], vec![1.0]]
         );
+    }
+
+    #[test]
+    fn byte_tone_lookup_matches_individual_adjustments() {
+        let tone = Tone {
+            brightness: -0.12,
+            gamma: 2.2,
+            black: 0.04,
+            ..Tone::default()
+        };
+        let pixels: Vec<_> = (0..=255).flat_map(|c| [c, c, c, 0]).collect();
+        let channels = to_channels(&pixels, 256, 1, &tone);
+        for (i, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+            let single = to_channels(pixel, 1, 1, &tone);
+            assert_eq!(channels.each_ref().map(|c| c[i]), single.map(|c| c[0]));
+        }
     }
 
     const COLOR_GOLDEN: [u8; 128] = [

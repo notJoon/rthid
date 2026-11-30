@@ -1,4 +1,4 @@
-use super::{MassStudy, components, touches_border};
+use super::MassStudy;
 
 /// One closed ring of cell corner vertices.
 ///
@@ -33,33 +33,45 @@ impl MassStudy {
 }
 
 fn trace_tier(mask: &[bool], w: usize, h: usize) -> Vec<Ring> {
-    // One label space for 8-connected foreground and 4-connected background components.
-    let mut parts = components(mask, w, h, true, true);
-    parts.extend(components(mask, w, h, false, false));
-    let mut labels = vec![0; mask.len()];
-    for (label, cells) in parts.iter().enumerate() {
-        for &cell in cells {
-            labels[cell] = label;
+    // Record the ring on each vertical boundary as it is traced. Crossing it
+    // again on a later scanline either enters the ring or returns to its parent.
+    let mut boundary = vec![0; mask.len()];
+    let mut rings: Vec<Ring> = Vec::new();
+    for (y, row) in mask.chunks_exact(w).enumerate() {
+        let mut inside = None;
+        let mut previous = false;
+        for (x, &foreground) in row.iter().enumerate() {
+            if previous == foreground {
+                continue;
+            }
+            previous = foreground;
+            let cell = y * w + x;
+            if let Some(index) = usize::checked_sub(boundary[cell], 1) {
+                inside = if inside == Some(index) {
+                    rings[index].parent
+                } else {
+                    Some(index)
+                };
+                continue;
+            }
+            let points = trace_ring(mask, w, h, cell, !foreground);
+            let index = rings.len();
+            for (a, b) in points.iter().zip(points.iter().cycle().skip(1)) {
+                let x = a[0] as usize;
+                if a[0] == b[0] && x < w {
+                    let (ay, by) = (a[1] as usize, b[1] as usize);
+                    for y in ay.min(by)..ay.max(by) {
+                        boundary[y * w + x] = index + 1;
+                    }
+                }
+            }
+            rings.push(Ring {
+                points,
+                hole: !foreground,
+                parent: inside,
+            });
+            inside = Some(index);
         }
-    }
-
-    // A ring starts at its component's first cell, so the cell above is always of the
-    // other kind and its ring, if any, encloses this one. Exterior background has none.
-    let mut ring_of = vec![None; parts.len()];
-    let mut rings = Vec::new();
-    for cell in 0..mask.len() {
-        let (label, hole) = (labels[cell], !mask[cell]);
-        let cells = &parts[label];
-        if cells[0] != cell || hole && touches_border(cells, w, h) {
-            continue;
-        }
-        let parent = cell.checked_sub(w).and_then(|above| ring_of[labels[above]]);
-        ring_of[label] = Some(rings.len());
-        rings.push(Ring {
-            points: trace_ring(mask, w, h, cell, hole),
-            hole,
-            parent,
-        });
     }
     rings
 }
@@ -174,43 +186,100 @@ pub fn rasterize(tiers: &[Vec<Ring>; 3], w: usize, h: usize, scale: usize) -> Ve
     let mut out = vec![0; len];
     let scale = scale as f64;
 
-    let mut crossings = Vec::new();
-    for (tier, rings) in tiers.iter().enumerate() {
-        // Horizontal edges never cross a scanline under the half-open rule.
-        let edges: Vec<[f64; 4]> = rings
-            .iter()
-            .flat_map(|ring| {
-                let next = ring.points.iter().skip(1).chain(ring.points.first());
-                ring.points.iter().zip(next)
-            })
-            .filter(|([_, y0], [_, y1])| y0 != y1)
-            .map(|(&[x0, y0], &[x1, y1])| [x0 * scale, y0 * scale, x1 * scale, y1 * scale])
-            .collect();
-        for y in 0..out_h {
-            let yc = y as f64 + 0.5;
-            crossings.clear();
-            for &[x0, y0, x1, y1] in &edges {
-                if (y0 <= yc) != (y1 <= yc) {
-                    crossings.push(x0 + (yc - y0) * (x1 - x0) / (y1 - y0));
+    // Coincident crossings cancel under even-odd fill. Set bits enumerate the
+    // remaining boundaries in x order without sorting or revisiting other rows.
+    let stride = out_w.div_ceil(64);
+    let mut boundaries = vec![0u64; stride * out_h];
+    'tiers: for (tier, rings) in tiers.iter().enumerate() {
+        if rings.is_empty() {
+            continue;
+        }
+        for ring in rings {
+            for (&[x0, y0], &[x1, y1]) in ring.points.iter().zip(ring.points.iter().cycle().skip(1))
+            {
+                if y0 == y1 {
+                    continue;
                 }
-            }
-            crossings.sort_by(f64::total_cmp);
-            let (pairs, _) = crossings.as_chunks::<2>();
-            for pair in pairs {
-                let start = (pair[0] - 0.5).ceil().clamp(0.0, out_w as f64) as usize;
-                let end = (pair[1] - 0.5).ceil().clamp(0.0, out_w as f64) as usize;
-                // Sorted finite crossings keep start <= end; a NaN crossing can invert them.
-                if start < end {
-                    for pixel in &mut out[y * out_w + start..y * out_w + end] {
-                        if *pixel == tier as u8 {
-                            *pixel += 1;
-                        }
+                let (x0, y0, x1, y1) = (x0 * scale, y0 * scale, x1 * scale, y1 * scale);
+                // Preserve total ordering of NaN crossings for extreme user-supplied geometry.
+                if ![x0, y0, x1, y1].iter().all(|v| v.is_finite())
+                    || !((x1 - x0) * (y1 - y0)).is_finite()
+                {
+                    boundaries.fill(0);
+                    rasterize_extreme(rings, &mut out, out_w, scale, tier as u8);
+                    continue 'tiers;
+                }
+                let row = |y: f64| ((y - 0.5).ceil() as usize).min(out_h);
+                let (a, b) = (row(y0), row(y1));
+                for y in a.min(b)..a.max(b) {
+                    let yc = y as f64 + 0.5;
+                    let crossing = x0 + (yc - y0) * (x1 - x0) / (y1 - y0);
+                    let x = (crossing - 0.5).ceil() as usize;
+                    if x < out_w {
+                        boundaries[y * stride + x / 64] ^= 1 << (x % 64);
                     }
                 }
             }
         }
+        for (row, bits) in out
+            .chunks_exact_mut(out_w)
+            .zip(boundaries.chunks_exact_mut(stride))
+        {
+            let mut start = None;
+            for (i, word) in bits.iter_mut().enumerate() {
+                let mut toggles = std::mem::take(word);
+                while toggles != 0 {
+                    let x = i * 64 + toggles.trailing_zeros() as usize;
+                    if let Some(left) = start.take() {
+                        paint(&mut row[left..x], tier as u8);
+                    } else {
+                        start = Some(x);
+                    }
+                    toggles &= toggles - 1;
+                }
+            }
+            if let Some(left) = start {
+                paint(&mut row[left..], tier as u8);
+            }
+        }
     }
     out
+}
+
+fn paint(span: &mut [u8], tier: u8) {
+    if tier == 0 {
+        span.fill(1);
+    } else {
+        for pixel in span {
+            *pixel += u8::from(*pixel == tier);
+        }
+    }
+}
+
+fn rasterize_extreme(rings: &[Ring], out: &mut [u8], w: usize, scale: f64, tier: u8) {
+    let edges: Vec<_> = rings
+        .iter()
+        .flat_map(|ring| ring.points.iter().zip(ring.points.iter().cycle().skip(1)))
+        .filter(|(a, b)| a[1] != b[1])
+        .map(|(&[x0, y0], &[x1, y1])| [x0 * scale, y0 * scale, x1 * scale, y1 * scale])
+        .collect();
+    let mut crossings = Vec::new();
+    for (y, row) in out.chunks_exact_mut(w).enumerate() {
+        let yc = y as f64 + 0.5;
+        crossings.clear();
+        for &[x0, y0, x1, y1] in &edges {
+            if (y0 <= yc) != (y1 <= yc) {
+                crossings.push(x0 + (yc - y0) * (x1 - x0) / (y1 - y0));
+            }
+        }
+        crossings.sort_by(f64::total_cmp);
+        for &[a, b] in crossings.as_chunks::<2>().0 {
+            let column = |x: f64| ((x - 0.5).ceil() as usize).min(w);
+            if let Some(span) = row.get_mut(column(a)..column(b)) {
+                paint(span, tier);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -324,6 +393,26 @@ mod tests {
                 study.indices,
                 "mask {bits:#011b}"
             );
+        }
+    }
+
+    #[test]
+    fn clipped_slopes_and_duplicate_rings_cross_word_boundaries() {
+        let triangle = Ring {
+            points: vec![[-2.5, 0.5], [70.5, 0.5], [70.5, 73.5]],
+            hole: false,
+            parent: None,
+        };
+        let tiers = [
+            vec![triangle.clone()],
+            vec![triangle.clone(), triangle],
+            vec![],
+        ];
+        let pixels = rasterize(&tiers, 70, 76, 1);
+        for (y, row) in pixels.as_chunks::<70>().0.iter().enumerate() {
+            for (x, &pixel) in row.iter().enumerate() {
+                assert_eq!(pixel, u8::from(y < 73 && x + 3 >= y));
+            }
         }
     }
 

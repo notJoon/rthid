@@ -342,19 +342,37 @@ impl MassStudy {
             .checked_mul(out_h)
             .and_then(|n| n.checked_mul(4))
             .unwrap_or_else(|| panic!("output {out_w}x{out_h}x4 exceeds {} bytes", usize::MAX));
-        let mut rgba = Vec::with_capacity(len);
         if len == 0 {
-            return rgba;
+            return Vec::new();
         }
+        let colors = tones.map(|tone| {
+            let [r, g, b] = tone.rgb;
+            [r, g, b, 255]
+        });
+        if (out_w, out_h) == (self.w, self.h) {
+            return self
+                .indices
+                .iter()
+                .map(|&i| colors[usize::from(i)])
+                .collect::<Vec<_>>()
+                .into_flattened();
+        }
+        let columns: Vec<_> = (0..out_w)
+            .map(|x| (x as u128 * self.w as u128 / out_w as u128) as usize)
+            .collect();
+        let mut rgba = Vec::with_capacity(len / 4);
+        let mut previous = None;
         for y in 0..out_h {
             let sy = (y as u128 * self.h as u128 / out_h as u128) as usize;
-            for x in 0..out_w {
-                let sx = (x as u128 * self.w as u128 / out_w as u128) as usize;
-                rgba.extend_from_slice(&tones[self.indices[sy * self.w + sx] as usize].rgb);
-                rgba.push(255);
+            if previous == Some(sy) {
+                rgba.extend_from_within(rgba.len() - out_w..);
+            } else {
+                let row = &self.indices[sy * self.w..(sy + 1) * self.w];
+                rgba.extend(columns.iter().map(|&x| colors[usize::from(row[x])]));
+                previous = Some(sy);
             }
         }
-        rgba
+        rgba.into_flattened()
     }
 }
 
@@ -614,22 +632,31 @@ fn blur(density: &mut [f32], w: usize, h: usize, sigma: f64) {
         *weight /= sum;
     }
     let mut horizontal = vec![0.0; density.len()];
-    for y in 0..h {
-        for x in 0..w {
-            let mut value = 0.0;
-            for (k, weight) in kernel.iter().enumerate() {
-                value += *weight * density[y * w + reflect(x as i64 + k as i64 - radius, w)] as f64;
+    let padded_x: Vec<_> = (-radius..w as i64 + radius)
+        .map(|x| reflect(x, w))
+        .collect();
+    let mut padded = vec![0.0; padded_x.len()];
+    let mut sums = vec![0.0; w];
+    for (row, dest) in density.chunks_exact(w).zip(horizontal.chunks_exact_mut(w)) {
+        for (value, &x) in padded.iter_mut().zip(&padded_x) {
+            *value = f64::from(row[x]);
+        }
+        for (k, &weight) in kernel.iter().enumerate() {
+            for (sum, &v) in dest.iter_mut().zip(&padded[k..]) {
+                *sum += weight * v;
             }
-            horizontal[y * w + x] = value;
         }
     }
-    for y in 0..h {
-        for x in 0..w {
-            let mut value = 0.0;
-            for (k, weight) in kernel.iter().enumerate() {
-                value += *weight * horizontal[reflect(y as i64 + k as i64 - radius, h) * w + x];
+    for (y, row) in density.chunks_exact_mut(w).enumerate() {
+        sums.fill(0.0);
+        for (k, &weight) in kernel.iter().enumerate() {
+            let start = reflect(y as i64 + k as i64 - radius, h) * w;
+            for (sum, &v) in sums.iter_mut().zip(&horizontal[start..]) {
+                *sum += weight * v;
             }
-            density[y * w + x] = value.clamp(0.0, 1.0) as f32;
+        }
+        for (pixel, &sum) in row.iter_mut().zip(&sums) {
+            *pixel = sum.clamp(0.0, 1.0) as f32;
         }
     }
 }
@@ -901,6 +928,7 @@ fn components(
     foreground: bool,
     diagonal: bool,
 ) -> Vec<Vec<usize>> {
+    debug_assert_eq!(w * h, mask.len());
     let mut seen = vec![false; mask.len()];
     let mut result = Vec::new();
     let mut stack = Vec::new();
@@ -908,22 +936,41 @@ fn components(
         if seen[first] || mask[first] != foreground {
             continue;
         }
-        seen[first] = true;
         stack.push(first);
         let mut cells = Vec::new();
         while let Some(p) = stack.pop() {
-            cells.push(p);
-            let (x, y) = (p % w, p / w);
-            for ny in y.saturating_sub(1)..=(y + 1).min(h - 1) {
-                for nx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
-                    if !diagonal && nx != x && ny != y {
-                        continue;
-                    }
-                    let q = ny * w + nx;
-                    if !seen[q] && mask[q] == foreground {
-                        seen[q] = true;
+            if seen[p] {
+                continue;
+            }
+            let row = p / w * w;
+            let mut left = p;
+            let mut right = p + 1;
+            while left > row && mask[left - 1] == foreground {
+                left -= 1;
+            }
+            while right < row + w && mask[right] == foreground {
+                right += 1;
+            }
+            seen[left..right].fill(true);
+            cells.extend(left..right);
+            let pad = usize::from(diagonal);
+            let start = (left - row).saturating_sub(pad);
+            let end = (right - row + pad).min(w);
+            // One seed is enough for each overlapping run on the adjacent rows.
+            for neighbor in [
+                row.checked_sub(w),
+                (row + w < mask.len()).then_some(row + w),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let mut in_run = false;
+                for q in neighbor + start..neighbor + end {
+                    let hit = !seen[q] && mask[q] == foreground;
+                    if hit && !in_run {
                         stack.push(q);
                     }
+                    in_run = hit;
                 }
             }
         }
