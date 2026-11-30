@@ -409,7 +409,7 @@ mod tests {
             vec![],
         ];
         let pixels = rasterize(&tiers, 70, 76, 1);
-        for (y, row) in pixels.chunks_exact(70).enumerate() {
+        for (y, row) in pixels.as_chunks::<70>().0.iter().enumerate() {
             for (x, &pixel) in row.iter().enumerate() {
                 assert_eq!(pixel, u8::from(y < 73 && x + 3 >= y));
             }
