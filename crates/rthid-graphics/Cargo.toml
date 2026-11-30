@@ -1,0 +1,27 @@
+[package]
+name = "rthid-graphics"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+image.workspace = true
+ratatui.workspace = true
+rayon = "1.12"
+ratatui-image = { version = "11.1", default-features = false }
+
+[features]
+# Protocol renderers for tests that never query the terminal.
+test-util = []
+
+[dev-dependencies]
+divan.workspace = true
+icy_sixel = "0.5.1"
+rthid-graphics = { path = ".", features = ["test-util"] }
+
+[[bench]]
+name = "show"
+harness = false
+
+[lints]
+workspace = true

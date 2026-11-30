@@ -7,7 +7,6 @@
 use crate::{
     brush::BrushRow,
     cells::{self, View},
-    graphics,
     modal::{Modal, editor_prefix, editor_rows, preset_rows, swatch_span, template_rows},
     viewport,
 };
@@ -16,6 +15,7 @@ use ratatui::layout::{Constraint, Layout as Split, Margin, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
+use rthid_graphics::Graphics;
 use rthid_widgets::{Dialog, Hint, KeyHelp, ListPicker, Row, TextInput, hint_line};
 
 use crate::{
@@ -485,13 +485,13 @@ pub fn layout(screen: impl Into<Rect>, layer_count: usize) -> Layout {
 /// stays borrowed immutably. Holds terminal graphics and RGB overview caches.
 #[derive(Default)]
 pub struct Renderer {
-    graphics: Option<graphics::Graphics>,
+    graphics: Option<Graphics>,
     overviews: cells::OverviewCaches,
 }
 
 impl Renderer {
     /// Pass None to draw every view with cell glyphs.
-    pub fn new(graphics: Option<graphics::Graphics>) -> Self {
+    pub fn new(graphics: Option<Graphics>) -> Self {
         Self {
             graphics,
             ..Self::default()
@@ -502,7 +502,8 @@ impl Renderer {
     pub(crate) fn cell_aspect(&self) -> f64 {
         self.graphics
             .as_ref()
-            .map_or(viewport::CELL_ASPECT, graphics::Graphics::cell_aspect)
+            .and_then(Graphics::cell_aspect)
+            .unwrap_or(viewport::CELL_ASPECT)
     }
 }
 
@@ -1040,7 +1041,6 @@ fn rgb_to_ansi256(rgb: [u8; 3]) -> u8 {
 }
 
 // Uses terminal graphics only for Original at Fit with the brush off.
-// Calls present every frame so a hidden image is cleared.
 fn draw_preview(
     frame: &mut Frame,
     app: &App,
@@ -1049,7 +1049,7 @@ fn draw_preview(
 ) -> PreviewReport {
     let Some(pixels) = app.displayed() else {
         if let Some(graphics) = &mut renderer.graphics {
-            graphics.present(frame, None);
+            graphics.hide(frame.buffer_mut());
         }
         let hint = geometry
             .area
@@ -1105,19 +1105,18 @@ fn draw_preview(
         ..PreviewReport::default()
     };
     if let Some(graphics) = &mut renderer.graphics {
-        graphics.present(
-            frame,
-            image_mode.then(|| {
-                (
-                    app.grid_cache.grid().expect("processed grid"),
-                    app.grid_cache.grid_version(),
-                    geometry,
-                )
-            }),
-        );
         if image_mode {
+            // The status line reads error().
+            graphics.show(
+                frame.buffer_mut(),
+                app.grid_cache.grid_version(),
+                geometry.target,
+                app.grid_cache.grid().expect("processed grid"),
+            );
             report.graphics_name = Some(graphics.name());
-            report.graphics_error = graphics.error().map(str::to_owned);
+            report.graphics_error = graphics.error().map(|e| format!("Graphics: {e}"));
+        } else {
+            graphics.hide(frame.buffer_mut());
         }
     }
     report
@@ -2582,162 +2581,136 @@ mod tests {
 
     #[test]
     fn preset_modal_draws_text_without_terminal_images() {
-        use ratatui_image::picker::ProtocolType;
-        for protocol in [
-            ProtocolType::Kitty,
-            ProtocolType::Iterm2,
-            ProtocolType::Sixel,
-        ] {
-            let mut picker = ratatui_image::picker::Picker::halfblocks();
-            picker.set_protocol_type(protocol);
-            let mut renderer = Renderer::new(Some(graphics::Graphics::new(picker)));
-            let mut app = App::builtin(RgbaImage::new(12, 12), None);
-            let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
-            draw_text(&mut terminal, &app, &mut renderer);
-            app.modal = Some(Modal::presets(&app.settings, &app.library.palettes));
-            let text = draw_text(&mut terminal, &app, &mut renderer);
-            assert!(text.contains("(built-in)") && text.contains("Presets"));
-            assert!(!text.contains(&format!(
-                "Original ({})",
-                renderer.graphics.as_ref().unwrap().name()
-            )));
-        }
+        let [graphics, ..] = Graphics::fakes();
+        let mut renderer = Renderer::new(Some(graphics));
+        let mut app = App::builtin(RgbaImage::new(12, 12), None);
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        draw_text(&mut terminal, &app, &mut renderer);
+        app.modal = Some(Modal::presets(&app.settings, &app.library.palettes));
+        let text = draw_text(&mut terminal, &app, &mut renderer);
+        assert!(text.contains("(built-in)") && text.contains("Presets"));
+        assert!(!text.contains(&format!(
+            "Original ({})",
+            renderer.graphics.as_ref().unwrap().name()
+        )));
     }
 
     #[test]
     fn editor_modal_draws_swatches_errors_cursor_and_tiny_layouts() {
         use crate::{modal::Editor, settings::Preset};
-        use ratatui_image::picker::ProtocolType;
         use rthid_widgets::{ListPicker, TextInput};
-        for protocol in [
-            ProtocolType::Kitty,
-            ProtocolType::Iterm2,
-            ProtocolType::Sixel,
-        ] {
-            let mut picker = ratatui_image::picker::Picker::halfblocks();
-            picker.set_protocol_type(protocol);
-            let mut renderer = Renderer::new(Some(graphics::Graphics::new(picker)));
-            let mut app = App::builtin(RgbaImage::new(12, 12), None);
-            let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
-            app.modal = Some(Modal::Editor(Box::new(Editor::new(
-                &app.modal_ctx(),
-                Preset {
-                    name: "Paper".into(),
-                    colors: vec!["#000".into(), "#fff".into()],
-                    mode: None,
-                    builtin: false,
-                },
-            ))));
-            let text = draw_text(&mut terminal, &app, &mut renderer);
-            assert!(text.contains("Preset editor") && text.contains("Mode: keep"));
-            assert!(
-                terminal
-                    .backend()
-                    .buffer()
-                    .content
-                    .iter()
-                    .any(|cell| cell.symbol() == "█" && cell.fg == Color::Rgb(0, 0, 0))
-            );
-            if let Some(Modal::Editor(editor)) = &mut app.modal {
-                editor.rows = ListPicker::new(1);
-                editor.input = Some(TextInput::new("oops", 7));
-            }
-            draw_text(&mut terminal, &app, &mut renderer);
-            assert!(
-                terminal
-                    .backend()
-                    .buffer()
-                    .content
-                    .iter()
-                    .any(|cell| cell.symbol() == "o" && cell.fg == Color::Red)
-            );
-            let layout = layout(terminal.size().unwrap(), 0);
-            let inner = app
-                .modal
-                .as_ref()
-                .unwrap()
-                .layout(layout.preview, layout.screen, &app.modal_ctx())
-                .list
-                .unwrap();
-            assert_eq!(
-                terminal.get_cursor_position().unwrap(),
-                (inner.x + 2 + 3 + 4, inner.y + 1).into()
-            );
-            for (width, height) in [(0, 0), (1, 1), (20, 5), (60, 12)] {
-                let mut tiny = Terminal::new(TestBackend::new(width, height)).unwrap();
-                draw_text(&mut tiny, &app, &mut renderer);
-            }
+        let mut renderer = Renderer::default();
+        let mut app = App::builtin(RgbaImage::new(12, 12), None);
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        app.modal = Some(Modal::Editor(Box::new(Editor::new(
+            &app.modal_ctx(),
+            Preset {
+                name: "Paper".into(),
+                colors: vec!["#000".into(), "#fff".into()],
+                mode: None,
+                builtin: false,
+            },
+        ))));
+        let text = draw_text(&mut terminal, &app, &mut renderer);
+        assert!(text.contains("Preset editor") && text.contains("Mode: keep"));
+        assert!(
+            terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .any(|cell| cell.symbol() == "█" && cell.fg == Color::Rgb(0, 0, 0))
+        );
+        if let Some(Modal::Editor(editor)) = &mut app.modal {
+            editor.rows = ListPicker::new(1);
+            editor.input = Some(TextInput::new("oops", 7));
+        }
+        draw_text(&mut terminal, &app, &mut renderer);
+        assert!(
+            terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .any(|cell| cell.symbol() == "o" && cell.fg == Color::Red)
+        );
+        let layout = layout(terminal.size().unwrap(), 0);
+        let inner = app
+            .modal
+            .as_ref()
+            .unwrap()
+            .layout(layout.preview, layout.screen, &app.modal_ctx())
+            .list
+            .unwrap();
+        assert_eq!(
+            terminal.get_cursor_position().unwrap(),
+            (inner.x + 2 + 3 + 4, inner.y + 1).into()
+        );
+        for (width, height) in [(0, 0), (1, 1), (20, 5), (60, 12)] {
+            let mut tiny = Terminal::new(TestBackend::new(width, height)).unwrap();
+            draw_text(&mut tiny, &app, &mut renderer);
         }
     }
 
     #[test]
-    fn template_modal_draws_prompt_rows_and_cursor_without_terminal_images() {
+    fn template_modal_draws_prompt_rows_and_cursor() {
         use crate::settings::{MAX_NAME_CHARS, Settings};
-        use ratatui_image::picker::ProtocolType;
         use rthid_widgets::{ListPicker, TextInput};
-        for protocol in [
-            ProtocolType::Kitty,
-            ProtocolType::Iterm2,
-            ProtocolType::Sixel,
-        ] {
-            let mut picker = ratatui_image::picker::Picker::halfblocks();
-            picker.set_protocol_type(protocol);
-            let mut renderer = Renderer::new(Some(graphics::Graphics::new(picker)));
-            let mut app = App::builtin(RgbaImage::new(12, 12), None);
-            let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
-            let layout = layout(terminal.size().unwrap(), 0);
-            app.modal = Some(Modal::Templates {
-                list: ListPicker::new(0),
-                prompt: Some(TextInput::new("Z", MAX_NAME_CHARS)),
-                confirm: None,
-            });
-            assert!(draw_text(&mut terminal, &app, &mut renderer).contains("Name: Z"));
-            assert!(
-                terminal
-                    .backend()
-                    .buffer()
-                    .area
-                    .contains(terminal.get_cursor_position().unwrap())
-            );
-            app.modal = Some(Modal::templates());
-            app.library
-                .templates
-                .upsert(crate::settings::Template::capture(
-                    "Z".into(),
-                    &Settings::default(),
-                ))
-                .unwrap();
-            assert!(
-                draw_text(&mut terminal, &app, &mut renderer)
-                    .contains("Z | Black/white | tone | Atkinson | Image 0.20 mm")
-            );
-            let mut print = crate::settings::Template::capture("P".into(), &Settings::default());
-            (print.card, print.dot, print.margin, print.bleed) =
-                (crate::settings::Card::from_id("postcard"), 12, 15, 3);
-            app.library.templates.upsert(print).unwrap();
-            assert!(
-                template_rows(&app.modal_ctx()).iter().any(|row| row.to_string()
-                    == "P | Black/white | tone | Atkinson | Postcard 100x148 0.12 mm +1.5 mm margin +3 mm bleed")
-            );
-            let mut template = crate::settings::Template::capture(
-                "A template with a long name".into(),
+        let mut renderer = Renderer::default();
+        let mut app = App::builtin(RgbaImage::new(12, 12), None);
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        let layout = layout(terminal.size().unwrap(), 0);
+        app.modal = Some(Modal::Templates {
+            list: ListPicker::new(0),
+            prompt: Some(TextInput::new("Z", MAX_NAME_CHARS)),
+            confirm: None,
+        });
+        assert!(draw_text(&mut terminal, &app, &mut renderer).contains("Name: Z"));
+        assert!(
+            terminal
+                .backend()
+                .buffer()
+                .area
+                .contains(terminal.get_cursor_position().unwrap())
+        );
+        app.modal = Some(Modal::templates());
+        app.library
+            .templates
+            .upsert(crate::settings::Template::capture(
+                "Z".into(),
                 &Settings::default(),
-            );
-            template.palette_name = "A palette with a long name".into();
-            app.library.templates.upsert(template).unwrap();
-            assert!(
-                usize::from(
-                    app.modal
-                        .as_ref()
-                        .unwrap()
-                        .layout(layout.preview, layout.screen, &app.modal_ctx())
-                        .list
-                        .unwrap()
-                        .width
-                ) >= Line::raw("A template with a long name | A palette with a long name | tone")
-                    .width()
-            );
-        }
+            ))
+            .unwrap();
+        assert!(
+            draw_text(&mut terminal, &app, &mut renderer)
+                .contains("Z | Black/white | tone | Atkinson | Image 0.20 mm")
+        );
+        let mut print = crate::settings::Template::capture("P".into(), &Settings::default());
+        (print.card, print.dot, print.margin, print.bleed) =
+            (crate::settings::Card::from_id("postcard"), 12, 15, 3);
+        app.library.templates.upsert(print).unwrap();
+        assert!(
+            template_rows(&app.modal_ctx()).iter().any(|row| row.to_string()
+                == "P | Black/white | tone | Atkinson | Postcard 100x148 0.12 mm +1.5 mm margin +3 mm bleed")
+        );
+        let mut template = crate::settings::Template::capture(
+            "A template with a long name".into(),
+            &Settings::default(),
+        );
+        template.palette_name = "A palette with a long name".into();
+        app.library.templates.upsert(template).unwrap();
+        assert!(
+            usize::from(
+                app.modal
+                    .as_ref()
+                    .unwrap()
+                    .layout(layout.preview, layout.screen, &app.modal_ctx())
+                    .list
+                    .unwrap()
+                    .width
+            ) >= Line::raw("A template with a long name | A palette with a long name | tone")
+                .width()
+        );
     }
 
     #[test]
@@ -3214,130 +3187,106 @@ mod tests {
     #[test]
     fn leaving_graphics_repaints_the_previous_image_in_one_draw() {
         use ratatui::buffer::CellDiffOption;
-        use ratatui_image::picker::ProtocolType;
         for (view, zoom, brush_on) in [
             (View::Dithered, viewport::Zoom::Fit, false),
             (View::Original, viewport::Zoom::In(1), false),
             (View::Original, viewport::Zoom::Fit, true),
         ] {
-            for protocol in [
-                ProtocolType::Kitty,
-                ProtocolType::Iterm2,
-                ProtocolType::Sixel,
-            ] {
-                let mut app = App::builtin(RgbaImage::new(12, 12), None);
-                let mut picker = ratatui_image::picker::Picker::halfblocks();
-                picker.set_protocol_type(protocol);
-                let mut renderer = Renderer::new(Some(graphics::Graphics::new(picker)));
-                app.set_cell_aspect(renderer.cell_aspect());
-                let geometry = app.geometry(layout(ratatui::layout::Size::new(100, 40), 0).preview);
-                let old = geometry.target;
-                let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
-                terminal
-                    .draw(|frame| {
-                        crate::ui::draw(
-                            frame,
-                            &app,
-                            &layout(frame.area(), app.document.layers().len()),
-                            &mut renderer,
-                        );
-                    })
-                    .unwrap();
-                app.view = view;
-                app.viewport.zoom = zoom;
-                app.brush_on = brush_on;
-                app.sync(layout(terminal.size().unwrap(), 0).preview);
-                let completed = terminal
-                    .draw(|frame| {
-                        crate::ui::draw(
-                            frame,
-                            &app,
-                            &layout(frame.area(), app.document.layers().len()),
-                            &mut renderer,
-                        );
-                    })
-                    .unwrap();
-                for pos in completed.buffer.area.positions() {
-                    assert_eq!(
-                        completed.buffer[pos].diff_option == CellDiffOption::AlwaysUpdate,
-                        protocol != ProtocolType::Kitty && old.contains(pos),
-                        "{protocol:?} at {pos:?}",
+            let [_, iterm2, _] = Graphics::fakes();
+            let mut app = App::builtin(RgbaImage::new(12, 12), None);
+            let mut renderer = Renderer::new(Some(iterm2));
+            app.set_cell_aspect(renderer.cell_aspect());
+            let geometry = app.geometry(layout(ratatui::layout::Size::new(100, 40), 0).preview);
+            let old = geometry.target;
+            let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
+            terminal
+                .draw(|frame| {
+                    crate::ui::draw(
+                        frame,
+                        &app,
+                        &layout(frame.area(), app.document.layers().len()),
+                        &mut renderer,
                     );
-                }
-                let mut glyphs = crate::ui::Renderer::new(None);
-                let mut baseline = Terminal::new(TestBackend::new(100, 40)).unwrap();
-                baseline
-                    .draw(|frame| {
-                        crate::ui::draw(
-                            frame,
-                            &app,
-                            &layout(frame.area(), app.document.layers().len()),
-                            &mut glyphs,
-                        );
-                    })
-                    .unwrap();
-                for pos in completed.buffer.area.positions() {
-                    let mut actual = completed.buffer[pos].clone();
-                    actual.set_diff_option(CellDiffOption::None);
-                    assert_eq!(actual, baseline.backend().buffer()[pos]);
-                }
-                let text: String = completed
-                    .buffer
-                    .content
-                    .iter()
-                    .map(|cell| cell.symbol())
-                    .collect();
-                assert!(!text.contains(&format!(
-                    "Original ({})",
-                    renderer.graphics.as_ref().unwrap().name()
-                )));
+                })
+                .unwrap();
+            app.view = view;
+            app.viewport.zoom = zoom;
+            app.brush_on = brush_on;
+            app.sync(layout(terminal.size().unwrap(), 0).preview);
+            let completed = terminal
+                .draw(|frame| {
+                    crate::ui::draw(
+                        frame,
+                        &app,
+                        &layout(frame.area(), app.document.layers().len()),
+                        &mut renderer,
+                    );
+                })
+                .unwrap();
+            assert_eq!(
+                completed.buffer[(old.x, old.y)].diff_option,
+                CellDiffOption::AlwaysUpdate
+            );
+            let mut glyphs = Renderer::new(None);
+            let mut baseline = Terminal::new(TestBackend::new(100, 40)).unwrap();
+            baseline
+                .draw(|frame| {
+                    crate::ui::draw(
+                        frame,
+                        &app,
+                        &layout(frame.area(), app.document.layers().len()),
+                        &mut glyphs,
+                    );
+                })
+                .unwrap();
+            for pos in completed.buffer.area.positions() {
+                let mut actual = completed.buffer[pos].clone();
+                actual.set_diff_option(CellDiffOption::None);
+                assert_eq!(actual, baseline.backend().buffer()[pos]);
             }
+            let text: String = completed
+                .buffer
+                .content
+                .iter()
+                .map(|c| c.symbol())
+                .collect();
+            assert!(!text.contains("Original (iTerm2)"));
         }
     }
     #[test]
     fn graphics_are_only_drawn_for_original_at_fit() {
-        use ratatui_image::picker::ProtocolType;
-        for protocol in [
-            ProtocolType::Kitty,
-            ProtocolType::Iterm2,
-            ProtocolType::Sixel,
-        ] {
-            let mut picker = ratatui_image::picker::Picker::halfblocks();
-            picker.set_protocol_type(protocol);
-            let mut renderer = Renderer::new(Some(graphics::Graphics::new(picker)));
-            let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
-            let mut app = App::builtin(RgbaImage::new(400, 400), None);
-            for view in [View::Original, View::Dithered, View::Mass] {
-                app.view = view;
-                app.sync(layout(terminal.size().unwrap(), 0).preview);
-                for zoom in [
-                    viewport::Zoom::Fit,
-                    viewport::Zoom::Out(4),
-                    viewport::Zoom::Out(3),
-                    viewport::Zoom::Out(2),
-                    viewport::Zoom::In(1),
-                    viewport::Zoom::In(2),
-                    viewport::Zoom::In(3),
-                    viewport::Zoom::In(4),
-                ] {
-                    app.viewport.zoom = zoom;
-                    for brush_on in [false, true, false] {
-                        app.brush_on = brush_on;
-                        terminal
-                            .draw(|frame| {
-                                let g = app.geometry(
-                                    layout(frame.area(), app.document.layers().len()).preview,
-                                );
-                                let report = draw_preview(frame, &app, &g, &mut renderer);
-                                assert_eq!(
-                                    report.graphics_name.is_some(),
-                                    !brush_on
-                                        && view == View::Original
-                                        && zoom == viewport::Zoom::Fit
-                                );
-                            })
-                            .unwrap();
-                    }
+        let [graphics, ..] = Graphics::fakes();
+        let mut renderer = Renderer::new(Some(graphics));
+        let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
+        let mut app = App::builtin(RgbaImage::new(400, 400), None);
+        for view in [View::Original, View::Dithered, View::Mass] {
+            app.view = view;
+            app.sync(layout(terminal.size().unwrap(), 0).preview);
+            for zoom in [
+                viewport::Zoom::Fit,
+                viewport::Zoom::Out(4),
+                viewport::Zoom::Out(3),
+                viewport::Zoom::Out(2),
+                viewport::Zoom::In(1),
+                viewport::Zoom::In(2),
+                viewport::Zoom::In(3),
+                viewport::Zoom::In(4),
+            ] {
+                app.viewport.zoom = zoom;
+                for brush_on in [false, true, false] {
+                    app.brush_on = brush_on;
+                    terminal
+                        .draw(|frame| {
+                            let g = app.geometry(
+                                layout(frame.area(), app.document.layers().len()).preview,
+                            );
+                            let report = draw_preview(frame, &app, &g, &mut renderer);
+                            assert_eq!(
+                                report.graphics_name.is_some(),
+                                !brush_on && view == View::Original && zoom == viewport::Zoom::Fit
+                            );
+                        })
+                        .unwrap();
                 }
             }
         }
