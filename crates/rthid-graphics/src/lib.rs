@@ -10,16 +10,17 @@ use std::{
 use image::RgbaImage;
 use ratatui::{
     buffer::{Buffer, CellDiffOption},
-    layout::Rect,
-    widgets::StatefulWidget,
+    layout::{Rect, Size},
+    widgets::Widget,
 };
 use ratatui_image::{
-    Resize, StatefulImage,
+    Image, Resize,
+    errors::Errors,
     picker::{
         Capability, Picker, ProtocolType,
         cap_parser::{Parser, QueryStdioOptions},
     },
-    protocol::{StatefulProtocol, StatefulProtocolType, kitty::StatefulKitty},
+    protocol::{Protocol, kitty::Kitty},
 };
 
 /// Image renderer for one detected protocol. Keep one per process, since all instances share
@@ -38,8 +39,7 @@ pub struct Graphics {
 
 struct Encoded {
     key: u64,
-    target: Rect,
-    protocol: StatefulProtocol,
+    protocol: Protocol,
 }
 
 /// Fixed id ("rth" in ASCII) so each upload replaces the last image and exit can delete it.
@@ -169,22 +169,21 @@ impl Graphics {
         self.picker.protocol_type() == ProtocolType::Kitty
     }
 
-    fn encode(&self, image: RgbaImage) -> StatefulProtocol {
+    fn encode(&self, image: RgbaImage, size: Size) -> Result<Protocol, Errors> {
         if self.kitty() {
-            StatefulProtocol::new(
+            Kitty::new(
                 image.into(),
-                self.picker.font_size(),
-                None,
-                StatefulProtocolType::Kitty(StatefulKitty::new(
-                    KITTY_IMAGE_ID,
-                    self.picker.tmux_detected(),
-                    self.picker
-                        .capabilities()
-                        .contains(&Capability::KittyCompression),
-                )),
+                size,
+                KITTY_IMAGE_ID,
+                self.picker.tmux_detected(),
+                self.picker
+                    .capabilities()
+                    .contains(&Capability::KittyCompression),
             )
+            .map(Protocol::Kitty)
         } else {
-            self.picker.new_resize_protocol(image.into())
+            self.picker
+                .new_protocol(image.into(), size, Resize::Fit(None))
         }
     }
 
@@ -193,14 +192,15 @@ impl Graphics {
     /// the pixels change.
     #[must_use]
     pub fn show(&mut self, buf: &mut Buffer, key: u64, target: Rect, image: &RgbaImage) -> bool {
-        if target.is_empty() {
+        if target.intersection(buf.area).is_empty() {
             self.hide(buf);
             return false;
         }
+        // A move changes only placement. Including x or y here would re-encode the same pixels.
         if !self
             .cache
             .as_ref()
-            .is_some_and(|c| c.key == key && c.target == target)
+            .is_some_and(|c| c.key == key && c.protocol.size() == target.as_size())
         {
             self.cache = None;
             self.error = None;
@@ -210,28 +210,24 @@ impl Graphics {
                 self.hide(buf);
                 return false;
             }
-            self.cache = Some(Encoded {
-                key,
-                target,
-                protocol: self.encode(fitted),
-            });
+            let protocol = match self.encode(fitted, target.as_size()) {
+                Ok(protocol) => protocol,
+                Err(error) => {
+                    self.hide(buf);
+                    self.error = Some(error.to_string());
+                    return false;
+                }
+            };
+            self.cache = Some(Encoded { key, protocol });
             #[cfg(test)]
             {
                 self.builds += 1;
             }
         }
         self.repaint_previous(Some(target), buf);
-        let cached = self.cache.as_mut().expect("nonempty image has a protocol");
-        StatefulWidget::render(
-            StatefulImage::new().resize(Resize::Fit(None)),
-            target,
-            buf,
-            &mut cached.protocol,
-        );
-        if let Some(result) = cached.protocol.last_encoding_result() {
-            self.error = result.err().map(|error| error.to_string());
-        }
-        self.error.is_none()
+        let cached = self.cache.as_ref().expect("nonempty image has a protocol");
+        Image::new(&cached.protocol).render(target, buf);
+        true
     }
 
     /// Call on every frame without [`Self::show`] so a previous iTerm2 or Sixel image is erased.
@@ -274,13 +270,14 @@ mod tests {
     }
 
     #[test]
-    fn cache_tracks_key_and_target() {
+    fn cache_tracks_key_and_size() {
         let mut graphics = Graphics::fake(ProtocolType::Iterm2);
         let mut buf = Buffer::empty(Rect::new(0, 0, 100, 40));
         let image = RgbaImage::new(120, 120);
         let a = Rect::new(1, 4, 69, 30);
         let b = Rect::new(1, 4, 59, 26);
-        for (key, target, builds) in [(1, a, 1), (1, a, 1), (2, a, 2), (2, b, 3), (2, b, 3)] {
+        let moved = Rect::new(2, 3, a.width, a.height);
+        for (key, target, builds) in [(1, a, 1), (1, moved, 1), (2, a, 2), (2, b, 3), (2, b, 3)] {
             assert!(graphics.show(&mut buf, key, target, &image));
             assert_eq!(graphics.builds, builds);
         }
@@ -291,6 +288,22 @@ mod tests {
                 .all(|p| buf[p].diff_option == CellDiffOption::AlwaysUpdate)
         );
         assert_eq!(graphics.builds, 3);
+    }
+
+    #[test]
+    fn kitty_uploads_on_first_visible_placement_and_reuses_it_after_a_move() {
+        let mut graphics = Graphics::fake(ProtocolType::Kitty);
+        let area = Rect::new(0, 0, 5, 1);
+        let image = RgbaImage::new(3, 2);
+        let mut buf = Buffer::empty(area);
+        assert!(!graphics.show(&mut buf, 1, Rect::new(5, 0, 2, 1), &image));
+        for (x, uploads) in [(0, true), (1, false)] {
+            let mut buf = Buffer::empty(area);
+            assert!(graphics.show(&mut buf, 1, Rect::new(x, 0, 2, 1), &image));
+            let symbol = buf[(x, 0)].symbol();
+            assert_eq!(symbol.contains("\x1b_G"), uploads);
+            assert!(symbol.contains('\u{10eeee}'));
+        }
     }
 
     #[test]
@@ -306,6 +319,7 @@ mod tests {
             let mut graphics = Graphics::fake(protocol);
             for target in [
                 Some(Rect::new(0, 6, 2, 1)),
+                Some(Rect::new(3, 1, old.width, old.height)),
                 Some(old),
                 None,
                 Some(Rect::default()),
@@ -330,6 +344,7 @@ mod tests {
                                 && protocol != ProtocolType::Kitty
                                 && placement != Some(old)
                                 && old.contains(pos)
+                                && !placement.is_some_and(|r| r.contains(pos))
                         );
                     }
                 }

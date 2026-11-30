@@ -8,5 +8,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - Detection of Kitty, iTerm2 and Sixel support
-- Fitted image rendering into a ratatui buffer, cached per key and target
+- Fitted image rendering into a ratatui buffer, cached per key and target size
+  so a move reuses the encoded image
 - Fake renderers for tests behind the `test-util` feature

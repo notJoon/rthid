@@ -1,5 +1,5 @@
 use image::{
-    RgbaImage,
+    GenericImage, GenericImageView, RgbaImage,
     imageops::{self, FilterType},
 };
 use ratatui::layout::Rect;
@@ -13,29 +13,45 @@ pub(super) fn fit_opaque(image: &RgbaImage, target: Rect, font: (u16, u16)) -> R
     }
     let (cw, ch) = (target.width, target.height);
     let (pw, ph) = (u32::from(cw) * fw, u32::from(ch) * fh);
-    let filter = if pw < w || ph < h {
-        FilterType::Triangle
-    } else {
-        FilterType::Nearest
-    };
     let scale = (f64::from(pw) / f64::from(w)).min(f64::from(ph) / f64::from(h));
     let rw = (f64::from(w) * scale).round().max(1.0) as u32;
     let rh = (f64::from(h) * scale).round().max(1.0) as u32;
-    let mut resized = imageops::resize(image, rw, rh, filter);
-    for pixel in resized.pixels_mut() {
-        pixel[3] = 255;
-    }
+    let resized = if scale > 1.0 {
+        upscale_opaque(image, rw, rh)
+    } else {
+        let mut resized = imageops::resize(image, rw, rh, FilterType::Triangle);
+        for pixel in resized.pixels_mut() {
+            pixel[3] = 255;
+        }
+        resized
+    };
     if resized.dimensions() == (pw, ph) {
         return resized;
     }
     let mut image = RgbaImage::new(pw, ph);
-    imageops::overlay(
-        &mut image,
-        &resized,
-        i64::from((pw - resized.width()) / 2),
-        i64::from((ph - resized.height()) / 2),
-    );
     image
+        .copy_from(&resized, (pw - rw) / 2, (ph - rh) / 2)
+        .expect("fitted image lies inside the target");
+    image
+}
+
+fn upscale_opaque(image: &RgbaImage, width: u32, height: u32) -> RgbaImage {
+    // Match imageops' nearest neighbor pixel centers without an intermediate float image.
+    let x_ratio = image.width() as f32 / width as f32;
+    let y_ratio = image.height() as f32 / height as f32;
+    // Every output row samples the same columns, so compute their indices once per fit.
+    let columns: Vec<_> = (0..width)
+        .map(|x| (((x as f32 + 0.5) * x_ratio) as u32).min(image.width() - 1))
+        .collect();
+    let mut result = image.buffer_with_dimensions(width, height);
+    for (y, row) in result.rows_mut().enumerate() {
+        let source_y = (((y as f32 + 0.5) * y_ratio) as u32).min(image.height() - 1);
+        for (pixel, &source_x) in row.zip(&columns) {
+            *pixel = *image.get_pixel(source_x, source_y);
+            pixel[3] = 255;
+        }
+    }
+    result
 }
 
 #[cfg(test)]
@@ -50,6 +66,18 @@ mod tests {
                 Rgba([0, 0, 255, 255])
             }
         })
+    }
+
+    #[test]
+    fn upscale_matches_nearest_at_fractional_pixel_centers() {
+        let source = RgbaImage::from_fn(7, 5, |x, y| Rgba([x as u8, y as u8, 80, 0]));
+        for (w, h) in [(8, 6), (14, 10), (19, 13), (37, 5)] {
+            let mut expected = imageops::resize(&source, w, h, FilterType::Nearest);
+            for pixel in expected.pixels_mut() {
+                pixel[3] = 255;
+            }
+            assert_eq!(upscale_opaque(&source, w, h), expected);
+        }
     }
 
     #[test]

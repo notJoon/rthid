@@ -9,7 +9,7 @@ run = "cargo run"
 run = "cargo test --workspace"
 
 [tasks.bench]
-run = "cargo bench -p rthid-dither -p rthid-render -p rthid-term"
+run = "cargo bench -p rthid-dither -p rthid-graphics -p rthid-render -p rthid-term --features rthid-graphics/test-util"
 
 [tasks.lint]
 run = ["cargo fmt --all --check", "cargo clippy --workspace --all-targets -- -D warnings"]

@@ -13,5 +13,13 @@ ratatui-image = { version = "11.1", default-features = false }
 # Protocol renderers for tests that never query the terminal.
 test-util = []
 
+[dev-dependencies]
+divan.workspace = true
+
+[[bench]]
+name = "show"
+harness = false
+required-features = ["test-util"]
+
 [lints]
 workspace = true
