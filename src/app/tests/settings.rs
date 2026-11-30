@@ -318,7 +318,7 @@ fn mass_toggle_builds_rgb_and_redraws_without_rebuilding_grid() {
         press(&mut app, KeyCode::Char('a'));
         assert_eq!(app.view, View::Dithered);
         press(&mut app, KeyCode::Char('a'));
-        app.open_image(PathBuf::from("next.png"), RgbaImage::new(20, 10));
+        app.open_image(PathBuf::from("next.png"), RgbaImage::new(20, 10), None);
         assert_eq!(
             (app.view, app.mass_return),
             (View::Original, View::Original)
@@ -344,7 +344,7 @@ fn image_grid_edits_use_the_loaded_source() {
     ] {
         let mut app = App::empty();
         if let Some((w, h)) = source {
-            app.open_image("source.png".into(), RgbaImage::new(w, h));
+            app.open_image("source.png".into(), RgbaImage::new(w, h), None);
         }
         app.settings.dot = 8;
         app.settings.margin = margin;
@@ -543,7 +543,7 @@ fn image_template_apply_uses_the_loaded_source() {
         };
         let mut app = App::empty();
         if let Some((w, h)) = source {
-            app.open_image("source.png".into(), RgbaImage::new(w, h));
+            app.open_image("source.png".into(), RgbaImage::new(w, h), None);
         }
         let settings = Settings {
             dot: 8,
@@ -583,7 +583,7 @@ fn oversized_loaded_image_reports_the_limit_until_corrected() {
     let mut app = App::empty();
     app.settings.dot = 8;
     app.settings.margin = 400;
-    app.open_image("large.png".into(), RgbaImage::new(1024, 1024));
+    app.open_image("large.png".into(), RgbaImage::new(1024, 1024), None);
     assert!(app.grid_cache.has_source());
     assert_eq!(app.notice(), Some("grid exceeds four million dots"));
     press(&mut app, KeyCode::Down);

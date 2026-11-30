@@ -233,6 +233,8 @@ pub enum Opened {
         path: PathBuf,
         /// RGBA pixels after shrinking.
         image: RgbaImage,
+        /// Full-resolution pixels when the preview was shrunk.
+        original: Option<Arc<RgbaImage>>,
     },
     /// A directory selected instead of an image.
     Dir(Listing),
@@ -814,13 +816,15 @@ fn execute(
                 return listing(path).map(|listing| Outcome::Opened(Ok(Opened::Dir(listing))));
             }
             crate::image::check_not_source(path, &protect)?;
-            let image = crate::image::load_image(path).map_err(|error| match error {
-                image::ImageError::IoError(error) => Cause::Io(error),
-                error => Cause::Decode(error),
-            })?;
+            let (image, original) =
+                crate::image::load_with_original(path).map_err(|error| match error {
+                    image::ImageError::IoError(error) => Cause::Io(error),
+                    error => Cause::Decode(error),
+                })?;
             Ok(Outcome::Opened(Ok(Opened::Image {
                 path: path.clone(),
                 image,
+                original,
             })))
         }
         Job::Save { write, .. } => {

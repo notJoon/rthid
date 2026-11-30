@@ -202,7 +202,7 @@ fn empty_preview_ignores_navigation_but_keeps_panel_edits() {
         crate::settings::Card::from_id("business-landscape")
     );
     assert!(app.displayed().is_none());
-    app.open_image(PathBuf::from("first.png"), RgbaImage::new(20, 10));
+    app.open_image(PathBuf::from("first.png"), RgbaImage::new(20, 10), None);
     assert_eq!(app.grid_size(), (450, 250));
     assert!(app.displayed().is_some());
     assert_eq!(app.view, View::Original);

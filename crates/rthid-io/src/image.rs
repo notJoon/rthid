@@ -5,10 +5,10 @@ use std::{
     fs::{File, OpenOptions},
     io::{self, BufReader},
     path::Path,
+    sync::Arc,
 };
 
 // Sources are shrunk on load to bound dither work per keypress.
-// Offering a full resolution export would require keeping the unshrunk original.
 const MAX_SOURCE_SIDE: u32 = 1024;
 
 // Reject oversized sources before decoding can exhaust memory.
@@ -41,13 +41,32 @@ pub fn check_not_source(
 /// Loads preview RGBA pixels, shrinking images whose longest side exceeds 1024 pixels.
 ///
 /// Resizing preserves the aspect ratio and uses the Triangle filter. The result does not retain
-/// the original dimensions or full-resolution pixels; use an image decoder directly for those.
+/// the original dimensions or full-resolution pixels.
 /// Decoding rejects dimensions above 16384 pixels per side and requests a 256 MiB allocation
 /// limit from the decoder. Only regular files are accepted; Unix FIFOs are opened without blocking.
 ///
 /// # Errors
 /// Returns filesystem errors, unsupported format or decode errors, and image limit errors.
 pub fn load_image(path: &Path) -> Result<RgbaImage, image::ImageError> {
+    let source = decode(path)?;
+    Ok(preview(&source).unwrap_or_else(|| source.into_rgba8()))
+}
+
+/// Loads preview pixels and retains the original only when the preview was shrunk.
+///
+/// # Errors
+/// Returns the same errors as [`load_image`].
+pub fn load_with_original(
+    path: &Path,
+) -> Result<(RgbaImage, Option<Arc<RgbaImage>>), image::ImageError> {
+    let source = decode(path)?;
+    Ok(match preview(&source) {
+        Some(preview) => (preview, Some(Arc::new(source.into_rgba8()))),
+        None => (source.into_rgba8(), None),
+    })
+}
+
+fn decode(path: &Path) -> Result<image::DynamicImage, image::ImageError> {
     let file = open_regular(path)?;
     let mut reader = image::ImageReader::new(BufReader::new(file));
     if let Ok(format) = image::ImageFormat::from_path(path) {
@@ -59,17 +78,19 @@ pub fn load_image(path: &Path) -> Result<RgbaImage, image::ImageError> {
     limits.max_image_width = Some(MAX_DECODE_SIDE);
     limits.max_image_height = Some(MAX_DECODE_SIDE);
     reader.limits(limits);
-    let source = reader.decode()?;
-    Ok(if source.width().max(source.height()) > MAX_SOURCE_SIDE {
-        source.resize(
-            MAX_SOURCE_SIDE,
-            MAX_SOURCE_SIDE,
-            imageops::FilterType::Triangle,
-        )
-    } else {
+    reader.decode()
+}
+
+fn preview(source: &image::DynamicImage) -> Option<RgbaImage> {
+    (source.width().max(source.height()) > MAX_SOURCE_SIDE).then(|| {
         source
-    }
-    .to_rgba8())
+            .resize(
+                MAX_SOURCE_SIDE,
+                MAX_SOURCE_SIDE,
+                imageops::FilterType::Triangle,
+            )
+            .into_rgba8()
+    })
 }
 
 /// Opens a regular source file without blocking on Unix FIFOs.
@@ -104,6 +125,33 @@ pub fn open_regular(path: &Path) -> io::Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_keeps_the_original_only_above_the_preview_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gray16.png");
+        for width in [1024, 2048] {
+            let pixels = image::ImageBuffer::from_fn(width, 4, |x, y| {
+                image::Luma([((x * 127 + y * 61) % 65536) as u16])
+            });
+            let source = image::DynamicImage::ImageLuma16(pixels);
+            source.save(&path).unwrap();
+            let expected = if width > 1024 {
+                source
+                    .resize(1024, 1024, imageops::FilterType::Triangle)
+                    .to_rgba8()
+            } else {
+                source.to_rgba8()
+            };
+            let (preview, original) = load_with_original(&path).unwrap();
+            assert_eq!(preview, expected);
+            assert_eq!(load_image(&path).unwrap(), expected);
+            assert_eq!(
+                original.as_deref(),
+                (width > 1024).then(|| source.to_rgba8()).as_ref()
+            );
+        }
+    }
 
     #[test]
     #[cfg(unix)]

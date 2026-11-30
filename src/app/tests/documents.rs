@@ -18,6 +18,7 @@ fn edits_during_load_require_confirmation_for_sessions_and_images() {
                 }))
             } else {
                 IoOutcome::Opened(Ok(Opened::Image {
+                    original: None,
                     path: image,
                     image: RgbaImage::new(2, 3),
                 }))
@@ -48,7 +49,7 @@ fn opening_image_abandons_editor_draft_before_recording_saved_state() {
     assert!(matches!(app.modal, Some(Modal::Editor(_))));
     assert_ne!(app.settings.palette.name(), original.palette.name());
 
-    app.open_image("next.png".into(), RgbaImage::new(2, 3));
+    app.open_image("next.png".into(), RgbaImage::new(2, 3), None);
 
     assert_eq!(app.settings.palette, original.palette);
     assert!(!app.settings.flip);
@@ -73,7 +74,7 @@ fn opening_image_restores_editor_below_confirmation() {
     assert_ne!(app.settings.palette.name(), original.palette.name());
     app.confirm(Confirm::new("x"), Effect::Quit);
 
-    app.open_image("next.png".into(), RgbaImage::new(2, 3));
+    app.open_image("next.png".into(), RgbaImage::new(2, 3), None);
 
     assert_eq!(app.settings.palette, original.palette);
     assert!(app.modal.is_none());
@@ -96,6 +97,7 @@ fn editor_draft_during_load_is_discarded_only_when_open_is_accepted() {
         app.complete(done(
             &app,
             IoOutcome::Opened(Ok(Opened::Image {
+                original: None,
                 path: "next.png".into(),
                 image: RgbaImage::new(2, 3),
             })),
@@ -144,7 +146,7 @@ fn exempt_preset_dialog_stays_open_when_another_image_opens() {
     press(&mut app, KeyCode::Char('P'));
     assert!(matches!(app.modal, Some(Modal::Presets { .. })));
 
-    app.open_image("next.png".into(), RgbaImage::new(2, 3));
+    app.open_image("next.png".into(), RgbaImage::new(2, 3), None);
 
     assert!(matches!(app.modal, Some(Modal::Presets { .. })));
     assert_ne!(
@@ -157,10 +159,10 @@ fn exempt_preset_dialog_stays_open_when_another_image_opens() {
 fn late_save_failure_is_reported_for_a_different_document() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = App::builtin(RgbaImage::new(2, 3), None);
-    app.open_image(temp.path().join("test.png"), RgbaImage::new(2, 3));
+    app.open_image(temp.path().join("test.png"), RgbaImage::new(2, 3), None);
     ctrl(&mut app, 's');
     let tag = app.take_jobs().pop().unwrap().1;
-    app.open_image(temp.path().join("other.png"), RgbaImage::new(1, 1));
+    app.open_image(temp.path().join("other.png"), RgbaImage::new(1, 1), None);
     assert!(app.complete(session_completion(tag, Path::new("photo.rthid"), false)));
     assert!(app.notice().unwrap().contains("injected save failure"));
     assert!(app.session.is_none());
@@ -173,7 +175,7 @@ fn session_overwrite_confirmation_closes_when_another_document_opens() {
     let source = temp.path().join("photo.png");
     let target = temp.path().join("photo.rthid");
     let mut app = App::builtin(RgbaImage::new(2, 3), None);
-    app.open_image(source, RgbaImage::new(2, 3));
+    app.open_image(source, RgbaImage::new(2, 3), None);
     session::write(&target, snapshot(&app)).unwrap();
     let manifest = std::fs::read(target.join("manifest.toml")).unwrap();
 
@@ -182,6 +184,7 @@ fn session_overwrite_confirmation_closes_when_another_document_opens() {
     let open = done(
         &app,
         IoOutcome::Opened(Ok(Opened::Image {
+            original: None,
             path: next,
             image: RgbaImage::new(4, 5),
         })),
@@ -290,6 +293,7 @@ fn late_listing() -> IoOutcome {
 
 fn late_image() -> IoOutcome {
     IoOutcome::Opened(Ok(Opened::Image {
+        original: None,
         path: "late.png".into(),
         image: RgbaImage::new(2, 3),
     }))
@@ -380,6 +384,7 @@ fn reverted_grid_resize_keeps_saved_and_open_snapshots_equal() {
     app.complete(done(
         &app,
         IoOutcome::Opened(Ok(Opened::Image {
+            original: None,
             path: "next.png".into(),
             image: RgbaImage::new(1, 1),
         })),
@@ -393,7 +398,7 @@ fn pending_save_for_old_document() -> (App, PathBuf, u64) {
     let root = temp.keep();
     let source = root.join("photo.png");
     let mut app = App::builtin(RgbaImage::new(2, 3), None);
-    app.open_image(source.clone(), RgbaImage::new(2, 3));
+    app.open_image(source.clone(), RgbaImage::new(2, 3), None);
     ctrl(&mut app, 's');
     let (job, tag) = app.take_jobs().pop().unwrap();
     let Job::Save { dir, write } = job else {
@@ -407,7 +412,7 @@ fn pending_save_for_old_document() -> (App, PathBuf, u64) {
 fn pending_save_for_old_document_does_not_modify_new_document() {
     let (mut app, _, _) = pending_save_for_old_document();
 
-    app.open_image("next.png".into(), RgbaImage::new(2, 3));
+    app.open_image("next.png".into(), RgbaImage::new(2, 3), None);
 
     assert!(!app.modified());
 }
@@ -415,7 +420,7 @@ fn pending_save_for_old_document_does_not_modify_new_document() {
 #[test]
 fn pending_save_for_old_document_does_not_block_new_document_save() {
     let (mut app, source, _) = pending_save_for_old_document();
-    app.open_image(source, RgbaImage::new(2, 3));
+    app.open_image(source, RgbaImage::new(2, 3), None);
 
     ctrl(&mut app, 's');
 
@@ -431,7 +436,7 @@ fn superseded_old_document_save_failure_does_not_make_new_document_uncertain() {
     let Job::Save { dir, .. } = job else {
         panic!("expected save")
     };
-    app.open_image("next.png".into(), RgbaImage::new(2, 3));
+    app.open_image("next.png".into(), RgbaImage::new(2, 3), None);
 
     app.complete(session_completion(tag, &dir, false));
 

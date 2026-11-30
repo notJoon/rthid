@@ -32,6 +32,10 @@ struct Run {
 
 impl Run {
     fn spawn(home: &Path, image: &Path) -> Self {
+        Self::spawn_with_args(home, image, &[])
+    }
+
+    fn spawn_with_args(home: &Path, image: &Path, args: &[&std::ffi::OsStr]) -> Self {
         let pair = native_pty_system()
             .openpty(size(100, 30))
             .expect("open pseudo terminal");
@@ -50,6 +54,7 @@ impl Run {
             image.as_os_str(),
         ]);
 
+        command.args(args);
         let mut reader = pair.master.try_clone_reader().expect("clone pty reader");
         let writer = pair.master.take_writer().expect("take pty writer");
         let child = pair.slave.spawn_command(command).expect("spawn rthid");
@@ -327,6 +332,41 @@ fn sessions_save_restore_from_cli_and_flush_at_quit() {
     run.quit();
     assert!(run.wait_for_exit().success());
     assert_eq!(std::fs::read(&source).unwrap(), source_bytes);
+}
+
+#[test]
+fn cli_protects_the_source_from_a_directory_png_destination() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("photo.png");
+    image::RgbaImage::new(8, 12).save(&source).unwrap();
+    let before = std::fs::read(&source).unwrap();
+    let args = [
+        "--preview-png".as_ref(),
+        dir.path().as_os_str(),
+        "--dpi".as_ref(),
+        "600".as_ref(),
+    ];
+    let mut run = Run::spawn_with_args(dir.path(), &source, &args);
+    run.wait_for_screen("Dots 8x12 ");
+    run.quit();
+    assert!(run.wait_for_exit().success());
+    let png = dir.path().join("photo-image-600dpi.png");
+    assert_eq!(image::image_dimensions(&png).unwrap(), (38, 57));
+
+    std::fs::remove_file(&png).unwrap();
+    std::os::unix::fs::symlink(&source, png).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_rthid"))
+        .arg(&source)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("is the source image and cannot be overwritten"),
+        "{error}"
+    );
+    assert_eq!(std::fs::read(source).unwrap(), before);
 }
 
 #[test]

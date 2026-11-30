@@ -1,6 +1,8 @@
 //! rthid previews dithering of an image in the terminal.
 //!
-//! The source is loaded and shrunk once. `grid::GridCache` places it inside
+//! The editor uses a preview capped at 1024 pixels per side. Sized-card PNG exports
+//! sample the original in the worker when placement exceeds the preview resolution.
+//! `grid::GridCache` places the preview inside
 //! the grid and, when Dithered or a companion PNG needs it, dithers the grid
 //! into palette indices. `app::App` holds `settings::Settings` and the
 //! `viewport::Viewport`. `ui::draw` turns them into a frame through `cells` (cell glyphs) or `rthid_graphics`
@@ -19,6 +21,7 @@
 //! - Approximate: some sampled cell used more than two palette colors, so
 //!   the extra samples took the nearer kept color.
 //! - Companion PNG: the optional `--preview-png` file, rewritten after each new dither.
+//!   A directory destination uses the startup source stem, card ID and optional DPI.
 //! - Mass SVG: the optional `--mass-svg` analysis sheet, rewritten after each mass build.
 
 /// Interactive state and input handling.
@@ -66,7 +69,7 @@ use std::{
 use clap::{Parser, ValueEnum};
 use ratatui::crossterm::event::{self, Event};
 use rthid_io::{
-    image::{check_not_source, load_image},
+    image::{check_not_source, load_with_original},
     io::{Done, IO, Outcome},
 };
 use rthid_term::{BufferedTerminal, SessionOptions, run_terminal_with_options, synchronized_draw};
@@ -78,7 +81,8 @@ use crate::{app::App, cells::Glyphs, ui::Renderer};
 struct Args {
     /// Source image or session directory to preview.
     image: Option<PathBuf>,
-    /// Save the dithered preview to a PNG file.
+    /// Write a companion PNG to a file or existing directory. Directories use
+    /// `<source>-<startup-card>[-<N>dpi].png`.
     #[arg(long, value_name = "PATH")]
     preview_png: Option<PathBuf>,
     /// Save the mass study analysis sheet to an SVG file.
@@ -190,6 +194,27 @@ fn resolve(path: &Path) -> Option<PathBuf> {
     })
 }
 
+fn preview_path(
+    path: PathBuf,
+    source: Option<&Path>,
+    card: settings::Card,
+    dpi: Option<u32>,
+) -> PathBuf {
+    if !path.is_dir() {
+        return path;
+    }
+    let mut name = source
+        .and_then(Path::file_stem)
+        .unwrap_or("untitled".as_ref())
+        .to_os_string();
+    name.push(format!("-{}", card.id));
+    if let Some(dpi) = dpi {
+        name.push(format!("-{dpi}dpi"));
+    }
+    name.push(".png");
+    path.join(name)
+}
+
 fn run() -> io::Result<()> {
     let Args {
         image: path,
@@ -206,12 +231,41 @@ fn run() -> io::Result<()> {
         CliGlyphs::Sextant => Glyphs::Sextant,
         CliGlyphs::Quadrant => Glyphs::Quadrant,
     });
+    let mut debug_log = std::env::var_os("RTHID_DEBUG_LOG")
+        .map(|path| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+        })
+        .transpose()?;
+    let routed = path.as_deref().and_then(session::route);
+    let restored = routed
+        .as_deref()
+        .map(|dir| {
+            let started = Instant::now();
+            let session = session::read(dir);
+            log_timing(
+                &mut debug_log.as_mut(),
+                "decode",
+                started.elapsed(),
+                Some(dir),
+            )?;
+            session.map_err(|error| {
+                io::Error::other(format!("Could not load {}: {error}", dir.display()))
+            })
+        })
+        .transpose()?;
+    let card = restored
+        .as_ref()
+        .map_or(settings::CARDS[0], |session| session.settings.card);
+    let preview_png =
+        preview_png.map(|png| preview_path(png, routed.as_deref().or(path.as_deref()), card, dpi));
+    let protected: Vec<_> = preview_png.iter().chain(&mass_svg).collect();
+    if let (Some(dir), Some(session)) = (&routed, &restored) {
+        session::check_destinations(dir, session, &protected)?;
+    }
     if let Some(path) = &path {
-        let protected: Vec<&Path> = preview_png
-            .iter()
-            .chain(&mass_svg)
-            .map(PathBuf::as_path)
-            .collect();
         check_not_source(path, &protected).map_err(|cause| {
             io::Error::new(io::ErrorKind::InvalidInput, format!("export path: {cause}"))
         })?;
@@ -224,59 +278,32 @@ fn run() -> io::Result<()> {
             "--preview-png and --mass-svg must use different paths",
         ));
     }
-    let mut debug_log = std::env::var_os("RTHID_DEBUG_LOG")
-        .map(|path| {
-            std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-        })
-        .transpose()?;
-    let mut restored = None;
-    let source = if let Some(path) = path {
-        let routed = session::route(&path);
-        let path = routed.as_ref().unwrap_or(&path);
+    let source = if let Some(path) = path.filter(|_| restored.is_none()) {
         let started = Instant::now();
-        let image = if routed.is_some() {
-            session::load(
-                path,
-                &preview_png.iter().chain(&mass_svg).collect::<Vec<_>>(),
-            )
-            .map(|session| {
-                let image = session.source.clone();
-                restored = Some((path.to_path_buf(), session));
-                image
-            })
-            .map_err(image::ImageError::IoError)
-        } else {
-            load_image(path)
-        };
+        let image = load_with_original(&path);
         log_timing(
             &mut debug_log.as_mut(),
             "decode",
             started.elapsed(),
-            Some(path),
+            Some(&path),
         )?;
         let image = image.unwrap_or_else(|error| {
             eprintln!("Could not load {}: {error}", path.display());
             std::process::exit(1);
         });
-        Some((path.to_path_buf(), image))
+        Some((path, image))
     } else {
         None
     };
     let config_path = store::config_path(config);
     let loaded = store::load_or_builtin(config_path.as_deref());
-    let mut app = App::new(
-        if restored.is_some() { None } else { source },
-        preview_png.clone(),
-        mass_svg.clone(),
-        dpi,
-        loaded,
-    );
+    let mut app = App::new(None, preview_png, mass_svg, dpi, loaded);
     let term_program = std::env::var("TERM_PROGRAM").ok();
     app.glyphs = glyphs.unwrap_or_else(|| Glyphs::for_terminal(term_program.as_deref()));
-    if let Some((path, session)) = restored {
+    if let Some((path, (image, original))) = source {
+        app.open_image(path, image, original);
+    }
+    if let Some((path, session)) = routed.zip(restored) {
         app.open_session(path, session);
     }
     apply_mass_flags(&mut app, mass_tones, mass_invert);
@@ -515,6 +542,7 @@ mod tests {
                 entries: vec![],
             })),
             Outcome::Opened(Ok(Opened::Image {
+                original: None,
                 path: path.clone(),
                 image: image::RgbaImage::new(1, 1),
             })),
@@ -590,6 +618,25 @@ mod tests {
         for dpi in ["0", "4801", "-1", "1.5", "abc", "4294967296"] {
             assert!(
                 Args::try_parse_from(["rthid", "--preview-png", "out.png", "--dpi", dpi]).is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn directory_png_names_use_the_source_stem_card_and_optional_dpi() {
+        let dir = tempfile::tempdir().unwrap();
+        for (dpi, name) in [
+            (None, "photo.scan-business-portrait.png"),
+            (Some(600), "photo.scan-business-portrait-600dpi.png"),
+        ] {
+            assert_eq!(
+                preview_path(
+                    dir.path().into(),
+                    Some(Path::new("photo.scan.tif")),
+                    settings::BUSINESS_CARD,
+                    dpi
+                ),
+                dir.path().join(name)
             );
         }
     }

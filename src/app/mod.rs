@@ -30,6 +30,7 @@ use rthid_io::{
 use rthid_widgets::{Confirm, ListPicker, Outcome, Outline, Row};
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -427,7 +428,7 @@ impl App {
             quit: false,
         };
         if let Some((path, image)) = source {
-            app.open_image(path, image);
+            app.open_image(path, image, None);
         }
         app
     }
@@ -485,17 +486,27 @@ impl App {
         self.grid_cache
             .source
             .as_ref()
-            .map_or((1, 1), RgbaImage::dimensions)
+            .map_or((1, 1), |source| source.dimensions())
     }
 
     /// Replaces the source and resets image composition and preview navigation.
-    pub fn open_image(&mut self, path: PathBuf, image: RgbaImage) {
-        self.set_image(path, image);
+    pub fn open_image(
+        &mut self,
+        path: PathBuf,
+        image: RgbaImage,
+        original: Option<Arc<RgbaImage>>,
+    ) {
+        self.set_image(path, image.into(), original);
         self.refresh(false);
         self.record_saved();
     }
 
-    fn set_image(&mut self, path: PathBuf, image: RgbaImage) {
+    fn set_image(
+        &mut self,
+        path: PathBuf,
+        image: Arc<RgbaImage>,
+        original: Option<Arc<RgbaImage>>,
+    ) {
         if let Some(original) = self.modal.as_ref().and_then(Modal::editor_original) {
             self.settings = original.clone();
         }
@@ -517,6 +528,9 @@ impl App {
         self.layers.invalidate();
         self.layers.select(row);
         self.grid_cache.set_source(image);
+        if let Some(export) = &mut self.export {
+            export.original = original;
+        }
         self.viewport = Viewport::default();
         self.last_drag = None;
         self.settings.reset_composition();
@@ -557,7 +571,7 @@ impl App {
             .layers
             .selected(self.document.layers().len())
             .unwrap_or(0);
-        self.set_image(session.source_path, session.source);
+        self.set_image(session.source_path, session.source, None);
         self.document = session.document;
         self.layers.select(row);
         self.settings = session.settings;
@@ -909,7 +923,11 @@ impl App {
                     self.set_notice(io_notice(&error));
                 }
             },
-            IoOutcome::Opened(Ok(Opened::Image { path, image })) => self.open_image(path, image),
+            IoOutcome::Opened(Ok(Opened::Image {
+                path,
+                image,
+                original,
+            })) => self.open_image(path, image, original),
             _ => unreachable!("only successful document loads can be accepted"),
         }
     }
@@ -1100,21 +1118,17 @@ impl App {
             &self.mass,
             &tones,
         );
-        let source = self.source_size();
-        if self.grid_cache.placement(&self.settings).is_some()
+        if let Some(placement) = self.grid_cache.placement(&self.settings)
             && let Some(export) = &mut self.export
-        {
-            let (w, h) = self.grid_cache.grid().expect("processed grid").dimensions();
-            if let Some(job) = export.sync(
-                self.grid_cache.dithered().expect("dithered grid"),
-                w,
-                h,
+            && let Some(job) = export.sync(
+                &self.grid_cache,
+                &self.document,
                 &self.settings,
-                source,
+                placement,
                 changed,
-            ) {
-                self.outbox.push((job, 0));
-            }
+            )
+        {
+            self.outbox.push((job, 0));
         }
         if let Some(export) = &mut self.mass_export {
             let version = self.grid_cache.mass_version();

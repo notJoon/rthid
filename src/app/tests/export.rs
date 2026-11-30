@@ -1,6 +1,65 @@
 use super::*;
 
 #[test]
+fn sized_export_samples_original_detail_and_preview_coordinate_exposure() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("stripes.png");
+    RgbaImage::from_fn(2048, 16, |x, _| {
+        let value = if x % 2 == 0 { 0 } else { 255 };
+        image::Rgba([value, value, value, 255])
+    })
+    .save(&path)
+    .unwrap();
+    let (preview, original) = rthid_io::image::load_with_original(&path).unwrap();
+    assert_eq!(preview.dimensions(), (1024, 8));
+    let make_app = |original| {
+        let mut app = App::new(None, Some("out.png".into()), None, None, Loaded::default());
+        app.settings = Settings::for_pixels(1024, 8);
+        app.open_image(path.clone(), preview.clone(), original);
+        app
+    };
+    let mut full = make_app(original);
+    let mut small = make_app(None);
+    let png = |app: &mut App| encoded_bytes(jobs(app).pop().unwrap()).1;
+    assert_eq!(png(&mut full), png(&mut small));
+    for app in [&mut full, &mut small] {
+        app.settings.zoom = 200;
+        app.refresh(false);
+    }
+    let detail = png(&mut full);
+    let fallback = png(&mut small);
+    assert!(detail != fallback);
+    let before = image::load_from_memory(&detail).unwrap().to_rgba8();
+    let layer = full.document.add_layer("Burn".into());
+    full.document
+        .paint(layer, |map| map.add(400, 3, -16 * crate::document::STOP));
+    full.refresh(false);
+    let after = encoded_export(jobs(&mut full).pop().unwrap()).1;
+    // Original (801, 6) is inside the dab. Placement crops (512, 4) and PNG scale is two.
+    assert_eq!(before.get_pixel(578, 4)[0], 255);
+    assert_eq!(after.get_pixel(578, 4)[0], 0);
+    assert_eq!(after.get_pixel(582, 4)[0], 255);
+    assert_eq!(after.get_pixel(578, 8)[0], 255);
+    full.document.target_mut().unwrap().name = "Renamed".into();
+    full.refresh(false);
+    assert!(jobs(&mut full).is_empty());
+
+    // The preview rounds this extra exposure to the same pixel value.
+    let version = full.grid_cache.grid_version();
+    full.document.paint(layer, |map| map.add(401, 3, 1));
+    full.refresh(false);
+    assert_eq!(full.grid_cache.grid_version(), version);
+    assert_eq!(jobs(&mut full).len(), 1);
+
+    full.document.set_visible(layer, false);
+    full.refresh(false);
+    assert_eq!(png(&mut full), detail);
+    full.settings.card = crate::settings::CARDS[0];
+    full.refresh(false);
+    assert_eq!(png(&mut full), fallback);
+}
+
+#[test]
 fn image_export_updates_for_dot_size_and_rotation() {
     let mut app = App::new(
         Some(("test.png".into(), RgbaImage::new(30, 20))),
@@ -65,7 +124,7 @@ fn export_size_snapshots_use_preview_or_physical_dimensions() {
             Loaded::default(),
         );
         app.settings.card = BUSINESS_CARD;
-        app.open_image("test.png".into(), RgbaImage::new(4, 4));
+        app.open_image("test.png".into(), RgbaImage::new(4, 4), None);
         let job = jobs(&mut app).pop().unwrap();
         app.settings.bleed = 3;
         assert_eq!(encoded_export(job).1.dimensions(), expected);
@@ -92,7 +151,7 @@ fn oversized_png_is_reported_before_submission() {
         Loaded::default(),
     );
     app.settings.card = crate::settings::Card::from_id("postcard");
-    app.open_image("test.png".into(), RgbaImage::new(4, 4));
+    app.open_image("test.png".into(), RgbaImage::new(4, 4), None);
     assert!(jobs(&mut app).is_empty());
     assert_eq!(
         app.export_status(),
@@ -126,7 +185,7 @@ fn failed_mass_svg_app() -> (App, PathBuf) {
     let path = PathBuf::from("mass.svg");
     let mut app = App::new(None, None, Some(path.clone()), None, Loaded::default());
     app.mass.sigma = -1.0;
-    app.open_image("test.png".into(), RgbaImage::new(8, 6));
+    app.open_image("test.png".into(), RgbaImage::new(8, 6), None);
     (app, path)
 }
 
@@ -282,7 +341,7 @@ fn open_image_resets_navigation_and_rewrites_companion() {
         minimap: false,
     });
     let path = PathBuf::from("replacement.png");
-    app.open_image(path.clone(), RgbaImage::new(3, 5));
+    app.open_image(path.clone(), RgbaImage::new(3, 5), None);
     assert_eq!(app.source_path(), Some(path.as_path()));
     assert_eq!(app.viewport.zoom, Zoom::Fit);
     assert_eq!((app.viewport.x, app.viewport.y), (0, 0));

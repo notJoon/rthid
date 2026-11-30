@@ -11,6 +11,7 @@ use rthid_dither::{
     dither::{self, Options, PaletteColor},
     mass::{self, MassError, MassOptions},
 };
+use std::sync::Arc;
 
 /// Placement and source composition used to build the card grid.
 #[derive(PartialEq)]
@@ -53,9 +54,10 @@ pub(crate) struct MassBuild {
 #[derive(Default)]
 pub struct GridCache {
     /// Loaded image before scaling and rotation.
-    pub(crate) source: Option<RgbaImage>,
+    pub(crate) source: Option<Arc<RgbaImage>>,
     /// Source with visible exposure layers applied, keyed by content revision.
     composed: Option<RgbaImage>,
+    /// Document revision used by the latest refresh.
     composed_revision: Option<Revision>,
     composed_generation: u64,
     /// Composed card image cache.
@@ -73,8 +75,8 @@ impl GridCache {
     }
 
     /// Replaces the image and invalidates all caches without resetting versions.
-    pub fn set_source(&mut self, image: RgbaImage) {
-        self.source = Some(image);
+    pub fn set_source(&mut self, image: impl Into<Arc<RgbaImage>>) {
+        self.source = Some(image.into());
         self.composed = None;
         self.composed_revision = None;
         self.grid.clear();
@@ -119,31 +121,7 @@ impl GridCache {
                 placement,
                 composed: self.composed.as_ref().map(|_| self.composed_generation),
             },
-            || {
-                let mut grid =
-                    RgbaImage::from_pixel(placement.width, placement.height, image::Rgba([255; 4]));
-                if placement.aw > 0 {
-                    let mut rotated = placement.rotation.apply(source.clone());
-                    if placement.flip {
-                        imageops::flip_horizontal_in_place(&mut rotated);
-                    }
-                    let (x0, y0, x1, y1) = placement.covered();
-                    let left = (i64::from(x0) - placement.x) as u32;
-                    let top = (i64::from(y0) - placement.y) as u32;
-                    let resized = resize_region(
-                        &rotated,
-                        (placement.sw, placement.sh),
-                        (left, top, x1 - x0, y1 - y0),
-                    );
-                    imageops::replace(
-                        &mut grid,
-                        &resized,
-                        i64::from(placement.inset + x0),
-                        i64::from(placement.inset + y0),
-                    );
-                }
-                grid
-            },
+            || placed_grid(source, placement),
         );
         let grid = self.grid.get().expect("processed grid");
         let (w, h) = grid.dimensions();
@@ -184,35 +162,7 @@ impl GridCache {
                 grid: version,
                 options: options.clone(),
             },
-            || {
-                let paper = (options.palette.len() - 1) as u8;
-                let mut indices = vec![paper; (placement.width * placement.height) as usize];
-                if placement.aw > 0 {
-                    let area = imageops::crop_imm(
-                        grid,
-                        placement.inset,
-                        placement.inset,
-                        placement.aw,
-                        placement.ah,
-                    )
-                    .to_image();
-                    let pixels = dither::dither(
-                        area.as_raw(),
-                        placement.aw as usize,
-                        placement.ah as usize,
-                        &options,
-                    );
-                    let (x0, y0, x1, y1) = placement.covered();
-                    let (x0, x1) = (x0 as usize, x1 as usize);
-                    for y in y0..y1 {
-                        let src = (y * placement.aw) as usize;
-                        let dst =
-                            ((y + placement.inset) * placement.width + placement.inset) as usize;
-                        indices[dst + x0..dst + x1].copy_from_slice(&pixels[src + x0..src + x1]);
-                    }
-                }
-                indices
-            },
+            || dither_grid(grid, placement, &options),
         )
     }
 
@@ -255,6 +205,62 @@ impl GridCache {
     pub fn dithered(&self) -> Option<&Vec<u8>> {
         self.dithered.get()
     }
+}
+
+/// Places the oriented source on the dot grid using preview geometry.
+pub(crate) fn placed_grid(source: &RgbaImage, placement: Placement) -> RgbaImage {
+    let mut grid = RgbaImage::from_pixel(placement.width, placement.height, image::Rgba([255; 4]));
+    if placement.aw > 0 {
+        let mut rotated = placement.rotation.apply(source);
+        if placement.flip {
+            imageops::flip_horizontal_in_place(rotated.to_mut());
+        }
+        let (x0, y0, x1, y1) = placement.covered();
+        let left = (i64::from(x0) - placement.x) as u32;
+        let top = (i64::from(y0) - placement.y) as u32;
+        let resized = resize_region(
+            &rotated,
+            (placement.sw, placement.sh),
+            (left, top, x1 - x0, y1 - y0),
+        );
+        imageops::replace(
+            &mut grid,
+            &resized,
+            i64::from(placement.inset + x0),
+            i64::from(placement.inset + y0),
+        );
+    }
+    grid
+}
+
+/// Dithers covered dots and fills uncovered dots with paper.
+pub(crate) fn dither_grid(grid: &RgbaImage, placement: Placement, options: &Options) -> Vec<u8> {
+    let paper = (options.palette.len() - 1) as u8;
+    let mut indices = vec![paper; (placement.width * placement.height) as usize];
+    if placement.aw > 0 {
+        let area = imageops::crop_imm(
+            grid,
+            placement.inset,
+            placement.inset,
+            placement.aw,
+            placement.ah,
+        )
+        .to_image();
+        let pixels = dither::dither(
+            area.as_raw(),
+            placement.aw as usize,
+            placement.ah as usize,
+            options,
+        );
+        let (x0, y0, x1, y1) = placement.covered();
+        let (x0, x1) = (x0 as usize, x1 as usize);
+        for y in y0..y1 {
+            let src = (y * placement.aw) as usize;
+            let dst = ((y + placement.inset) * placement.width + placement.inset) as usize;
+            indices[dst + x0..dst + x1].copy_from_slice(&pixels[src + x0..src + x1]);
+        }
+    }
+    indices
 }
 
 // Only sample visible output pixels to keep extreme source aspect ratios affordable.
@@ -334,7 +340,7 @@ mod tests {
 
     fn cache(source: RgbaImage) -> GridCache {
         GridCache {
-            source: Some(source),
+            source: Some(source.into()),
             ..GridCache::default()
         }
     }
@@ -528,7 +534,7 @@ mod tests {
                 };
                 let mut cache = cache(source.clone());
                 refresh_empty(&mut cache, &settings, false, false);
-                assert_eq!(cache.grid().unwrap(), &rotation.apply(source.clone()));
+                assert_eq!(cache.grid().unwrap(), rotation.apply(&source).as_ref());
             }
         }
     }
@@ -752,7 +758,7 @@ mod tests {
     #[test]
     fn invalid_mass_options_use_the_background_tone_and_clear_error_on_success() {
         let mut cache = GridCache {
-            source: Some(RgbaImage::new(3, 2)),
+            source: Some(RgbaImage::new(3, 2).into()),
             ..GridCache::default()
         };
         let options = MassOptions {

@@ -400,6 +400,19 @@ impl Document {
             .is_some_and(|layer| !layer.redo.is_empty())
     }
 
+    /// Exposure maps that contribute to both preview and original pixels.
+    pub(crate) fn visible_exposures(&self) -> impl Iterator<Item = &ExposureMap> {
+        self.layers
+            .iter()
+            .filter(|layer| layer.visible && !layer.exposure.is_empty())
+            .map(|layer| &layer.exposure)
+    }
+
+    /// Content ids of the visible exposure maps, ignoring layer names.
+    pub(crate) fn visible_exposure_ids(&self) -> Vec<u64> {
+        self.visible_exposures().map(|map| map.id).collect()
+    }
+
     /// Applies summed visible offsets, avoiding a copy when no map contributes.
     pub fn compose(&self, source: &RgbaImage) -> Option<RgbaImage> {
         debug_assert_eq!(source.dimensions(), (self.width, self.height));
@@ -409,41 +422,48 @@ impl Document {
             }),
             "layer exposure dimensions must match the document"
         );
-        let layers: Vec<_> = self
-            .layers
-            .iter()
-            .filter(|layer| layer.visible && !layer.exposure.is_empty())
-            .collect();
-        let first = layers.first()?;
+        let maps: Vec<_> = self.visible_exposures().collect();
+        let first = maps.first()?;
         let mut output = source.clone();
         let columns = self.width.div_ceil(TILE) as usize;
-        for index in 0..first.exposure.tiles.len() {
-            if !layers
-                .iter()
-                .any(|layer| layer.exposure.tiles[index].is_some())
-            {
+        for index in 0..first.tiles.len() {
+            if !maps.iter().any(|map| map.tiles[index].is_some()) {
                 continue;
             }
             let left = (index % columns) as u32 * TILE;
             let top = (index / columns) as u32 * TILE;
             for y in top..(top + TILE).min(self.height) {
                 for x in left..(left + TILE).min(self.width) {
-                    let offset: i32 = layers
-                        .iter()
-                        .map(|layer| i32::from(layer.exposure.get(x, y)))
-                        .sum();
-                    if offset == 0 {
-                        continue;
-                    }
-                    let factor = (offset as f32 / f32::from(STOP)).exp2();
-                    let pixel = output.get_pixel_mut(x, y);
-                    for channel in &mut pixel.0[..3] {
-                        *channel = (f32::from(*channel) * factor).round().clamp(0.0, 255.0) as u8;
-                    }
+                    let offset: i32 = maps.iter().map(|map| i32::from(map.get(x, y))).sum();
+                    apply_offset(output.get_pixel_mut(x, y), offset);
                 }
             }
         }
         Some(output)
+    }
+}
+
+/// Applies preview-coordinate exposure maps to the original before orientation or placement.
+pub(crate) fn expose_original(source: &mut Arc<RgbaImage>, maps: &[ExposureMap]) {
+    let Some(first) = maps.first() else { return };
+    let source = Arc::make_mut(source);
+    let (w, h) = source.dimensions();
+    for (x, y, pixel) in source.enumerate_pixels_mut() {
+        // Map original pixel centers to their nearest preview pixels.
+        let px = (2 * x + 1) * first.width() / (2 * w);
+        let py = (2 * y + 1) * first.height() / (2 * h);
+        let offset = maps.iter().map(|map| i32::from(map.get(px, py))).sum();
+        apply_offset(pixel, offset);
+    }
+}
+
+fn apply_offset(pixel: &mut image::Rgba<u8>, offset: i32) {
+    if offset == 0 {
+        return;
+    }
+    let factor = (offset as f32 / f32::from(STOP)).exp2();
+    for channel in &mut pixel.0[..3] {
+        *channel = (f32::from(*channel) * factor).round().clamp(0.0, 255.0) as u8;
     }
 }
 

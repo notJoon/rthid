@@ -23,12 +23,13 @@ mod viewport;
 fn business_app(source: RgbaImage, preview_png: Option<PathBuf>) -> App {
     let mut app = App::new(None, preview_png, None, None, Loaded::default());
     app.settings.card = BUSINESS_CARD;
-    app.open_image("test.png".into(), source);
+    app.open_image("test.png".into(), source, None);
     app
 }
 
 fn opened_photo() -> IoOutcome {
     IoOutcome::Opened(Ok(Opened::Image {
+        original: None,
         path: "photo.png".into(),
         image: RgbaImage::new(2, 3),
     }))
