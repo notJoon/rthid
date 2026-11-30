@@ -348,13 +348,30 @@ fn cli_protects_the_source_from_a_directory_png_destination() {
     ];
     let mut run = Run::spawn_with_args(dir.path(), &source, &args);
     run.wait_for_screen("Dots 8x12 ");
+    run.send(b"\x1b[C");
+    run.wait_for_screen("Dots 250x450 ");
     run.quit();
+    run.wait_for_screen("Discard unsaved changes?");
+    run.send(b"y");
     assert!(run.wait_for_exit().success());
     let png = dir.path().join("photo-image-600dpi.png");
     assert_eq!(image::image_dimensions(&png).unwrap(), (38, 57));
 
-    std::fs::remove_file(&png).unwrap();
-    std::os::unix::fs::symlink(&source, png).unwrap();
+    // Business portrait is a possible destination even though startup selects Image.
+    let business = dir.path().join("photo-business-portrait-600dpi.png");
+    assert_eq!(image::image_dimensions(&business).unwrap(), (1181, 2126));
+    let conflict = std::process::Command::new(env!("CARGO_BIN_EXE_rthid"))
+        .arg(&source)
+        .args(args)
+        .arg("--mass-svg")
+        .arg(&business)
+        .output()
+        .unwrap();
+    assert!(!conflict.status.success());
+    assert!(String::from_utf8_lossy(&conflict.stderr).contains("must use different paths"));
+
+    std::fs::remove_file(&business).unwrap();
+    std::os::unix::fs::symlink(&source, business).unwrap();
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_rthid"))
         .arg(&source)
         .args(args)

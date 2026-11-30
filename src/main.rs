@@ -21,7 +21,7 @@
 //! - Approximate: some sampled cell used more than two palette colors, so
 //!   the extra samples took the nearer kept color.
 //! - Companion PNG: the optional `--preview-png` file, rewritten after each new dither.
-//!   A directory destination uses the startup source stem, card ID and optional DPI.
+//!   A directory destination uses the startup source stem, current card ID and optional DPI.
 //! - Mass SVG: the optional `--mass-svg` analysis sheet, rewritten after each mass build.
 
 /// Interactive state and input handling.
@@ -82,7 +82,7 @@ struct Args {
     /// Source image or session directory to preview.
     image: Option<PathBuf>,
     /// Write a companion PNG to a file or existing directory. Directories use
-    /// `<source>-<startup-card>[-<N>dpi].png`.
+    /// `<source>-<current-card>[-<N>dpi].png`.
     #[arg(long, value_name = "PATH")]
     preview_png: Option<PathBuf>,
     /// Save the mass study analysis sheet to an SVG file.
@@ -194,27 +194,6 @@ fn resolve(path: &Path) -> Option<PathBuf> {
     })
 }
 
-fn preview_path(
-    path: PathBuf,
-    source: Option<&Path>,
-    card: settings::Card,
-    dpi: Option<u32>,
-) -> PathBuf {
-    if !path.is_dir() {
-        return path;
-    }
-    let mut name = source
-        .and_then(Path::file_stem)
-        .unwrap_or("untitled".as_ref())
-        .to_os_string();
-    name.push(format!("-{}", card.id));
-    if let Some(dpi) = dpi {
-        name.push(format!("-{dpi}dpi"));
-    }
-    name.push(".png");
-    path.join(name)
-}
-
 fn run() -> io::Result<()> {
     let Args {
         image: path,
@@ -256,12 +235,10 @@ fn run() -> io::Result<()> {
             })
         })
         .transpose()?;
-    let card = restored
-        .as_ref()
-        .map_or(settings::CARDS[0], |session| session.settings.card);
-    let preview_png =
-        preview_png.map(|png| preview_path(png, routed.as_deref().or(path.as_deref()), card, dpi));
-    let protected: Vec<_> = preview_png.iter().chain(&mass_svg).collect();
+    let png =
+        preview_png.map(|png| export::Export::new(png, routed.as_deref().or(path.as_deref()), dpi));
+    let png_paths = png.as_ref().map_or(&[][..], export::Export::paths);
+    let protected: Vec<_> = png_paths.iter().chain(&mass_svg).collect();
     if let (Some(dir), Some(session)) = (&routed, &restored) {
         session::check_destinations(dir, session, &protected)?;
     }
@@ -270,8 +247,8 @@ fn run() -> io::Result<()> {
             io::Error::new(io::ErrorKind::InvalidInput, format!("export path: {cause}"))
         })?;
     }
-    if let (Some(png), Some(svg)) = (&preview_png, &mass_svg)
-        && same_path(png, svg)
+    if let Some(svg) = &mass_svg
+        && png_paths.iter().any(|png| same_path(png, svg))
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -297,7 +274,7 @@ fn run() -> io::Result<()> {
     };
     let config_path = store::config_path(config);
     let loaded = store::load_or_builtin(config_path.as_deref());
-    let mut app = App::new(None, preview_png, mass_svg, dpi, loaded);
+    let mut app = App::with_exports(png, mass_svg, loaded);
     let term_program = std::env::var("TERM_PROGRAM").ok();
     app.glyphs = glyphs.unwrap_or_else(|| Glyphs::for_terminal(term_program.as_deref()));
     if let Some((path, (image, original))) = source {
@@ -630,12 +607,8 @@ mod tests {
             (Some(600), "photo.scan-business-portrait-600dpi.png"),
         ] {
             assert_eq!(
-                preview_path(
-                    dir.path().into(),
-                    Some(Path::new("photo.scan.tif")),
-                    settings::BUSINESS_CARD,
-                    dpi
-                ),
+                export::Export::new(dir.path().into(), Some(Path::new("photo.scan.tif")), dpi)
+                    .paths()[1],
                 dir.path().join(name)
             );
         }

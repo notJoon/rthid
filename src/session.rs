@@ -523,7 +523,7 @@ pub(crate) fn load(dir: &Path, protect: &[impl AsRef<Path>]) -> io::Result<Sessi
     Ok(session)
 }
 
-/// Protects all session files after the startup card and export names are known.
+/// Protects all session files after every possible export name is known.
 pub(crate) fn check_destinations(
     dir: &Path,
     session: &Session,

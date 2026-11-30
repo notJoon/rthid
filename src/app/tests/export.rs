@@ -1,6 +1,52 @@
 use super::*;
 
 #[test]
+fn switching_cards_keeps_the_explicit_png_destination() {
+    let path = PathBuf::from("explicit.png");
+    let mut app = App::builtin(RgbaImage::new(8, 12), Some(path.clone()));
+    for card in [crate::settings::CARDS[0], BUSINESS_CARD] {
+        app.settings.card = card;
+        app.refresh(false);
+        assert!(
+            matches!(jobs(&mut app).as_slice(), [Job::Export { path: output, .. }] if output == &path)
+        );
+    }
+}
+
+#[test]
+fn card_change_at_identical_dimensions_clears_the_previous_png_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::new(
+        Some(("photo.png".into(), RgbaImage::new(250, 450))),
+        Some(dir.path().into()),
+        None,
+        Some(25),
+        Loaded::default(),
+    );
+    let previous = dir.path().join("photo-image-25dpi.png");
+    let current = dir.path().join("photo-business-portrait-25dpi.png");
+    let error = |path| {
+        IoOutcome::Exported(Err(IoError {
+            path,
+            op: IoOp::Encode,
+            cause: IoCause::Io(std::io::Error::other("disk full")),
+        }))
+    };
+    jobs(&mut app);
+    app.complete(done(&app, error(previous.clone())));
+    assert!(app.notice().unwrap().ends_with(previous.to_str().unwrap()));
+    let version = app.grid_cache.grid_version();
+    app.settings.card = BUSINESS_CARD;
+    app.refresh(false);
+    assert_eq!(app.grid_cache.grid_version(), version);
+    assert!(matches!(jobs(&mut app).as_slice(), [Job::Export { path, .. }] if path == &current));
+    assert!(!app.complete(done(&app, error(previous))));
+    assert!(app.notice().is_none());
+    app.complete(done(&app, error(current.clone())));
+    assert!(app.notice().unwrap().ends_with(current.to_str().unwrap()));
+}
+
+#[test]
 fn sized_export_samples_original_detail_and_preview_coordinate_exposure() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("stripes.png");

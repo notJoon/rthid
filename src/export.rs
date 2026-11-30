@@ -4,7 +4,7 @@ use crate::{
     document::{Document, expose_original},
     grid::{GridCache, dither_grid, placed_grid},
     print::Placement,
-    settings::Settings,
+    settings::{CARDS, Card, Settings},
 };
 use image::RgbaImage;
 use rthid_dither::mass::{MassOptions, MassStudy};
@@ -18,6 +18,8 @@ use std::{
 
 /// Companion PNG destination and latest status.
 pub struct Export {
+    /// Directory destinations in the same order as CARDS, fixed at startup.
+    card_paths: Option<[PathBuf; CARDS.len()]>,
     state: ExportState,
     dpi: Option<u32>,
     /// PNG size of the last submitted job.
@@ -83,8 +85,24 @@ impl ExportState {
 
 impl Export {
     /// Retains the destination and optional physical resolution for future writes.
-    pub fn new(path: PathBuf, dpi: Option<u32>) -> Self {
+    pub fn new(path: PathBuf, source: Option<&Path>, dpi: Option<u32>) -> Self {
+        let card_paths = path.is_dir().then(|| {
+            let stem = source
+                .and_then(Path::file_stem)
+                .unwrap_or("untitled".as_ref());
+            let suffix = dpi.map_or_else(|| ".png".into(), |dpi| format!("-{dpi}dpi.png"));
+            CARDS.map(|card| {
+                let mut name = stem.to_os_string();
+                name.push(format!("-{}{suffix}", card.id));
+                path.join(name)
+            })
+        });
+        let path = card_paths
+            .as_ref()
+            .map(|paths| paths[0].clone())
+            .unwrap_or(path);
         Self {
+            card_paths,
             state: ExportState::new(path, "PNG"),
             dpi,
             png_size: None,
@@ -101,6 +119,32 @@ impl Export {
     /// Destination protected from being opened as the source.
     pub fn path(&self) -> &Path {
         &self.state.path
+    }
+
+    /// All possible destinations protected during startup and document changes.
+    pub fn paths(&self) -> &[PathBuf] {
+        self.card_paths
+            .as_ref()
+            .map_or(std::slice::from_ref(&self.state.path), |paths| {
+                paths.as_slice()
+            })
+    }
+
+    /// Switches the active directory destination and forces its first write.
+    pub fn select_card(&mut self, card: Card) -> bool {
+        let Some(paths) = &self.card_paths else {
+            return false;
+        };
+        let Some(index) = CARDS.iter().position(|&preset| preset == card) else {
+            return false;
+        };
+        if paths[index] == self.state.path {
+            return false;
+        }
+        self.state.path.clone_from(&paths[index]);
+        self.state.error = None;
+        self.png_size = None;
+        true
     }
 
     /// Resolves and validates the companion PNG size before submission.
