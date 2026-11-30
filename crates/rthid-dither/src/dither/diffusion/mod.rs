@@ -109,23 +109,30 @@ pub(super) fn diffuse(
     settings: &Diffusion,
 ) -> Vec<u8> {
     settings.kernel.with_weights(|weights| match mode {
-        Mode::Tone => run::<1>(
+        Mode::Tone => run(
             work.try_into().unwrap(),
             w,
             h,
-            levels,
-            colors,
             settings,
             weights,
+            |[v]| {
+                let q = tone_level(v, levels, 0.5);
+                (q, [q as f64 / levels])
+            },
+            |error, weight, divisor| error * weight / divisor,
         ),
-        Mode::Color => run::<3>(
+        Mode::Color => run(
             work.try_into().unwrap(),
             w,
             h,
-            levels,
-            colors,
             settings,
             weights,
+            |pixel| {
+                let q = nearest(pixel, colors);
+                (q, colors[q])
+            },
+            // Rounding the weight first is part of Color mode's golden output.
+            |error, weight, divisor| error * (weight / divisor),
         ),
     })
 }
@@ -135,10 +142,10 @@ fn run<const N: usize>(
     work: &mut [Vec<f32>; N],
     w: usize,
     h: usize,
-    levels: f64,
-    colors: &[[f64; 3]],
     settings: &Diffusion,
     weights: &Weights,
+    quantize: impl Fn([f64; N]) -> (usize, [f64; N]),
+    share: impl Fn(f64, f64, f64) -> f64,
 ) -> Vec<u8> {
     let mut out = vec![0; w * h];
     for y in 0..h {
@@ -146,28 +153,14 @@ fn run<const N: usize>(
         for k in 0..w {
             let x = if reverse { w - 1 - k } else { k };
             let i = y * w + x;
-            let (q, target) = if N == 1 {
-                let v = f64::from(work[0][i]);
-                let q = tone_level(v, levels, 0.5);
-                (q, [q as f64 / levels; 3])
-            } else {
-                let px: [f64; 3] = std::array::from_fn(|c| f64::from(work[c][i]));
-                let q = nearest(px, colors);
-                (q, colors[q])
-            };
+            let pixel = std::array::from_fn(|c| f64::from(work[c][i]));
+            let (q, target) = quantize(pixel);
             out[i] = q as u8;
             for (channel, t) in work.iter_mut().zip(target) {
                 let e = (f64::from(channel[i]) - t) * settings.strength;
                 for &(dx, dy, weight) in weights.taps {
                     let (weight, divisor) = (f64::from(weight), f64::from(weights.divisor));
-                    // Kept apart on purpose. The two forms differ in the last bit when
-                    // the divisor is not a power of two, and that bit can flip a later
-                    // quantization. Goldens guard both forms, so do not merge them.
-                    let share = if N == 1 {
-                        e * weight / divisor
-                    } else {
-                        e * (weight / divisor)
-                    };
+                    let share = share(e, weight, divisor);
                     let xx = x.checked_add_signed(if reverse { -dx } else { dx });
                     let yy = y + dy;
                     if let Some(xx) = xx.filter(|&xx| xx < w)
