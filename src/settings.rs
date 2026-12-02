@@ -4,6 +4,7 @@ use image::{RgbaImage, imageops};
 use rthid_dither::dither::{
     self, Algorithm, BayerSize, Diffusion, Kernel, Mode, Options, PaletteColor, Tone,
 };
+use std::borrow::Cow;
 
 /// Maximum dot count accepted before image allocation.
 pub const MAX_DOTS: u64 = 4_000_000;
@@ -598,12 +599,12 @@ impl Rotation {
     }
 
     /// Rotates an upright image into this orientation.
-    pub fn apply(self, image: RgbaImage) -> RgbaImage {
+    pub fn apply(self, image: &RgbaImage) -> Cow<'_, RgbaImage> {
         match self {
-            Self::R0 => image,
-            Self::R90 => imageops::rotate90(&image),
-            Self::R180 => imageops::rotate180(&image),
-            Self::R270 => imageops::rotate270(&image),
+            Self::R0 => Cow::Borrowed(image),
+            Self::R90 => Cow::Owned(imageops::rotate90(image)),
+            Self::R180 => Cow::Owned(imageops::rotate180(image)),
+            Self::R270 => Cow::Owned(imageops::rotate270(image)),
         }
     }
 }

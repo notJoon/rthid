@@ -3,6 +3,16 @@
 All notable changes to rthid-io are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- `image::load_with_original` returns the preview and optional shared original.
+
+### Breaking
+
+- `Opened::Image` includes an `original` field when the preview was shrunk. Update exhaustive field patterns.
+
 ## [0.3.0] - 2026-11-29
 
 ### Breaking

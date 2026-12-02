@@ -33,7 +33,7 @@ fn overlapping_session_saves_keep_the_newest_successful_baseline() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path().join("photo.rthid");
         let mut app = App::builtin(RgbaImage::new(2, 3), None);
-        app.open_image(temp.path().join("photo.png"), RgbaImage::new(2, 3));
+        app.open_image(temp.path().join("photo.png"), RgbaImage::new(2, 3), None);
         app.settings.flip = true;
         ctrl(&mut app, 's');
         let first = app.take_jobs().pop().unwrap().1;
@@ -56,7 +56,7 @@ fn overlapping_session_saves_keep_the_newest_successful_baseline() {
 fn pending_session_save_requires_quit_confirmation_after_reverting() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = App::builtin(RgbaImage::new(2, 3), None);
-    app.open_image(temp.path().join("photo.png"), RgbaImage::new(2, 3));
+    app.open_image(temp.path().join("photo.png"), RgbaImage::new(2, 3), None);
     app.settings.flip = true;
     ctrl(&mut app, 's');
     assert_eq!(app.saving.len(), 1);
@@ -75,7 +75,7 @@ fn superseded_save_failure_stays_modified_until_success() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().join("photo.rthid");
     let mut app = App::builtin(RgbaImage::new(2, 3), None);
-    app.open_image(temp.path().join("photo.png"), RgbaImage::new(2, 3));
+    app.open_image(temp.path().join("photo.png"), RgbaImage::new(2, 3), None);
     app.save_session(dir.clone());
     let first = app.take_jobs().pop().unwrap().1;
     app.complete(session_completion(first, &dir, false));
@@ -123,7 +123,7 @@ fn session_save_rejects_exports_inside_the_directory_without_changing_files() {
         let dir = session::default_path(&source);
         let destination = dir.join("source-0.png");
         let mut app = App::builtin(RgbaImage::new(2, 3), Some(destination.clone()));
-        app.open_image(source, RgbaImage::new(2, 3));
+        app.open_image(source, RgbaImage::new(2, 3), None);
         app.take_jobs();
         let manifest = if existing {
             session::write(&dir, snapshot(&app)).unwrap();
@@ -231,7 +231,7 @@ fn session_source_paths_route_to_sessions_and_match_shared_load_errors() {
     app.document.add_layer("Stored".into());
     session::write(&dir, snapshot(&app)).unwrap();
     let source = session::read(&dir).unwrap().source_path;
-    app.open_image("other.png".into(), RgbaImage::new(1, 1));
+    app.open_image("other.png".into(), RgbaImage::new(1, 1), None);
     app.request_open(source.clone(), None);
     run_session_job(&mut app);
     assert_eq!(app.session.as_ref(), Some(&dir));
@@ -380,7 +380,7 @@ fn session_save_refuses_a_default_path_inside_a_session() {
     let exposure = dir.join("exposure-1-0.png");
     let nested = dir.join("exposure-1-0.rthid");
     let mut app = App::builtin(RgbaImage::new(1, 1), None);
-    app.open_image(exposure, RgbaImage::new(1, 1));
+    app.open_image(exposure, RgbaImage::new(1, 1), None);
 
     assert_save_refused(&mut app, &nested);
 }
@@ -395,7 +395,7 @@ fn session_save_refuses_a_default_path_inside_save_leftovers() {
     assert!(session::is_saveable(&dir));
     let nested = dir.join("source-1.rthid");
     let mut app = App::builtin(RgbaImage::new(1, 1), None);
-    app.open_image(source, RgbaImage::new(2, 3));
+    app.open_image(source, RgbaImage::new(2, 3), None);
 
     assert_save_refused(&mut app, &nested);
 }
@@ -428,7 +428,7 @@ fn session_save_default_path_tracks_submitted_snapshot_and_writes_back() {
     RgbaImage::new(2, 3).save(&source).unwrap();
     let original = std::fs::read(&source).unwrap();
     let mut app = App::builtin(RgbaImage::new(2, 3), None);
-    app.open_image(source.clone(), RgbaImage::new(2, 3));
+    app.open_image(source.clone(), RgbaImage::new(2, 3), None);
     assert!(!app.modified());
     press(&mut app, KeyCode::Char('n'));
     assert!(app.modified());
@@ -446,7 +446,7 @@ fn session_save_default_path_tracks_submitted_snapshot_and_writes_back() {
     assert!(!app.modified());
     assert_eq!(std::fs::read(&source).unwrap(), original);
     let document = app.document.clone();
-    app.open_image("other.png".into(), RgbaImage::new(1, 1));
+    app.open_image("other.png".into(), RgbaImage::new(1, 1), None);
     assert!(app.session.is_none());
     assert!(!app.modified());
     app.request_open(dir.clone(), None);
@@ -475,7 +475,7 @@ fn session_save_refuses_non_session_file_and_nonempty_directory() {
     let source = temp.path().join("photo.png");
     let target = temp.path().join("photo.rthid");
     let mut app = App::builtin(RgbaImage::new(2, 3), None);
-    app.open_image(source.clone(), RgbaImage::new(2, 3));
+    app.open_image(source.clone(), RgbaImage::new(2, 3), None);
     std::fs::write(&target, b"unrelated").unwrap();
     ctrl(&mut app, 's');
     assert_eq!(
@@ -498,10 +498,10 @@ fn existing_session_overwrite_fixture() -> (tempfile::TempDir, App, PathBuf) {
     let source = temp.path().join("photo.png");
     let target = temp.path().join("photo.rthid");
     let mut app = App::builtin(RgbaImage::new(2, 3), None);
-    app.open_image(source.clone(), RgbaImage::new(2, 3));
+    app.open_image(source.clone(), RgbaImage::new(2, 3), None);
     ctrl(&mut app, 's');
     run_session_job(&mut app);
-    app.open_image(source, RgbaImage::new(2, 3));
+    app.open_image(source, RgbaImage::new(2, 3), None);
     ctrl(&mut app, 's');
     (temp, app, target)
 }
@@ -659,6 +659,7 @@ fn terminal_resize_reclamps_without_creating_session_changes() {
                 app.complete(done(
                     &app,
                     IoOutcome::Opened(Ok(Opened::Image {
+                        original: None,
                         path: next.clone(),
                         image: RgbaImage::new(4, 5),
                     })),
@@ -680,7 +681,7 @@ fn session_save_ignores_modal_overlay_and_absent_source() {
     let mut app = App::empty();
     ctrl(&mut app, 's');
     assert!(app.take_jobs().is_empty());
-    app.open_image("photo.png".into(), RgbaImage::new(2, 3));
+    app.open_image("photo.png".into(), RgbaImage::new(2, 3), None);
     app.keys_open = true;
     ctrl(&mut app, 's');
     assert!(app.take_jobs().is_empty());
@@ -698,7 +699,7 @@ fn session_failed_save_and_late_completion_never_mark_new_document_saved() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = App::builtin(RgbaImage::new(2, 3), None);
     let source = temp.path().join("photo.png");
-    app.open_image(source.clone(), RgbaImage::new(2, 3));
+    app.open_image(source.clone(), RgbaImage::new(2, 3), None);
     app.settings.flip = true;
     ctrl(&mut app, 's');
     let (job, tag) = app.take_jobs().pop().unwrap();
@@ -718,7 +719,7 @@ fn session_failed_save_and_late_completion_never_mark_new_document_saved() {
     assert!(app.session.is_none());
     assert!(app.notice().unwrap().contains("injected failure"));
     ctrl(&mut app, 's');
-    app.open_image(source, RgbaImage::new(2, 3));
+    app.open_image(source, RgbaImage::new(2, 3), None);
     app.settings.flip = true;
     run_session_job(&mut app);
     assert!(app.session.is_none());
@@ -730,7 +731,7 @@ fn session_lock_failure_notice_has_one_specific_path() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().join("photo.rthid");
     let mut app = App::builtin(RgbaImage::new(2, 3), None);
-    app.open_image(temp.path().join("photo.png"), RgbaImage::new(2, 3));
+    app.open_image(temp.path().join("photo.png"), RgbaImage::new(2, 3), None);
     session::write(&dir, snapshot(&app)).unwrap();
     app.session = Some(dir.clone());
     app.settings.flip = true;
@@ -755,7 +756,7 @@ fn failed_first_save_leftovers_ask_to_overwrite() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = App::builtin(RgbaImage::new(2, 3), None);
     let source = temp.path().join("photo.png");
-    app.open_image(source.clone(), RgbaImage::new(2, 3));
+    app.open_image(source.clone(), RgbaImage::new(2, 3), None);
     let dir = session::default_path(&source);
     std::fs::create_dir(&dir).unwrap();
     std::fs::write(dir.join("source-1.png"), b"partial").unwrap();
@@ -777,7 +778,7 @@ fn empty_session_directory_saves_without_confirmation() {
     let dir = session::default_path(&source);
     std::fs::create_dir(&dir).unwrap();
     let mut app = App::builtin(RgbaImage::new(2, 3), None);
-    app.open_image(source, RgbaImage::new(2, 3));
+    app.open_image(source, RgbaImage::new(2, 3), None);
 
     ctrl(&mut app, 's');
 

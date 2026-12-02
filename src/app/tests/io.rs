@@ -107,6 +107,7 @@ fn results_for_a_closed_dialog_leave_a_reopened_dialog_alone() {
     assert!(app.complete(reply(
         opened,
         IoOutcome::Opened(Ok(Opened::Image {
+            original: None,
             path: "/first/a.png".into(),
             image: RgbaImage::new(2, 3),
         })),

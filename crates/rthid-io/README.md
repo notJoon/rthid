@@ -129,7 +129,8 @@ already started running may still finish; a shutdown timeout is not cancellation
 - `image::load_image` returns preview pixels: images larger than 1024 pixels on
   their longest side are resized with the Triangle filter, preserving aspect
   ratio. Decoding rejects sides above 16384 pixels and requests a 256 MiB decoder
-  allocation limit. Use an image decoder directly to retain full resolution.
+  allocation limit. Use `image::load_with_original` to retain both sizes when the
+  preview is shrunk.
 - `dir::list_dir` is an image-picker listing: it hides dotfiles and unsupported
   file extensions, sorts directories first, and adds `..` when there is a parent.
 

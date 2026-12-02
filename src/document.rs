@@ -400,6 +400,19 @@ impl Document {
             .is_some_and(|layer| !layer.redo.is_empty())
     }
 
+    /// Exposure maps that contribute to both preview and original pixels.
+    pub(crate) fn visible_exposures(&self) -> impl Iterator<Item = &ExposureMap> {
+        self.layers
+            .iter()
+            .filter(|layer| layer.visible && !layer.exposure.is_empty())
+            .map(|layer| &layer.exposure)
+    }
+
+    /// Content ids of the visible exposure maps, ignoring layer names.
+    pub(crate) fn visible_exposure_ids(&self) -> Vec<u64> {
+        self.visible_exposures().map(|map| map.id).collect()
+    }
+
     /// Applies summed visible offsets, avoiding a copy when no map contributes.
     pub fn compose(&self, source: &RgbaImage) -> Option<RgbaImage> {
         debug_assert_eq!(source.dimensions(), (self.width, self.height));
@@ -409,41 +422,65 @@ impl Document {
             }),
             "layer exposure dimensions must match the document"
         );
-        let layers: Vec<_> = self
-            .layers
-            .iter()
-            .filter(|layer| layer.visible && !layer.exposure.is_empty())
-            .collect();
-        let first = layers.first()?;
+        let maps: Vec<_> = self.visible_exposures().collect();
+        let first = maps.first()?;
         let mut output = source.clone();
         let columns = self.width.div_ceil(TILE) as usize;
-        for index in 0..first.exposure.tiles.len() {
-            if !layers
-                .iter()
-                .any(|layer| layer.exposure.tiles[index].is_some())
-            {
+        for index in 0..first.tiles.len() {
+            if !maps.iter().any(|map| map.tiles[index].is_some()) {
                 continue;
             }
             let left = (index % columns) as u32 * TILE;
             let top = (index / columns) as u32 * TILE;
             for y in top..(top + TILE).min(self.height) {
                 for x in left..(left + TILE).min(self.width) {
-                    let offset: i32 = layers
-                        .iter()
-                        .map(|layer| i32::from(layer.exposure.get(x, y)))
-                        .sum();
-                    if offset == 0 {
-                        continue;
-                    }
-                    let factor = (offset as f32 / f32::from(STOP)).exp2();
-                    let pixel = output.get_pixel_mut(x, y);
-                    for channel in &mut pixel.0[..3] {
-                        *channel = (f32::from(*channel) * factor).round().clamp(0.0, 255.0) as u8;
+                    let offset: i32 = maps.iter().map(|map| i32::from(map.get(x, y))).sum();
+                    if offset != 0 {
+                        apply_factor(output.get_pixel_mut(x, y), exposure_factor(offset));
                     }
                 }
             }
         }
         Some(output)
+    }
+}
+
+/// Builds a sampler for preview-coordinate exposure maps on the original.
+pub(crate) fn original_exposure(
+    maps: &[ExposureMap],
+    (w, h): (u32, u32),
+) -> impl FnMut(&mut image::Rgba<u8>, u32, u32) {
+    let mut previous = None;
+    let mut factor = 1.0;
+    move |pixel, x, y| {
+        let Some(first) = maps.first() else { return };
+        let px = (2 * x + 1) * first.width() / (2 * w);
+        let py = (2 * y + 1) * first.height() / (2 * h);
+        // Adjacent original pixels often share one preview exposure.
+        if previous != Some((px, py)) {
+            let (tile, index) = first.position(px, py);
+            let offset: i32 = maps
+                .iter()
+                .filter_map(|map| map.tiles[tile].as_ref())
+                .map(|tile| i32::from(tile[index]))
+                .sum();
+            factor = exposure_factor(offset);
+            previous = Some((px, py));
+        }
+        apply_factor(pixel, factor);
+    }
+}
+
+fn exposure_factor(offset: i32) -> f32 {
+    (offset as f32 / f32::from(STOP)).exp2()
+}
+
+fn apply_factor(pixel: &mut image::Rgba<u8>, factor: f32) {
+    if factor == 1.0 {
+        return;
+    }
+    for channel in &mut pixel.0[..3] {
+        *channel = (f32::from(*channel) * factor).round().clamp(0.0, 255.0) as u8;
     }
 }
 

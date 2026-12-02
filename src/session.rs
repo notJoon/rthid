@@ -16,6 +16,7 @@ use std::{
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 /// View controls stored independently of brush and undo state.
@@ -56,7 +57,7 @@ impl ViewState {
 /// Owned session data transferred to and from the filesystem worker.
 pub(crate) struct Session {
     /// Shrunk immutable source pixels.
-    pub source: RgbaImage,
+    pub source: Arc<RgbaImage>,
     /// Source location set by `read` and ignored by `write`.
     pub source_path: PathBuf,
     /// Layer order, selection and exposure offsets.
@@ -478,7 +479,7 @@ fn read_once(dir: &Path, after_manifest: &mut impl FnMut()) -> io::Result<Sessio
     let view = manifest.view.into_state().map_err(|e| named(&path, e))?;
     Ok(Session {
         source_path,
-        source,
+        source: source.into(),
         document,
         settings,
         view,
@@ -518,6 +519,16 @@ pub(crate) fn route(path: &Path) -> Option<PathBuf> {
 /// Loads a session after checking that its files and exports are not protected.
 pub(crate) fn load(dir: &Path, protect: &[impl AsRef<Path>]) -> io::Result<Session> {
     let session = read(dir)?;
+    check_destinations(dir, &session, protect)?;
+    Ok(session)
+}
+
+/// Protects all session files after every possible export name is known.
+pub(crate) fn check_destinations(
+    dir: &Path,
+    session: &Session,
+    protect: &[impl AsRef<Path>],
+) -> io::Result<()> {
     for source in [&session.source_path, &dir.join("manifest.toml")] {
         rthid_io::image::check_not_source(source, protect).map_err(|error| match error {
             rthid_io::io::Cause::IsSource(path) => {
@@ -526,8 +537,7 @@ pub(crate) fn load(dir: &Path, protect: &[impl AsRef<Path>]) -> io::Result<Sessi
             error => io::Error::other(error.to_string()),
         })?;
     }
-    check_exports(dir, protect)?;
-    Ok(session)
+    check_exports(dir, protect)
 }
 
 /// Routes a file inside a session directory back to that session.
@@ -656,7 +666,7 @@ fn write_with_sync(
             && child(dir, &m.source).is_ok_and(|path| {
                 fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
                     && rthid_io::image::load_image(&path)
-                        .is_ok_and(|pixels| pixels == session.source)
+                        .is_ok_and(|pixels| pixels == *session.source)
             })
     });
     let source = if let Some(previous) = reusable {
@@ -664,7 +674,8 @@ fn write_with_sync(
     } else {
         let name = format!("source-{generation}.png");
         atomic::replace(&dir.join(&name), |file| {
-            DynamicImage::ImageRgba8(session.source)
+            session
+                .source
                 .write_to(&mut *file, ImageFormat::Png)
                 .map_err(io::Error::other)?;
             file.sync_all()
@@ -908,7 +919,7 @@ mod tests {
                 if attempts == 1 {
                     let mut next = fixture();
                     if missing_source {
-                        next.source.put_pixel(0, 0, Rgba([1; 4]));
+                        Arc::make_mut(&mut next.source).put_pixel(0, 0, Rgba([1; 4]));
                     }
                     write(temp.path(), next).unwrap();
                 }
@@ -1011,7 +1022,7 @@ mod tests {
         write(temp.path(), fixture()).unwrap();
         let previous = fs::read(temp.path().join("manifest.toml")).unwrap();
         let mut changed = fixture();
-        changed.source.put_pixel(0, 0, Rgba([1; 4]));
+        Arc::make_mut(&mut changed.source).put_pixel(0, 0, Rgba([1; 4]));
         let mut calls = 0;
         write_with_sync(
             temp.path(),
@@ -1175,7 +1186,7 @@ mod tests {
         write(temp.path(), fixture()).unwrap();
         let path = read(temp.path()).unwrap().source_path;
         let mut source = fixture().source;
-        source.put_pixel(0, 0, Rgba([1; 4]));
+        Arc::make_mut(&mut source).put_pixel(0, 0, Rgba([1; 4]));
         source.save(path).unwrap();
         let error = read_err(temp.path());
         assert!(error.contains("session copy was modified outside rthid"));
@@ -1187,7 +1198,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         write(temp.path(), fixture()).unwrap();
         let mut changed = fixture();
-        changed.source.put_pixel(0, 0, Rgba([9, 8, 7, 6]));
+        Arc::make_mut(&mut changed.source).put_pixel(0, 0, Rgba([9, 8, 7, 6]));
         let expected = changed.source.clone();
         write(temp.path(), changed).unwrap();
         let loaded = read(temp.path()).unwrap();
@@ -1251,7 +1262,7 @@ mod tests {
         let second = dir.clone();
         let writer2 = std::thread::spawn(move || {
             let mut snapshot = fixture();
-            snapshot.source.put_pixel(0, 0, Rgba([1; 4]));
+            Arc::make_mut(&mut snapshot.source).put_pixel(0, 0, Rgba([1; 4]));
             write(&second, snapshot).unwrap();
         });
         release.send(()).unwrap();

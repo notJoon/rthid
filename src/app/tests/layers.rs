@@ -229,7 +229,7 @@ fn layer_keys_history_targets_names_and_cursor() {
     press(&mut app, KeyCode::Char('U'));
     assert_eq!(app.document.layers().len(), 2);
     app.layers.select(1);
-    app.open_image("next.png".into(), RgbaImage::new(2, 2));
+    app.open_image("next.png".into(), RgbaImage::new(2, 2), None);
     app.document.add_layer("First".into());
     app.document.add_layer("Second".into());
     assert_eq!(app.layers.selected(app.document.layers().len()), Some(1));

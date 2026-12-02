@@ -3,6 +3,13 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- Live PNG exports sample the full-resolution source when a sized card needs more detail.
+- Passing an existing directory to `--preview-png` names the output from the startup source stem, current card and optional DPI.
+
 ## [0.3.0] - 2026-11-29
 
 ### Added

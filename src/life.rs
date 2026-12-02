@@ -6,7 +6,7 @@
 //! loses most of its dots within a few generations. Day & Night treats ink and
 //! paper symmetrically, keeping solid regions while their edges move.
 //!
-//! App owns one [`Life`], toggles it, feeds it a [`Preview`] after each sync, and
+//! App owns one [`Life`](crate::life::Life), toggles it, feeds it a [`Preview`](crate::life::Preview) after each sync, and
 //! the event loop ticks it. Everything else about the animation stays here.
 
 use std::time::{Duration, Instant};

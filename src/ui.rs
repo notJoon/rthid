@@ -2818,7 +2818,7 @@ mod tests {
                     std::time::Duration::ZERO,
                     rthid_io::io::Outcome::Exported(Err(rthid_io::io::IoError {
                         op: rthid_io::io::Op::Encode,
-                        path: dir.path().to_path_buf(),
+                        path: dir.path().join("test-image.png"),
                         cause: rthid_io::io::Cause::Io(std::io::Error::other("denied")),
                     })),
                 ));

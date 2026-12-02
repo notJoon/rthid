@@ -30,6 +30,7 @@ use rthid_io::{
 use rthid_widgets::{Confirm, ListPicker, Outcome, Outline, Row};
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -105,7 +106,7 @@ struct LayerDrag {
 }
 
 enum Source {
-    Export,
+    Export(PathBuf),
     Other,
 }
 
@@ -374,16 +375,10 @@ impl App {
         geometry.minimap.is_some() && self.view != View::Mass
     }
 
-    /// Builds the source grid and queues requested companion exports.
-    pub fn new(
-        source: Option<(PathBuf, RgbaImage)>,
-        preview_png: Option<PathBuf>,
-        mass_svg: Option<PathBuf>,
-        dpi: Option<u32>,
-        loaded: Loaded,
-    ) -> Self {
-        let mut app = Self {
-            export: preview_png.map(|path| Export::new(path, dpi)),
+    /// Starts the editor with the validated companion destinations.
+    pub fn with_exports(export: Option<Export>, mass_svg: Option<PathBuf>, loaded: Loaded) -> Self {
+        Self {
+            export,
             mass_export: mass_svg.map(MassExport::new),
             source_path: None,
             session: None,
@@ -425,9 +420,23 @@ impl App {
             mass: MassOptions::default(),
             mass_tones: None,
             quit: false,
-        };
+        }
+    }
+
+    /// Builds a test editor with an optional startup image.
+    #[cfg(test)]
+    pub fn new(
+        source: Option<(PathBuf, RgbaImage)>,
+        preview_png: Option<PathBuf>,
+        mass_svg: Option<PathBuf>,
+        dpi: Option<u32>,
+        loaded: Loaded,
+    ) -> Self {
+        let export = preview_png
+            .map(|path| Export::new(path, source.as_ref().map(|(p, _)| p.as_path()), dpi));
+        let mut app = Self::with_exports(export, mass_svg, loaded);
         if let Some((path, image)) = source {
-            app.open_image(path, image);
+            app.open_image(path, image, None);
         }
         app
     }
@@ -485,17 +494,27 @@ impl App {
         self.grid_cache
             .source
             .as_ref()
-            .map_or((1, 1), RgbaImage::dimensions)
+            .map_or((1, 1), |source| source.dimensions())
     }
 
     /// Replaces the source and resets image composition and preview navigation.
-    pub fn open_image(&mut self, path: PathBuf, image: RgbaImage) {
-        self.set_image(path, image);
+    pub fn open_image(
+        &mut self,
+        path: PathBuf,
+        image: RgbaImage,
+        original: Option<Arc<RgbaImage>>,
+    ) {
+        self.set_image(path, image.into(), original);
         self.refresh(false);
         self.record_saved();
     }
 
-    fn set_image(&mut self, path: PathBuf, image: RgbaImage) {
+    fn set_image(
+        &mut self,
+        path: PathBuf,
+        image: Arc<RgbaImage>,
+        original: Option<Arc<RgbaImage>>,
+    ) {
         if let Some(original) = self.modal.as_ref().and_then(Modal::editor_original) {
             self.settings = original.clone();
         }
@@ -517,6 +536,9 @@ impl App {
         self.layers.invalidate();
         self.layers.select(row);
         self.grid_cache.set_source(image);
+        if let Some(export) = &mut self.export {
+            export.original = original;
+        }
         self.viewport = Viewport::default();
         self.last_drag = None;
         self.settings.reset_composition();
@@ -557,7 +579,7 @@ impl App {
             .layers
             .selected(self.document.layers().len())
             .unwrap_or(0);
-        self.set_image(session.source_path, session.source);
+        self.set_image(session.source_path, session.source, None);
         self.document = session.document;
         self.layers.select(row);
         self.settings = session.settings;
@@ -802,6 +824,13 @@ impl App {
                 let path = result
                     .as_ref()
                     .map_or_else(|error| &error.path, |path| path);
+                if self
+                    .export
+                    .as_ref()
+                    .is_some_and(|png| png.path() != path && png.paths().contains(path))
+                {
+                    return false;
+                }
                 let mut export_error = None;
                 let exports = self.export.as_mut().map(Export::state_mut);
                 let mass = self.mass_export.as_mut().map(MassExport::state_mut);
@@ -809,7 +838,7 @@ impl App {
                     let clear_notice = result.is_ok()
                         && export.status().is_some_and(|status| {
                             self.notice.as_ref().is_some_and(|notice| {
-                                matches!(notice.source, Source::Export) && notice.text == status
+                                matches!(&notice.source, Source::Export(destination) if destination == path) && notice.text == status
                             })
                         });
                     changed |= export.complete(result.as_ref().map(|_| ()));
@@ -821,7 +850,7 @@ impl App {
                 }
                 if let Err(error) = result {
                     changed |= self.report_notice(Notice {
-                        source: Source::Export,
+                        source: Source::Export(error.path.clone()),
                         text: export_error.unwrap_or_else(|| io_notice(&error)),
                     });
                 }
@@ -909,7 +938,11 @@ impl App {
                     self.set_notice(io_notice(&error));
                 }
             },
-            IoOutcome::Opened(Ok(Opened::Image { path, image })) => self.open_image(path, image),
+            IoOutcome::Opened(Ok(Opened::Image {
+                path,
+                image,
+                original,
+            })) => self.open_image(path, image, original),
             _ => unreachable!("only successful document loads can be accepted"),
         }
     }
@@ -917,8 +950,8 @@ impl App {
     fn protected_exports(&self) -> Vec<PathBuf> {
         self.export
             .as_ref()
-            .map(|export| export.path().to_path_buf())
             .into_iter()
+            .flat_map(|export| export.paths().iter().cloned())
             .chain(
                 self.mass_export
                     .as_ref()
@@ -1100,21 +1133,23 @@ impl App {
             &self.mass,
             &tones,
         );
-        let source = self.source_size();
-        if self.grid_cache.placement(&self.settings).is_some()
-            && let Some(export) = &mut self.export
+        if let Some(export) = &mut self.export
+            && export.select_card(self.settings.card)
+            && self.notice.as_ref().is_some_and(|notice| matches!(&notice.source, Source::Export(path) if export.paths().contains(path)))
         {
-            let (w, h) = self.grid_cache.grid().expect("processed grid").dimensions();
-            if let Some(job) = export.sync(
-                self.grid_cache.dithered().expect("dithered grid"),
-                w,
-                h,
+            self.notice = None;
+        }
+        if let Some(placement) = self.grid_cache.placement(&self.settings)
+            && let Some(export) = &mut self.export
+            && let Some(job) = export.sync(
+                &self.grid_cache,
+                &self.document,
                 &self.settings,
-                source,
+                placement,
                 changed,
-            ) {
-                self.outbox.push((job, 0));
-            }
+            )
+        {
+            self.outbox.push((job, 0));
         }
         if let Some(export) = &mut self.mass_export {
             let version = self.grid_cache.mass_version();
