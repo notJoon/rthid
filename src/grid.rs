@@ -351,7 +351,7 @@ fn triangle_region(
         let (start, weights) = triangle_weights(source.1, size.1, y as u32 + top);
 
         for (i, weight) in weights.into_iter().enumerate() {
-            for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
+            for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let input = sample(first + x as u32, start + i as u32);
                 for c in 0..4 {
                     pixel[c] += f32::from(input[c]) * weight;
