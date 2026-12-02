@@ -407,3 +407,59 @@ fn open_image_resets_navigation_and_rewrites_companion() {
     assert_eq!(path, output);
     assert_eq!(image.dimensions(), (1000, 1800));
 }
+
+#[test]
+#[ignore = "release PNG export timing"]
+fn time_full_resolution_card_export() {
+    use std::{
+        hash::{DefaultHasher, Hash, Hasher},
+        time::Instant,
+    };
+    for (w, h, dot, layers, dpi) in [
+        (16384, 16, 100, 0, 25),
+        (4096, 3072, 20, 0, 25),
+        (4096, 3072, 20, 0, 300),
+        (16384, 512, 100, 8, 25),
+        (16384, 1024, 100, 8, 25),
+    ] {
+        let source = RgbaImage::from_fn(w, h, |x, y| {
+            image::Rgba([x as u8, y as u8, (x ^ y) as u8, 255])
+        });
+        let preview = image::imageops::resize(
+            &source,
+            1024,
+            (h * 1024 / w).max(1),
+            image::imageops::FilterType::Triangle,
+        );
+        let mut app = App::new(
+            None,
+            Some("out.png".into()),
+            None,
+            Some(dpi),
+            Loaded::default(),
+        );
+        app.settings.card = BUSINESS_CARD;
+        app.settings.dot = dot;
+        app.open_image("photo.png".into(), preview, Some(source.into()));
+        for i in 0..layers {
+            let layer = app.document.add_layer(format!("Dodge {i}"));
+            app.document.paint(layer, |map| map.add(512 + i, 16, 32));
+        }
+        app.settings.zoom = 400;
+        let mut times = Vec::new();
+        for n in 0..11 {
+            app.settings.pan_x = if n % 2 == 0 { 0 } else { 10 };
+            let start = Instant::now();
+            app.refresh(false);
+            let bytes = encoded_bytes(jobs(&mut app).pop().unwrap()).1;
+            times.push(start.elapsed());
+            let mut hash = DefaultHasher::new();
+            bytes.hash(&mut hash);
+            if n < 2 {
+                eprintln!("{w}x{h} {dpi}dpi hash {}", hash.finish());
+            }
+        }
+        times.sort();
+        eprintln!("{w}x{h} {dpi}dpi median {:?}", times[5]);
+    }
+}

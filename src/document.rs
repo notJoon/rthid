@@ -435,7 +435,9 @@ impl Document {
             for y in top..(top + TILE).min(self.height) {
                 for x in left..(left + TILE).min(self.width) {
                     let offset: i32 = maps.iter().map(|map| i32::from(map.get(x, y))).sum();
-                    apply_offset(output.get_pixel_mut(x, y), offset);
+                    if offset != 0 {
+                        apply_factor(output.get_pixel_mut(x, y), exposure_factor(offset));
+                    }
                 }
             }
         }
@@ -443,25 +445,40 @@ impl Document {
     }
 }
 
-/// Applies preview-coordinate exposure maps to the original before orientation or placement.
-pub(crate) fn expose_original(source: &mut Arc<RgbaImage>, maps: &[ExposureMap]) {
-    let Some(first) = maps.first() else { return };
-    let source = Arc::make_mut(source);
-    let (w, h) = source.dimensions();
-    for (x, y, pixel) in source.enumerate_pixels_mut() {
-        // Map original pixel centers to their nearest preview pixels.
+/// Builds a sampler for preview-coordinate exposure maps on the original.
+pub(crate) fn original_exposure(
+    maps: &[ExposureMap],
+    (w, h): (u32, u32),
+) -> impl FnMut(&mut image::Rgba<u8>, u32, u32) {
+    let mut previous = None;
+    let mut factor = 1.0;
+    move |pixel, x, y| {
+        let Some(first) = maps.first() else { return };
         let px = (2 * x + 1) * first.width() / (2 * w);
         let py = (2 * y + 1) * first.height() / (2 * h);
-        let offset = maps.iter().map(|map| i32::from(map.get(px, py))).sum();
-        apply_offset(pixel, offset);
+        // Adjacent original pixels often share one preview exposure.
+        if previous != Some((px, py)) {
+            let (tile, index) = first.position(px, py);
+            let offset: i32 = maps
+                .iter()
+                .filter_map(|map| map.tiles[tile].as_ref())
+                .map(|tile| i32::from(tile[index]))
+                .sum();
+            factor = exposure_factor(offset);
+            previous = Some((px, py));
+        }
+        apply_factor(pixel, factor);
     }
 }
 
-fn apply_offset(pixel: &mut image::Rgba<u8>, offset: i32) {
-    if offset == 0 {
+fn exposure_factor(offset: i32) -> f32 {
+    (offset as f32 / f32::from(STOP)).exp2()
+}
+
+fn apply_factor(pixel: &mut image::Rgba<u8>, factor: f32) {
+    if factor == 1.0 {
         return;
     }
-    let factor = (offset as f32 / f32::from(STOP)).exp2();
     for channel in &mut pixel.0[..3] {
         *channel = (f32::from(*channel) * factor).round().clamp(0.0, 255.0) as u8;
     }

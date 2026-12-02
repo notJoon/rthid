@@ -1,7 +1,7 @@
 //! Companion PNG and mass-study SVG destinations and latest write errors.
 
 use crate::{
-    document::{Document, expose_original},
+    document::Document,
     grid::{GridCache, dither_grid, placed_grid},
     print::Placement,
     settings::{CARDS, Card, Settings},
@@ -199,14 +199,13 @@ impl Export {
             }
             let path = self.state.path.clone();
             let dpi = self.dpi;
-            let job = if let Some(mut original) = original {
+            let job = if let Some(original) = original {
                 let maps: Vec<_> = document.visible_exposures().cloned().collect();
                 let options = settings.options();
                 Job::Export {
                     path,
                     write: Box::new(move |file| {
-                        expose_original(&mut original, &maps);
-                        let grid = placed_grid(&original, placement);
+                        let grid = placed_grid(&original, placement, &maps);
                         let indices = dither_grid(&grid, placement, &options);
                         let grid = Grid::new(indices, w, h, options.palette)?;
                         rthid_render::write_png(file, &grid, size, dpi)

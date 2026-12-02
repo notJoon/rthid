@@ -1,10 +1,10 @@
 //! Source image, print grid and processed preview caches.
 
 use crate::{
-    document::{Document, Revision},
+    document::{Document, ExposureMap, Revision, original_exposure},
     memo::Memo,
     print::Placement,
-    settings::Settings,
+    settings::{Rotation, Settings},
 };
 use image::{Rgba, RgbaImage, imageops};
 use rthid_dither::{
@@ -121,7 +121,7 @@ impl GridCache {
                 placement,
                 composed: self.composed.as_ref().map(|_| self.composed_generation),
             },
-            || placed_grid(source, placement),
+            || placed_grid(source, placement, &[]),
         );
         let grid = self.grid.get().expect("processed grid");
         let (w, h) = grid.dimensions();
@@ -208,33 +208,43 @@ impl GridCache {
 }
 
 /// Places the oriented source on the dot grid using preview geometry.
-pub(crate) fn placed_grid(source: &RgbaImage, placement: Placement) -> RgbaImage {
-    let mut grid = RgbaImage::from_pixel(placement.width, placement.height, image::Rgba([255; 4]));
-    if placement.aw > 0 {
-        let mut rotated = placement.rotation.apply(source);
-        if placement.flip {
-            imageops::flip_horizontal_in_place(rotated.to_mut());
-        }
-        let (x0, y0, x1, y1) = placement.covered();
-        let left = (i64::from(x0) - placement.x) as u32;
-        let top = (i64::from(y0) - placement.y) as u32;
-        let resized = resize_region(
-            &rotated,
-            (placement.sw, placement.sh),
-            (left, top, x1 - x0, y1 - y0),
-        );
-        imageops::replace(
-            &mut grid,
-            &resized,
-            i64::from(placement.inset + x0),
-            i64::from(placement.inset + y0),
-        );
+pub(crate) fn placed_grid(
+    source: &RgbaImage,
+    placement: Placement,
+    maps: &[ExposureMap],
+) -> RgbaImage {
+    let paper = || RgbaImage::from_pixel(placement.width, placement.height, Rgba([255; 4]));
+    if placement.aw == 0 {
+        return paper();
     }
+    let (x0, y0, x1, y1) = placement.covered();
+    let left = (i64::from(x0) - placement.x) as u32;
+    let top = (i64::from(y0) - placement.y) as u32;
+    let resized = resize_region(source, placement, maps, (left, top, x1 - x0, y1 - y0));
+    if resized.dimensions() == (placement.width, placement.height) {
+        return resized;
+    }
+    let mut grid = paper();
+    imageops::replace(
+        &mut grid,
+        &resized,
+        i64::from(placement.inset + x0),
+        i64::from(placement.inset + y0),
+    );
     grid
 }
 
 /// Dithers covered dots and fills uncovered dots with paper.
 pub(crate) fn dither_grid(grid: &RgbaImage, placement: Placement, options: &Options) -> Vec<u8> {
+    let (x0, y0, x1, y1) = placement.covered();
+    if (x1 - x0, y1 - y0) == grid.dimensions() {
+        return dither::dither(
+            grid.as_raw(),
+            grid.width() as usize,
+            grid.height() as usize,
+            options,
+        );
+    }
     let paper = (options.palette.len() - 1) as u8;
     let mut indices = vec![paper; (placement.width * placement.height) as usize];
     if placement.aw > 0 {
@@ -252,7 +262,6 @@ pub(crate) fn dither_grid(grid: &RgbaImage, placement: Placement, options: &Opti
             placement.ah as usize,
             options,
         );
-        let (x0, y0, x1, y1) = placement.covered();
         let (x0, x1) = (x0 as usize, x1 as usize);
         for y in y0..y1 {
             let src = (y * placement.aw) as usize;
@@ -264,43 +273,99 @@ pub(crate) fn dither_grid(grid: &RgbaImage, placement: Placement, options: &Opti
 }
 
 // Only sample visible output pixels to keep extreme source aspect ratios affordable.
-fn resize_region(source: &RgbaImage, size: (u32, u32), region: (u32, u32, u32, u32)) -> RgbaImage {
+fn resize_region(
+    source: &RgbaImage,
+    placement: Placement,
+    maps: &[ExposureMap],
+    region: (u32, u32, u32, u32),
+) -> RgbaImage {
     let (left, top, width, height) = region;
-    if u64::from(size.0) * u64::from(size.1) <= crate::settings::MAX_DOTS {
-        let resized = imageops::resize(source, size.0, size.1, imageops::FilterType::Triangle);
+    let size = (placement.sw, placement.sh);
+    let (w, h) = source.dimensions();
+    let oriented = if placement.rotation.swaps_axes() {
+        (h, w)
+    } else {
+        (w, h)
+    };
+    let resized_area = u64::from(size.0) * u64::from(size.1);
+    let visible_area = u64::from(width) * u64::from(height);
+    if maps.is_empty()
+        && resized_area <= crate::settings::MAX_DOTS
+        && resized_area <= 2 * visible_area
+    {
+        let mut rotated = placement.rotation.apply(source);
+        if placement.flip {
+            imageops::flip_horizontal_in_place(rotated.to_mut());
+        }
+        if size == oriented {
+            return imageops::crop_imm(&*rotated, left, top, width, height).to_image();
+        }
+        let resized = imageops::resize(&*rotated, size.0, size.1, imageops::FilterType::Triangle);
         return imageops::crop_imm(&resized, left, top, width, height).to_image();
     }
-    triangle_region(source, size, region)
+    let mut expose = original_exposure(maps, (w, h));
+    let mut sample = |x, y| {
+        let x = if placement.flip {
+            oriented.0 - 1 - x
+        } else {
+            x
+        };
+        let (x, y) = match placement.rotation {
+            Rotation::R0 => (x, y),
+            Rotation::R90 => (y, h - 1 - x),
+            Rotation::R180 => (w - 1 - x, h - 1 - y),
+            Rotation::R270 => (w - 1 - y, x),
+        };
+        let mut pixel = *source.get_pixel(x, y);
+        expose(&mut pixel, x, y);
+        pixel
+    };
+    if size == oriented {
+        return RgbaImage::from_fn(width, height, |x, y| sample(left + x, top + y));
+    }
+    triangle_region(oriented, size, region, sample)
 }
 
 // Keep the same separable Triangle weights and float precision as the image filter.
 fn triangle_region(
-    source: &RgbaImage,
+    source: (u32, u32),
     size: (u32, u32),
     region: (u32, u32, u32, u32),
+    mut sample: impl FnMut(u32, u32) -> Rgba<u8>,
 ) -> RgbaImage {
     let (left, top, width, height) = region;
-    let mut intermediate = image::Rgba32FImage::new(source.width(), height);
-    for y in 0..height {
-        let (start, weights) = triangle_weights(source.height(), size.1, y + top);
-        for x in 0..source.width() {
-            let mut pixel = [0.0; 4];
-            for (i, weight) in weights.iter().enumerate() {
-                let input = source.get_pixel(x, start + i as u32);
+    if width == 0 || height == 0 {
+        return RgbaImage::new(width, height);
+    }
+    // The vertical pass only needs columns touched by the horizontal filter.
+    let (first, _) = triangle_weights(source.0, size.0, left);
+    let (last, weights) = triangle_weights(source.0, size.0, left + width - 1);
+    let span = last - first + weights.len() as u32;
+    let mut intermediate = image::Rgba32FImage::new(span, height);
+    for (y, row) in intermediate
+        .as_flat_samples_mut()
+        .samples
+        .chunks_exact_mut(span as usize * 4)
+        .enumerate()
+    {
+        let (start, weights) = triangle_weights(source.1, size.1, y as u32 + top);
+
+        for (i, weight) in weights.into_iter().enumerate() {
+            for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
+                let input = sample(first + x as u32, start + i as u32);
                 for c in 0..4 {
                     pixel[c] += f32::from(input[c]) * weight;
                 }
             }
-            intermediate.put_pixel(x, y, image::Rgba(pixel));
         }
     }
     let mut output = RgbaImage::new(width, height);
     for x in 0..width {
-        let (start, weights) = triangle_weights(source.width(), size.0, x + left);
+        let (start, weights) = triangle_weights(source.0, size.0, left + x);
         for y in 0..height {
             let mut pixel = [0.0; 4];
             for (i, weight) in weights.iter().enumerate() {
-                let input = intermediate.get_pixel(start + i as u32, y);
+                let input = intermediate.get_pixel(start - first + i as u32, y);
                 for c in 0..4 {
                     pixel[c] += input[c] * weight;
                 }
@@ -620,6 +685,61 @@ mod tests {
     }
 
     #[test]
+    fn clipped_exposure_matches_composing_the_original_before_placement() {
+        let source = RgbaImage::from_fn(83, 57, |x, y| {
+            Rgba([x as u8, y as u8, (x * 11 + y * 37) as u8, (x + y) as u8])
+        });
+        let mut map = ExposureMap::new(41, 28);
+        let mut second = ExposureMap::new(41, 28);
+        for y in 0..28 {
+            for x in 0..41 {
+                map.add(x, y, (x as i16 - y as i16) * 16);
+                second.add(x, y, y as i16 * 4);
+            }
+        }
+        let exposed = RgbaImage::from_fn(83, 57, |x, y| {
+            let px = (2 * x + 1) * 41 / 166;
+            let py = (2 * y + 1) * 28 / 114;
+            let factor = ((map.get(px, py) + second.get(px, py)) as f32 / 256.0).exp2();
+            let mut pixel = *source.get_pixel(x, y);
+            for channel in &mut pixel.0[..3] {
+                *channel = (f32::from(*channel) * factor).round().clamp(0.0, 255.0) as u8;
+            }
+            pixel
+        });
+        let maps = [map, second];
+        for rotation in [Rotation::R0, Rotation::R90, Rotation::R180, Rotation::R270] {
+            for flip in [false, true] {
+                let mut oriented = rotation.apply(&exposed);
+                if flip {
+                    imageops::flip_horizontal_in_place(oriented.to_mut());
+                }
+                for size in [oriented.dimensions(), (53, 47), (177, 125)] {
+                    let settings = Settings {
+                        rotation,
+                        flip,
+                        ..Settings::default()
+                    };
+                    let mut placement = Placement::new((41, 28), &settings).unwrap();
+                    (placement.sw, placement.sh) = size;
+                    let full = imageops::resize(
+                        &*oriented,
+                        size.0,
+                        size.1,
+                        imageops::FilterType::Triangle,
+                    );
+                    for (x, y) in [(0, 0), (17, 13), (size.0 - 8, size.1 - 7)] {
+                        assert_eq!(
+                            resize_region(&source, placement, &maps, (x, y, 8, 7)),
+                            imageops::crop_imm(&full, x, y, 8, 7).to_image()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn clipped_triangle_matches_full_resize_exactly() {
         for (iw, ih) in [(1, 9), (9, 1), (17, 13), (8, 8)] {
             let source = RgbaImage::from_fn(iw, ih, |x, y| {
@@ -635,7 +755,8 @@ mod tests {
                     imageops::resize(&source, size.0, size.1, imageops::FilterType::Triangle);
                 for (x, y, w, h) in [(0, 0, size.0, size.1), (1, 1, size.0 - 2, size.1 - 1)] {
                     assert_eq!(
-                        triangle_region(&source, size, (x, y, w, h)),
+                        triangle_region(source.dimensions(), size, (x, y, w, h), |x, y| *source
+                            .get_pixel(x, y)),
                         imageops::crop_imm(&expected, x, y, w, h).to_image(),
                         "{iw}x{ih} -> {size:?}"
                     );
