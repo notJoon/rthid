@@ -2,8 +2,8 @@
 
 use std::path::PathBuf;
 
+use crate::Format;
 use crate::cells::View;
-use crate::export::Format;
 
 use crate::settings::{
     Dither, MAX_COLORS, MAX_NAME_CHARS, Palettes, Preset, Setting, Settings, Templates,

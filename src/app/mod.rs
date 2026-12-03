@@ -1,10 +1,11 @@
 //! Interactive state and the key and mouse handling that changes it.
 
 use crate::{
+    Format,
     brush::{Brush, BrushRow, Stroke},
     cells::{Glyphs, Pixels, View},
     document::{Document, ExposureMap, Revision},
-    export::{self, Export, Format, MassExport},
+    export::{self, Export, MassExport},
     grid::GridCache,
     life::{Life, Preview},
     modal::{Ctx, Effect, Modal, Next, Step},
@@ -589,17 +590,12 @@ impl App {
             .layers
             .selected(self.document.layers().len())
             .unwrap_or(0);
+        let candidate = session.original_candidate().map(Path::to_owned);
         let preview = session.source.clone();
         self.set_image(session.source_path, session.source, None);
         self.original_path = session.original_path;
-        if preview.width().max(preview.height()) == rthid_io::image::MAX_SOURCE_SIDE
-            && let Some(path) = self.original_path.as_ref().or(self.source_path.as_ref())
-        {
-            let job = Job::load(path.clone(), move |path| {
-                let (image, original) =
-                    rthid_io::image::load_with_original(path).map_err(std::io::Error::other)?;
-                Ok(original.filter(|_| image == *preview))
-            });
+        if let Some(path) = candidate {
+            let job = Job::load(path, move |path| session::matching_original(path, &preview));
             let tag = self.next_token();
             self.original_request = Some(tag);
             self.outbox.push((job, tag));

@@ -914,11 +914,11 @@ fn draw_modal(frame: &mut Frame, app: &App, screen_layout: &Layout) {
                     ..field
                 };
                 let label = match export.format {
-                    crate::export::Format::Png => "PNG composite",
-                    crate::export::Format::Zip => "ZIP separations",
-                    crate::export::Format::Svg => "SVG mass study",
+                    crate::Format::Png => "PNG composite",
+                    crate::Format::Zip => "ZIP separations",
+                    crate::Format::Svg => "SVG mass study",
                 };
-                if export.format == crate::export::Format::Svg {
+                if export.format == crate::Format::Svg {
                     frame.render_widget(Paragraph::new(label), options);
                 } else {
                     let prefix = format!("{label}   DPI: ");

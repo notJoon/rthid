@@ -25,8 +25,10 @@ pub(crate) struct ViewState {
     view: View,
     mass_return: View,
     mass_minimap: bool,
-    mass: MassOptions,
-    mass_tones: Option<[PaletteColor; 4]>,
+    /// Contour settings for the mass sheet.
+    pub(crate) mass: MassOptions,
+    /// Explicit ink colors when the sheet uses a fixed palette.
+    pub(crate) mass_tones: Option<[PaletteColor; 4]>,
     pub(crate) viewport: Viewport,
 }
 
@@ -68,6 +70,23 @@ pub(crate) struct Session {
     pub settings: Settings,
     /// User controlled preview state.
     pub view: ViewState,
+}
+
+impl Session {
+    /// A capped preview may have a larger original available on disk.
+    pub(crate) fn original_candidate(&self) -> Option<&Path> {
+        (self.source.width().max(self.source.height()) == rthid_io::image::MAX_SOURCE_SIDE)
+            .then(|| self.original_path.as_deref().unwrap_or(&self.source_path))
+    }
+}
+
+/// Recovers full resolution only when the decoded preview matches the saved pixels.
+pub(crate) fn matching_original(
+    path: &Path,
+    preview: &RgbaImage,
+) -> io::Result<Option<Arc<RgbaImage>>> {
+    let (image, original) = rthid_io::image::load_with_original(path).map_err(io::Error::other)?;
+    Ok(original.filter(|_| image == *preview))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -902,6 +921,42 @@ mod tests {
             settings: app.settings.clone(),
             view: ViewState::capture(&app),
         }
+    }
+
+    #[test]
+    fn batch_render_uses_saved_flip_and_visible_exposures() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("cover.rthid");
+        let mut session = fixture();
+        session.settings = Settings {
+            flip: true,
+            palette: Palette::new("BW".into(), vec!["#000".into(), "#fff".into()]).unwrap(),
+            ..Settings::default()
+        };
+        session.source = Arc::new(RgbaImage::from_pixel(67, 65, Rgba([240, 240, 240, 255])));
+        session.document.select(Some(2));
+        session
+            .document
+            .target_mut()
+            .unwrap()
+            .exposure
+            .add(1, 1, i16::MIN);
+        write(&dir, session).unwrap();
+
+        crate::render::run(crate::RenderArgs {
+            inputs: vec![dir],
+            template: None,
+            dpi: None,
+            out_dir: temp.path().into(),
+            format: crate::Format::Png,
+            config: None,
+        })
+        .unwrap();
+        let png = image::open(temp.path().join("cover-image.png"))
+            .unwrap()
+            .to_rgb8();
+        assert_eq!(png.get_pixel(66 * 4, 0).0, [0; 3]);
+        assert_eq!(png.get_pixel(65 * 4, 4).0, [255; 3]);
     }
 
     fn assert_equal(a: &Session, b: &Session) {

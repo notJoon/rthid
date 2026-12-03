@@ -1,6 +1,7 @@
 //! Companion PNG and mass-study SVG destinations and latest write errors.
 
 use crate::{
+    Format,
     document::{Document, ExposureMap},
     grid::{GridCache, dither_grid, placed_grid},
     print::Placement,
@@ -16,17 +17,6 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-
-/// Encoders available in the interactive export dialog.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Format {
-    /// Composite raster image.
-    Png,
-    /// Composite and individual ink plates.
-    Zip,
-    /// Mass study sheet.
-    Svg,
-}
 
 impl Format {
     /// Moves between formats in display order.
@@ -414,20 +404,28 @@ pub(crate) fn mass_job(
     let options = options.clone();
     Job::Export {
         path,
-        write: Box::new(move |file| {
-            let rings = study.rounded_rings();
-            rthid_render::write_mass_svg(
-                file,
-                &MassSheet {
-                    preview: preview.as_raw(),
-                    preview_w: preview.width(),
-                    preview_h: preview.height(),
-                    study: &study,
-                    rings: &rings,
-                    tones,
-                    options: &options,
-                },
-            )
-        }),
+        write: Box::new(move |file| write_mass(file, &preview, &study, tones, &options)),
     }
+}
+
+/// Writes the placed image and its rounded mass contours on one sheet.
+pub(crate) fn write_mass(
+    file: &mut std::fs::File,
+    preview: &RgbaImage,
+    study: &MassStudy,
+    tones: [[u8; 3]; 4],
+    options: &MassOptions,
+) -> io::Result<()> {
+    rthid_render::write_mass_svg(
+        file,
+        &MassSheet {
+            preview: preview.as_raw(),
+            preview_w: preview.width(),
+            preview_h: preview.height(),
+            study,
+            rings: &study.rounded_rings(),
+            tones,
+            options,
+        },
+    )
 }

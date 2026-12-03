@@ -44,6 +44,7 @@ mod memo;
 mod modal;
 /// Physical card composition.
 mod print;
+mod render;
 /// Editing session directories.
 mod session;
 /// Editable settings and palette presets.
@@ -77,8 +78,15 @@ use rthid_term::{BufferedTerminal, SessionOptions, run_terminal_with_options, sy
 use crate::{app::App, cells::Glyphs, ui::Renderer};
 
 #[derive(Parser)]
-#[command(version, about)]
+#[command(
+    version,
+    about,
+    args_conflicts_with_subcommands = true,
+    disable_help_subcommand = true
+)]
 struct Args {
+    #[command(subcommand)]
+    command: Option<Command>,
     /// Source image or session directory to preview.
     image: Option<PathBuf>,
     /// Write a companion PNG to a file or existing directory. Directories use
@@ -107,6 +115,45 @@ struct Args {
     /// Detect terminal graphics or use glyph rendering.
     #[arg(long, value_enum, default_value = "auto")]
     graphics: CliGraphics,
+}
+
+#[derive(clap::Subcommand)]
+enum Command {
+    /// Render images or saved sessions without opening the terminal editor.
+    Render(RenderArgs),
+}
+
+#[derive(clap::Args)]
+struct RenderArgs {
+    /// Images or session directories to export.
+    #[arg(required = true)]
+    inputs: Vec<PathBuf>,
+    /// Apply a saved settings template.
+    #[arg(long, value_name = "NAME")]
+    template: Option<String>,
+    /// Raster output resolution in dots per inch.
+    #[arg(long, value_name = "N", value_parser = settings::parse_dpi)]
+    dpi: Option<u32>,
+    /// Directory for the rendered files.
+    #[arg(long, value_name = "DIR", default_value = ".")]
+    out_dir: PathBuf,
+    /// Output file format.
+    #[arg(long, value_enum, default_value = "png")]
+    format: Format,
+    /// Load templates from this TOML file.
+    #[arg(long, value_name = "PATH")]
+    config: Option<PathBuf>,
+}
+
+/// Output formats shared by the editor and batch renderer.
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Format {
+    /// Composite raster image.
+    Png,
+    /// Composite and individual ink plates.
+    Zip,
+    /// Mass study sheet.
+    Svg,
 }
 
 // TODO: CliGlyphs mirrors cells::Glyphs to keep clap out of lower modules.
@@ -201,6 +248,7 @@ fn check_export_source(source: &Path, destinations: &[impl AsRef<Path>]) -> io::
 
 fn run() -> io::Result<()> {
     let Args {
+        command,
         image: path,
         preview_png,
         mass_svg,
@@ -211,6 +259,9 @@ fn run() -> io::Result<()> {
         mass_invert,
         graphics,
     } = Args::parse();
+    if let Some(Command::Render(args)) = command {
+        return render::run(args);
+    }
     let glyphs = glyphs.map(|glyphs| match glyphs {
         CliGlyphs::Sextant => Glyphs::Sextant,
         CliGlyphs::Quadrant => Glyphs::Quadrant,
@@ -545,6 +596,24 @@ mod tests {
     }
 
     #[test]
+    fn render_requires_inputs_and_accepts_dpi_without_preview_png() {
+        assert!(Args::try_parse_from(["rthid", "render"]).is_err());
+        for dpi in ["0", "4801"] {
+            assert!(Args::try_parse_from(["rthid", "render", "photo.png", "--dpi", dpi]).is_err());
+        }
+        let args =
+            Args::try_parse_from(["rthid", "render", "a.png", "b.rthid", "--dpi", "4800"]).unwrap();
+        let Some(Command::Render(render)) = args.command else {
+            panic!("expected render")
+        };
+        assert_eq!(
+            render.inputs,
+            [PathBuf::from("a.png"), PathBuf::from("b.rthid")]
+        );
+        assert_eq!(render.dpi, Some(4800));
+    }
+
+    #[test]
     fn cli_defaults_definition_and_values() {
         let args = Args::try_parse_from(["rthid"]).unwrap();
         assert_eq!(args.image, None);
@@ -574,6 +643,7 @@ mod tests {
             "presets.toml",
         ])
         .unwrap();
+        assert!(args.command.is_none());
         assert_eq!(args.image, Some(PathBuf::from("photo.png")));
         assert_eq!(args.config, Some(PathBuf::from("presets.toml")));
         assert_eq!(args.preview_png, Some(PathBuf::from("dots.png")));

@@ -13,6 +13,16 @@ again to open, apply, or edit. The wheel moves the selection. You can also drop 
 that supports bracketed paste. Open errors appear in the status line and keep
 the current image and dialog available.
 
+Use `render` to export images or saved sessions without opening the editor:
+
+```sh
+rthid render photos/*.png cover.rthid --format zip --dpi 300 --out-dir prints
+```
+
+The default output is PNG in the current directory. Use `--template NAME` to
+apply saved settings or `--format svg` for a mass study sheet. To open an image
+literally named `render` in the editor, pass `./render`.
+
 See [docs/preview.md](docs/preview.md) for keys and options.
 
 Press `P` to manage palette presets and `T` to save or apply settings templates.
