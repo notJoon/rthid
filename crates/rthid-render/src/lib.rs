@@ -4,8 +4,10 @@
 use rthid_dither::dither::PaletteColor;
 use std::io;
 
+mod separations;
 mod svg;
 
+pub use separations::write_separations;
 pub use svg::{MassSheet, write_mass_svg};
 
 /// Samples dots into opaque RGBA pixels with nearest neighbor sampling.
@@ -195,12 +197,24 @@ pub fn write_png(
 ) -> io::Result<()> {
     grid.validate()?;
     check_output_size(size)?;
+    encode_png(writer, grid, size, dpi, |i| {
+        grid.palette[usize::from(i)].rgb
+    })
+}
+
+fn encode_png(
+    writer: impl io::Write,
+    grid: &Grid,
+    size: (u32, u32),
+    dpi: Option<u32>,
+    color_of: impl Fn(u8) -> [u8; 3],
+) -> io::Result<()> {
     let (width, height) = size;
     let pixels = rasterize(
         &grid.indices,
         (grid.w as usize, grid.h as usize),
         (width as usize, height as usize),
-        |i| grid.palette[usize::from(i)].rgb,
+        color_of,
     );
     let mut writer = PngWriter {
         inner: writer,

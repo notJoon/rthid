@@ -1,12 +1,13 @@
 //! Companion PNG and mass-study SVG destinations and latest write errors.
 
 use crate::{
-    document::Document,
+    document::{Document, ExposureMap},
     grid::{GridCache, dither_grid, placed_grid},
     print::Placement,
     settings::{CARDS, Card, Settings},
 };
 use image::RgbaImage;
+use rthid_dither::dither::Options;
 use rthid_dither::mass::{MassOptions, MassStudy};
 use rthid_io::io::{Cause, IoError, Job, Op};
 use rthid_render::{Grid, MassSheet, check_output_size, preview_size};
@@ -83,6 +84,68 @@ impl ExportState {
     }
 }
 
+/// Renders the placed source and visible exposures with the export palette.
+pub(crate) fn render_grid(
+    source: &RgbaImage,
+    placement: Placement,
+    maps: &[ExposureMap],
+    options: Options,
+) -> io::Result<Grid> {
+    let grid = placed_grid(source, placement, maps);
+    let indices = dither_grid(&grid, placement, &options);
+    Grid::new(indices, placement.width, placement.height, options.palette)
+}
+
+/// Resolves print or preview dimensions and checks the raster allocation limit.
+pub(crate) fn output_size(
+    settings: &Settings,
+    source: (u32, u32),
+    placement: Placement,
+    dpi: Option<u32>,
+) -> io::Result<(u32, u32)> {
+    let size = match dpi {
+        Some(dpi) => crate::print::png_size(settings, source, dpi)?,
+        None => preview_size(placement.width, placement.height),
+    };
+    check_output_size(size)?;
+    Ok(size)
+}
+
+/// Captures the current pixels or defers rendering the original to the IO worker.
+pub(crate) fn grid_job(
+    path: PathBuf,
+    cache: &GridCache,
+    document: &Document,
+    settings: &Settings,
+    placement: Placement,
+    original: Option<Arc<RgbaImage>>,
+    write: impl FnOnce(&mut std::fs::File, &Grid) -> io::Result<()> + Send + 'static,
+) -> io::Result<Job> {
+    if let Some(original) = original {
+        let maps: Vec<_> = document.visible_exposures().cloned().collect();
+        let options = settings.options();
+        Ok(Job::Export {
+            path,
+            write: Box::new(move |file| {
+                let grid = render_grid(&original, placement, &maps, options)?;
+                write(file, &grid)
+            }),
+        })
+    } else {
+        let indices = cache.dithered().expect("dithered grid").clone();
+        let grid = Grid::new(
+            indices,
+            placement.width,
+            placement.height,
+            settings.palette.colors().to_vec(),
+        )?;
+        Ok(Job::Export {
+            path,
+            write: Box::new(move |file| write(file, &grid)),
+        })
+    }
+}
+
 impl Export {
     /// Retains the destination and optional physical resolution for future writes.
     pub fn new(path: PathBuf, source: Option<&Path>, dpi: Option<u32>) -> Self {
@@ -150,17 +213,11 @@ impl Export {
     /// Resolves and validates the companion PNG size before submission.
     fn size(
         &self,
-        w: u32,
-        h: u32,
+        placement: Placement,
         settings: &Settings,
         source: (u32, u32),
     ) -> Result<(u32, u32), IoError> {
-        let size = match self.dpi {
-            Some(dpi) => crate::print::png_size(settings, source, dpi),
-            None => Ok(preview_size(w, h)),
-        };
-        size.and_then(|size| check_output_size(size).map(|()| size))
-            .map_err(|error| self.invalid(error))
+        output_size(settings, source, placement, self.dpi).map_err(|error| self.invalid(error))
     }
 
     fn invalid(&self, error: io::Error) -> IoError {
@@ -181,8 +238,7 @@ impl Export {
         changed: bool,
     ) -> Option<Job> {
         let source = cache.source.as_ref()?.dimensions();
-        let (w, h) = (placement.width, placement.height);
-        let result = self.size(w, h, settings, source).and_then(|size| {
+        let result = self.size(placement, settings, source).and_then(|size| {
             let rotated = if placement.rotation.swaps_axes() {
                 (source.1, source.0)
             } else {
@@ -197,29 +253,17 @@ impl Export {
             {
                 return Ok(None);
             }
-            let path = self.state.path.clone();
             let dpi = self.dpi;
-            let job = if let Some(original) = original {
-                let maps: Vec<_> = document.visible_exposures().cloned().collect();
-                let options = settings.options();
-                Job::Export {
-                    path,
-                    write: Box::new(move |file| {
-                        let grid = placed_grid(&original, placement, &maps);
-                        let indices = dither_grid(&grid, placement, &options);
-                        let grid = Grid::new(indices, w, h, options.palette)?;
-                        rthid_render::write_png(file, &grid, size, dpi)
-                    }),
-                }
-            } else {
-                let indices = cache.dithered().expect("dithered grid").clone();
-                let grid = Grid::new(indices, w, h, settings.palette.colors().to_vec())
-                    .map_err(|error| self.invalid(error))?;
-                Job::Export {
-                    path,
-                    write: Box::new(move |file| rthid_render::write_png(file, &grid, size, dpi)),
-                }
-            };
+            let job = grid_job(
+                self.state.path.clone(),
+                cache,
+                document,
+                settings,
+                placement,
+                original,
+                move |file, grid| rthid_render::write_png(file, grid, size, dpi),
+            )
+            .map_err(|error| self.invalid(error))?;
             self.png_size = Some(size);
             self.original_exposure_ids = exposure_ids;
             Ok(Some(job))
