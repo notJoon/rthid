@@ -4,7 +4,7 @@ use crate::{
     brush::{Brush, BrushRow, Stroke},
     cells::{Glyphs, Pixels, View},
     document::{Document, ExposureMap, Revision},
-    export::{Export, MassExport},
+    export::{self, Export, Format, MassExport},
     grid::GridCache,
     life::{Life, Preview},
     modal::{Ctx, Effect, Modal, Next, Step},
@@ -149,6 +149,10 @@ pub struct App {
     export: Option<Export>,
     mass_export: Option<MassExport>,
     source_path: Option<PathBuf>,
+    original: Option<Arc<RgbaImage>>,
+    original_path: Option<PathBuf>,
+    original_request: Option<u64>,
+    pending_exports: std::collections::HashMap<PathBuf, u64>,
     /// Directory used when saving the current editing session.
     pub(crate) session: Option<PathBuf>,
     saved: Option<SavedState>,
@@ -381,6 +385,10 @@ impl App {
             export,
             mass_export: mass_svg.map(MassExport::new),
             source_path: None,
+            original: None,
+            original_path: None,
+            original_request: None,
+            pending_exports: Default::default(),
             session: None,
             saved: None,
             saved_token: 0,
@@ -518,7 +526,9 @@ impl App {
         if let Some(original) = self.modal.as_ref().and_then(Modal::editor_original) {
             self.settings = original.clone();
         }
-        if matches!(&self.modal, Some(Modal::Editor(_) | Modal::Confirm { .. })) {
+        if matches!(&self.modal, Some(Modal::Editor(_) | Modal::Confirm { .. }))
+            || matches!(&self.modal, Some(Modal::OpenFile(picker)) if picker.export.is_some())
+        {
             self.modal = None;
             self.set_notice("dialog closed: another document was opened".into());
         }
@@ -530,15 +540,15 @@ impl App {
         self.stroke = None;
         self.saved_token = 0;
         self.save_uncertain = false;
+        self.original_path = Some(path.clone());
         self.source_path = Some(path);
         self.session = None;
         self.document = Document::new(image.width(), image.height());
         self.layers.invalidate();
         self.layers.select(row);
         self.grid_cache.set_source(image);
-        if let Some(export) = &mut self.export {
-            export.original = original;
-        }
+        self.original = original;
+        self.original_request = None;
         self.viewport = Viewport::default();
         self.last_drag = None;
         self.settings.reset_composition();
@@ -579,7 +589,21 @@ impl App {
             .layers
             .selected(self.document.layers().len())
             .unwrap_or(0);
+        let preview = session.source.clone();
         self.set_image(session.source_path, session.source, None);
+        self.original_path = session.original_path;
+        if preview.width().max(preview.height()) == rthid_io::image::MAX_SOURCE_SIDE
+            && let Some(path) = self.original_path.as_ref().or(self.source_path.as_ref())
+        {
+            let job = Job::load(path.clone(), move |path| {
+                let (image, original) =
+                    rthid_io::image::load_with_original(path).map_err(std::io::Error::other)?;
+                Ok(original.filter(|_| image == *preview))
+            });
+            let tag = self.next_token();
+            self.original_request = Some(tag);
+            self.outbox.push((job, tag));
+        }
         self.document = session.document;
         self.layers.select(row);
         self.settings = session.settings;
@@ -662,6 +686,7 @@ impl App {
         ));
         let snapshot = Session {
             source_path: self.source_path.clone().unwrap(),
+            original_path: self.original_path.clone(),
             source,
             document: self.document.clone(),
             settings: self.settings.clone(),
@@ -738,6 +763,15 @@ impl App {
 
     /// Applies a finished job and reports whether the display changed.
     pub fn complete(&mut self, done: Done) -> bool {
+        if self.original_request == Some(done.tag)
+            && let IoOutcome::Loaded(result) = done.outcome
+        {
+            self.original_request = None;
+            self.original = result
+                .ok()
+                .and_then(|output| output.downcast::<Option<Arc<RgbaImage>>>().ok()?.1);
+            return self.original.is_some();
+        }
         let mut changed = false;
         let mut edited_during_open = false;
         // Dialog that asked for the result. Listings always come from one.
@@ -824,6 +858,13 @@ impl App {
                 let path = result
                     .as_ref()
                     .map_or_else(|error| &error.path, |path| path);
+                if self.pending_exports.get(path) == Some(&done.tag) {
+                    self.pending_exports.remove(path);
+                    return self.set_notice(match &result {
+                        Ok(path) => format!("exported {}", path.display()),
+                        Err(error) => format!("export: {}: {}", error.cause, path.display()),
+                    });
+                }
                 if self
                     .export
                     .as_ref()
@@ -900,7 +941,7 @@ impl App {
 
     /// Queues an image load and shows its file name while loading.
     pub fn request_open(&mut self, path: PathBuf, dir: Option<PathBuf>) {
-        let resolved = Self::resolve_open(&path, dir.as_deref());
+        let resolved = rthid_io::path::resolve_entered(&path, dir.as_deref());
         if self.modified() && !(resolved.is_dir() && !session::is_session(&resolved)) {
             self.confirm(
                 Confirm::new("Discard unsaved changes?")
@@ -910,23 +951,6 @@ impl App {
             );
         } else {
             self.start_open(path, dir);
-        }
-    }
-
-    fn resolve_open(path: &Path, dir: Option<&Path>) -> PathBuf {
-        let expanded = path.to_str().map_or_else(
-            || path.to_path_buf(),
-            |text| {
-                rthid_io::path::expand_tilde(
-                    text,
-                    std::env::var_os("HOME").as_deref().map(Path::new),
-                )
-            },
-        );
-        if expanded.is_relative() {
-            dir.map_or_else(|| expanded.clone(), |dir| dir.join(&expanded))
-        } else {
-            expanded
         }
     }
 
@@ -961,7 +985,7 @@ impl App {
     }
 
     fn start_open(&mut self, path: PathBuf, dir: Option<PathBuf>) {
-        let resolved = Self::resolve_open(&path, dir.as_deref());
+        let resolved = rthid_io::path::resolve_entered(&path, dir.as_deref());
         let routed = session::route(&resolved);
         let display = routed.as_ref().unwrap_or(&resolved);
         let token = self.next_token();
@@ -1120,12 +1144,15 @@ impl App {
         }
     }
 
+    fn mass_colors(&self) -> [PaletteColor; 4] {
+        self.mass_tones
+            .unwrap_or_else(|| mass::tones_from_palette(self.settings.palette.colors(), &self.mass))
+    }
+
     fn refresh(&mut self, inset_mass: bool) {
         let need_dither = self.view == View::Dithered || self.has_export();
-        let tones = self.mass_tones.unwrap_or_else(|| {
-            mass::tones_from_palette(self.settings.palette.colors(), &self.mass)
-        });
-        let changed = self.grid_cache.refresh(
+        let tones = self.mass_colors();
+        self.grid_cache.refresh(
             &self.document,
             &self.settings,
             need_dither,
@@ -1146,7 +1173,7 @@ impl App {
                 &self.document,
                 &self.settings,
                 placement,
-                changed,
+                self.original.clone(),
             )
         {
             self.outbox.push((job, 0));
@@ -1645,7 +1672,7 @@ impl App {
             self.last_drag = None;
             return;
         }
-        if key.code == KeyCode::Char('o') {
+        if matches!(key.code, KeyCode::Char('o' | 'E')) {
             let start = self
                 .session
                 .as_deref()
@@ -1654,7 +1681,22 @@ impl App {
                 .filter(|path| !path.as_os_str().is_empty())
                 .unwrap_or_else(|| std::path::Path::new("."))
                 .to_path_buf();
-            self.open_dialog(start.clone());
+            if key.code == KeyCode::Char('E') {
+                let Some(source) = self.session.as_ref().or(self.source_path.as_ref()).cloned()
+                else {
+                    self.set_notice("open an image to export".into());
+                    return;
+                };
+                let generation = self.next_token();
+                self.show_modal(Modal::export_file(
+                    start.clone(),
+                    generation,
+                    source,
+                    self.settings.card,
+                ));
+            } else {
+                self.open_dialog(start.clone());
+            }
             self.request_list(start);
             return;
         }
@@ -1853,6 +1895,124 @@ impl App {
         }
     }
 
+    fn write_export(
+        &mut self,
+        mut path: PathBuf,
+        format: Format,
+        dpi: Option<u32>,
+        overwrite: bool,
+    ) -> Result<(), String> {
+        let source = self.source_path().ok_or("open an image to export")?;
+        if path.is_dir() && !overwrite {
+            if self
+                .session
+                .as_ref()
+                .is_some_and(|dir| crate::same_path(dir, &path))
+            {
+                return Err(format!(
+                    "cannot export to the open session directory: {}",
+                    path.display()
+                ));
+            }
+            path.push(format.filename(
+                self.session.as_deref().or(Some(source)),
+                self.settings.card,
+                dpi,
+            ));
+        }
+        for source in [Some(source), self.original_path.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            crate::check_export_source(source, &[&path]).map_err(|e| e.to_string())?;
+        }
+        if let Some(dir) = &self.session {
+            let resolved = rthid_io::atomic::destination(&path).map_err(|e| e.to_string())?;
+            session::check_exports(dir, &[resolved]).map_err(|e| e.to_string())?;
+        }
+        if self
+            .protected_exports()
+            .iter()
+            .any(|p| crate::same_path(p, &path))
+        {
+            return Err(format!("companion export destination: {}", path.display()));
+        }
+        if !overwrite && path.try_exists().map_err(|e| e.to_string())? {
+            self.confirm(
+                Confirm::new("Overwrite export?")
+                    .detail(path.display().to_string())
+                    .yes_label("overwrite"),
+                Effect::OverwriteExport(path, format, dpi),
+            );
+            return Ok(());
+        }
+        let placement = self
+            .grid_cache
+            .placement(&self.settings)
+            .ok_or("export dimensions unavailable")?;
+        let tones = self.mass_colors();
+        self.grid_cache.refresh(
+            &self.document,
+            &self.settings,
+            format != Format::Svg,
+            format == Format::Svg,
+            &self.mass,
+            &tones,
+        );
+        let job = match format {
+            Format::Svg => {
+                let study = self.grid_cache.mass_study().ok_or_else(|| {
+                    self.grid_cache
+                        .mass_error()
+                        .map_or("mass study unavailable", |(_, msg)| msg)
+                })?;
+                export::mass_job(
+                    path.clone(),
+                    self.grid_cache.grid().unwrap(),
+                    study,
+                    tones.map(|tone| tone.rgb),
+                    &self.mass,
+                )
+            }
+            Format::Png | Format::Zip => {
+                let size = export::output_size(&self.settings, self.source_size(), placement, dpi)
+                    .map_err(|e| e.to_string())?;
+                let original = export::sampled_original(
+                    self.original.clone(),
+                    &self.settings,
+                    placement,
+                    self.source_size(),
+                );
+                let base = path
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                export::grid_job(
+                    path.clone(),
+                    &self.grid_cache,
+                    &self.document,
+                    &self.settings,
+                    placement,
+                    original,
+                    move |file, grid| {
+                        if format == Format::Zip {
+                            rthid_render::write_separations(file, grid, size, dpi, &base)
+                        } else {
+                            rthid_render::write_png(file, grid, size, dpi)
+                        }
+                    },
+                )
+                .map_err(|e| e.to_string())?
+            }
+        };
+        let tag = self.next_token();
+        self.pending_exports.insert(path, tag);
+        self.outbox.push((job, tag));
+        self.modal = None;
+        Ok(())
+    }
+
     fn apply(&mut self, effect: Effect) -> Result<(), String> {
         match effect {
             Effect::Choose(setting, index) => {
@@ -1871,6 +2031,10 @@ impl App {
             Effect::OpenConfirmed(path, dir) => self.start_open(path, dir),
             Effect::OpenLoaded(outcome) => self.replace_open(*outcome),
             Effect::SaveSession { dir } => self.save_session(dir),
+            Effect::Export { path, format, dpi } => self.write_export(path, format, dpi, false)?,
+            Effect::OverwriteExport(path, format, dpi) => {
+                self.write_export(path, format, dpi, true)?
+            }
             Effect::Open(path, dir) => self.request_open(path, Some(dir)),
             Effect::ListDir(path) => self.request_list(path),
             Effect::Notice(message) => {

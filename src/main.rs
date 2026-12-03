@@ -89,7 +89,7 @@ struct Args {
     #[arg(long, value_name = "PATH")]
     mass_svg: Option<PathBuf>,
     /// Size the PNG at N DPI (1 to 4800), requiring --preview-png.
-    #[arg(long, value_name = "N", requires = "preview_png", value_parser = clap::value_parser!(u32).range(1..=4800))]
+    #[arg(long, value_name = "N", requires = "preview_png", value_parser = settings::parse_dpi)]
     dpi: Option<u32>,
     /// Load user presets and templates from this TOML file.
     #[arg(long, value_name = "PATH")]
@@ -180,18 +180,23 @@ fn same_path(a: &Path, b: &Path) -> bool {
             (std::path::absolute(a), std::path::absolute(b)),
             (Ok(a), Ok(b)) if a == b
         )
-        || matches!((resolve(a), resolve(b)), (Some(a), Some(b)) if a == b)
+        || matches!((rthid_io::atomic::destination(a), rthid_io::atomic::destination(b)), (Ok(a), Ok(b)) if a == b)
 }
 
-// Canonical path, or canonical parent plus file name when the file does not exist yet.
-fn resolve(path: &Path) -> Option<PathBuf> {
-    path.canonicalize().ok().or_else(|| {
-        let parent = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        Some(parent.canonicalize().ok()?.join(path.file_name()?))
-    })
+fn check_export_source(source: &Path, destinations: &[impl AsRef<Path>]) -> io::Result<()> {
+    check_not_source(source, destinations).map_err(|cause| {
+        io::Error::new(io::ErrorKind::InvalidInput, format!("export path: {cause}"))
+    })?;
+    if destinations
+        .iter()
+        .any(|path| same_path(source, path.as_ref()))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("source image cannot be overwritten: {}", source.display()),
+        ));
+    }
+    Ok(())
 }
 
 fn run() -> io::Result<()> {
@@ -243,9 +248,7 @@ fn run() -> io::Result<()> {
         session::check_destinations(dir, session, &protected)?;
     }
     if let Some(path) = &path {
-        check_not_source(path, &protected).map_err(|cause| {
-            io::Error::new(io::ErrorKind::InvalidInput, format!("export path: {cause}"))
-        })?;
+        check_export_source(path, &protected)?;
     }
     if let Some(svg) = &mass_svg
         && png_paths.iter().any(|png| same_path(png, svg))

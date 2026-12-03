@@ -151,6 +151,7 @@ fn snapshot(app: &App) -> Session {
     Session {
         source: app.grid_cache.source.clone().unwrap(),
         source_path: app.source_path.clone().unwrap(),
+        original_path: None,
         document: app.document.clone(),
         settings: app.settings.clone(),
         view: ViewState::capture(app),

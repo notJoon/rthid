@@ -116,6 +116,7 @@ const GENERAL_KEYS: KeySection = (
         BRUSH_MODE,
         Hint::new("q/Ctrl+C", "quit"),
         Hint::new("o", "open"),
+        Hint::new("E", "export"),
         Hint::new("Ctrl+S", "save"),
         Hint::new("P", "presets"),
         Hint::new("T", "templates"),
@@ -384,6 +385,7 @@ fn generic_main_hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hi
                 Hint::new("r/R", "rotate"),
                 Hint::new("f", "flip"),
                 Hint::new("o", "open"),
+                Hint::new("E", "export"),
                 Hint::new("Ctrl+S", "save"),
                 Hint::new("P", "presets"),
                 Hint::new("T", "templates"),
@@ -391,6 +393,7 @@ fn generic_main_hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hi
         } else {
             vec![
                 Hint::new("o", "open"),
+                Hint::new("E", "export"),
                 Hint::new("Tab", "focus"),
                 EXIT_PREVIEW,
                 Hint::new("q", "quit"),
@@ -406,6 +409,7 @@ fn generic_main_hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hi
         Some(Hint::new("Tab", "focus")),
         Some(Hint::new("q", "quit")),
         Some(Hint::new("o", "open")),
+        Some(Hint::new("E", "export")),
         image.then_some(Hint::new("Ctrl+S", "save")),
         image.then_some(TOGGLE_VIEW),
         image.then_some(Hint::new("a", "mass study")),
@@ -884,17 +888,52 @@ fn draw_modal(frame: &mut Frame, app: &App, screen_layout: &Layout) {
                 })
                 .collect();
             Dialog {
-                title: "Open image",
+                title: if picker.export.is_some() {
+                    "Export"
+                } else {
+                    "Open image"
+                },
                 min_width: 28,
             }
             .render(layout.dialog, frame.buffer_mut());
             let field = layout.field.unwrap();
             let entries = layout.list.unwrap();
-            if let Some(cursor) =
-                picker
-                    .input
-                    .render("", Style::default(), field, frame.buffer_mut())
-            {
+            let mut cursor = picker
+                .input
+                .render("", Style::default(), field, frame.buffer_mut());
+            if let Some(export) = &picker.export {
+                if picker.input.text().is_empty() {
+                    frame.render_widget(
+                        Paragraph::new(picker.dir.join(export.filename()).display().to_string()),
+                        field,
+                    );
+                }
+                let options = Rect {
+                    y: field.y.saturating_add(1),
+                    height: field.height.saturating_sub(1),
+                    ..field
+                };
+                let label = match export.format {
+                    crate::export::Format::Png => "PNG composite",
+                    crate::export::Format::Zip => "ZIP separations",
+                    crate::export::Format::Svg => "SVG mass study",
+                };
+                if export.format == crate::export::Format::Svg {
+                    frame.render_widget(Paragraph::new(label), options);
+                } else {
+                    let prefix = format!("{label}   DPI: ");
+                    let dpi_cursor =
+                        export
+                            .dpi
+                            .render(&prefix, Style::default(), options, frame.buffer_mut());
+                    if export.editing_dpi {
+                        cursor = dpi_cursor;
+                    } else if export.dpi.text().is_empty() {
+                        frame.render_widget(Paragraph::new(format!("{prefix}preview")), options);
+                    }
+                }
+            }
+            if let Some(cursor) = cursor {
                 frame.set_cursor_position(cursor);
             }
             picker.list.render(
@@ -1957,6 +1996,22 @@ mod tests {
                     assert!(key_changes(state, key), "{state:?}: {} ({key:?})", hint.key);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn export_is_advertised_in_help_and_each_main_focus() {
+        let export = Hint::new("E", "export");
+        assert!(GENERAL_KEYS.1.contains(&export));
+        for focus in [
+            Focus::Preview,
+            Focus::Parameters,
+            Focus::Brush,
+            Focus::Layers,
+        ] {
+            let mut app = App::builtin(image::RgbaImage::new(4, 4), None);
+            app.focus = focus;
+            assert!(hints(&app, &app.geometry(test_layout(80, 30, 0).preview)).contains(&export));
         }
     }
 

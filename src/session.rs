@@ -60,6 +60,8 @@ pub(crate) struct Session {
     pub source: Arc<RgbaImage>,
     /// Source location set by `read` and ignored by `write`.
     pub source_path: PathBuf,
+    /// External image used to recover full resolution for exports.
+    pub original_path: Option<PathBuf>,
     /// Layer order, selection and exposure offsets.
     pub document: Document,
     /// Complete processing settings.
@@ -75,6 +77,8 @@ struct Manifest {
     source_width: u32,
     source_height: u32,
     source_hash: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    original_path: Option<PathBuf>,
     settings: FileSettings,
     view: FileView,
     layers: Vec<FileLayer>,
@@ -479,6 +483,7 @@ fn read_once(dir: &Path, after_manifest: &mut impl FnMut()) -> io::Result<Sessio
     let view = manifest.view.into_state().map_err(|e| named(&path, e))?;
     Ok(Session {
         source_path,
+        original_path: manifest.original_path,
         source: source.into(),
         document,
         settings,
@@ -529,7 +534,10 @@ pub(crate) fn check_destinations(
     session: &Session,
     protect: &[impl AsRef<Path>],
 ) -> io::Result<()> {
-    for source in [&session.source_path, &dir.join("manifest.toml")] {
+    for source in [&session.source_path, &dir.join("manifest.toml")]
+        .into_iter()
+        .chain(&session.original_path)
+    {
         rthid_io::image::check_not_source(source, protect).map_err(|error| match error {
             rthid_io::io::Cause::IsSource(path) => {
                 named(&path, "source image cannot be overwritten")
@@ -713,6 +721,10 @@ fn write_with_sync(
         source_width: width,
         source_height: height,
         source_hash: hash,
+        original_path: session
+            .original_path
+            .and_then(|p| std::path::absolute(p).ok())
+            .filter(|p| p.to_str().is_some()),
         settings: FileSettings {
             template: Template::capture("Session".into(), &settings).into(),
             zoom: settings.zoom,
@@ -884,6 +896,7 @@ mod tests {
         };
         Session {
             source_path: PathBuf::new(),
+            original_path: None,
             source: app.grid_cache.source.clone().unwrap(),
             document: app.document.clone(),
             settings: app.settings.clone(),

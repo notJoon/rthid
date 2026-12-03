@@ -4,7 +4,7 @@ use crate::session;
 fn run_session_job(app: &mut App) {
     let jobs = app.take_jobs();
     assert_eq!(jobs.len(), 1);
-    let (job, _) = jobs.into_iter().next().unwrap();
+    let (job, tag) = jobs.into_iter().next().unwrap();
     let outcome = match job {
         Job::Save { dir, write } => {
             let result = write(&dir)
@@ -22,7 +22,7 @@ fn run_session_job(app: &mut App) {
         }
         _ => panic!("expected session job"),
     };
-    app.complete(done(app, outcome));
+    app.complete(Done::new(tag, std::time::Duration::ZERO, outcome));
 }
 
 // IO reports only the newest save per directory, so the first completion
@@ -784,4 +784,34 @@ fn empty_session_directory_saves_without_confirmation() {
 
     assert!(app.modal.is_none());
     assert!(matches!(&app.outbox[0].0, Job::Save { dir: target, .. } if target == &dir));
+}
+
+#[test]
+fn session_recovers_only_an_original_that_matches_its_saved_preview() {
+    let temp = tempfile::tempdir().unwrap();
+    let image = temp.path().join("large.png");
+    let dir = temp.path().join("large.rthid");
+    RgbaImage::new(2048, 8).save(&image).unwrap();
+    let (preview, original) = rthid_io::image::load_with_original(&image).unwrap();
+    let mut app = App::empty();
+    app.open_image(image.clone(), preview, original);
+    ctrl(&mut app, 's');
+    run_session_job(&mut app);
+
+    let mut app = App::empty();
+    for matches in [true, false] {
+        if !matches {
+            RgbaImage::from_pixel(2048, 8, image::Rgba([255; 4]))
+                .save(&image)
+                .unwrap();
+        }
+        app.open_session(dir.clone(), session::read(&dir).unwrap());
+        assert!(app.original.is_none());
+        run_session_job(&mut app);
+        assert_eq!(
+            app.original.as_ref().map(|p| p.dimensions()),
+            matches.then_some((2048, 8))
+        );
+        assert!(app.notice().is_none());
+    }
 }

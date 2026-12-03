@@ -32,7 +32,7 @@ use std::{
 /// # Errors
 /// Returns path resolution, temporary file, write callback or replacement errors.
 pub fn replace(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
-    let path = resolve(path, false)?;
+    let path = destination(path)?;
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -91,6 +91,14 @@ pub fn read_regular(path: &Path) -> io::Result<Option<String>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// Resolves the file that an atomic replacement would write, including dangling links.
+///
+/// # Errors
+/// Returns an error for an unresolvable parent or a symlink loop.
+pub fn destination(path: &Path) -> io::Result<PathBuf> {
+    resolve(path, false)
 }
 
 fn resolve(path: &Path, create_parent: bool) -> io::Result<PathBuf> {

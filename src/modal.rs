@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use crate::cells::View;
+use crate::export::Format;
 
 use crate::settings::{
     Dither, MAX_COLORS, MAX_NAME_CHARS, Palettes, Preset, Setting, Settings, Templates,
@@ -96,6 +97,17 @@ pub enum Effect {
         /// Destination captured when the confirmation opened.
         dir: PathBuf,
     },
+    /// Validate and write the selected export.
+    Export {
+        /// Requested file or directory.
+        path: PathBuf,
+        /// Encoder selected by the user.
+        format: Format,
+        /// Physical resolution for raster output.
+        dpi: Option<u32>,
+    },
+    /// Overwrite the destination accepted in the confirmation dialog.
+    OverwriteExport(PathBuf, Format, Option<u32>),
     /// Request a source image relative to the supplied folder without closing the dialog.
     Open(PathBuf, PathBuf),
     /// Request the entries of a directory.
@@ -149,7 +161,7 @@ pub enum Modal {
         /// Dialog restored when cancelled.
         back: Option<Box<Modal>>,
     },
-    /// Directory listing and editable image path.
+    /// Shared path field and listing for opening images and exporting files.
     OpenFile(Box<FilePicker>),
     /// Palette selection and optional removal confirmation.
     Presets {
@@ -252,8 +264,30 @@ pub struct ModalLayout {
     pub list: Option<Rect>,
 }
 
+/// Format and resolution edited alongside the destination picker.
+pub(crate) struct ExportDraft {
+    /// Current encoder.
+    pub(crate) format: Format,
+    /// Optional raster resolution.
+    pub(crate) dpi: TextInput,
+    /// Routes text editing to the resolution field.
+    pub(crate) editing_dpi: bool,
+    source: PathBuf,
+    card: crate::settings::Card,
+}
+
+impl ExportDraft {
+    /// File name used for empty fields and directory destinations.
+    pub(crate) fn filename(&self) -> PathBuf {
+        self.format
+            .filename(Some(&self.source), self.card, self.dpi.text().parse().ok())
+    }
+}
+
 /// Path field and directory selection for opening an image.
 pub struct FilePicker {
+    /// Export controls when selecting a destination.
+    pub(crate) export: Option<ExportDraft>,
     /// Editable path submitted after a text edit.
     pub input: TextInput,
     /// Selected entry and retained scroll position.
@@ -273,7 +307,11 @@ pub struct FilePicker {
 impl FilePicker {
     /// Replaces the directory and resets the field, selection and scroll.
     pub fn set_listing(&mut self, dir: PathBuf, entries: Vec<Entry>) {
-        self.input = TextInput::new(dir.join("").to_string_lossy(), PATH_MAX_CHARS);
+        if self.export.is_none() {
+            self.input = TextInput::new(dir.join("").to_string_lossy(), PATH_MAX_CHARS);
+        } else if !crate::same_path(&dir, &self.dir) {
+            self.input = TextInput::new("", PATH_MAX_CHARS);
+        }
         self.list = ListPicker::new(usize::from(entries.len() > 1 && entries[0].name == ".."));
         self.sessions = entries
             .iter()
@@ -281,10 +319,52 @@ impl FilePicker {
             .collect();
         self.dir = dir;
         self.entries = entries;
-        self.typed = false;
+        self.typed = self.export.is_some();
+    }
+
+    fn submit(&self, path: PathBuf) -> Step {
+        let Some(export) = &self.export else {
+            return Step::effect(Next::Stay, Effect::Open(path, self.dir.clone()));
+        };
+        let dpi = if export.format == Format::Svg || export.dpi.text().is_empty() {
+            None
+        } else {
+            match crate::settings::parse_dpi(export.dpi.text()) {
+                Ok(value) => Some(value),
+                Err(message) => return Step::notice(message.into()),
+            }
+        };
+        let path = if path.as_os_str().is_empty() {
+            self.dir.join(export.filename())
+        } else {
+            rthid_io::path::resolve_entered(&path, Some(&self.dir))
+        };
+        Step::effect(
+            Next::Stay,
+            Effect::Export {
+                path,
+                format: export.format,
+                dpi,
+            },
+        )
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> Step {
+        if let Some(export) = &mut self.export {
+            if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
+                export.format = export.format.cycle(key.code == KeyCode::BackTab);
+                export.editing_dpi &= export.format != Format::Svg;
+                return Step::stay();
+            }
+            if key.code == KeyCode::F(2) {
+                export.editing_dpi = !export.editing_dpi && export.format != Format::Svg;
+                return Step::stay();
+            }
+            if export.editing_dpi && !matches!(key.code, KeyCode::Enter | KeyCode::Esc) {
+                export.dpi.handle_key(key);
+                return Step::stay();
+            }
+        }
         if matches!(key.code, KeyCode::Up | KeyCode::Down) {
             self.list.handle_key(key, self.entries.len());
             self.typed = false;
@@ -294,10 +374,7 @@ impl FilePicker {
             Outcome::Consumed => self.typed = true,
             Outcome::Cancel => return Step::close(),
             Outcome::Submit(()) if self.typed => {
-                return Step::effect(
-                    Next::Stay,
-                    Effect::Open(PathBuf::from(self.input.text()), self.dir.clone()),
-                );
+                return self.submit(PathBuf::from(self.input.text()));
             }
             Outcome::Submit(()) => {
                 if let Some((index, entry)) = self
@@ -306,14 +383,10 @@ impl FilePicker {
                     .map(|i| (i, &self.entries[i]))
                 {
                     let path = self.dir.join(&entry.file_name);
-                    return Step::effect(
-                        Next::Stay,
-                        if entry.dir && !self.sessions[index] {
-                            Effect::ListDir(path)
-                        } else {
-                            Effect::Open(PathBuf::from(&entry.file_name), self.dir.clone())
-                        },
-                    );
+                    if entry.dir && (self.export.is_some() || !self.sessions[index]) {
+                        return Step::effect(Next::Stay, Effect::ListDir(path));
+                    }
+                    return self.submit(PathBuf::from(&entry.file_name));
                 }
             }
             Outcome::Ignored => {}
@@ -639,7 +712,11 @@ impl Modal {
                 )
             }
             Self::OpenFile(picker) => (
-                "Open image",
+                if picker.export.is_some() {
+                    "Export"
+                } else {
+                    "Open image"
+                },
                 picker
                     .entries
                     .iter()
@@ -653,9 +730,15 @@ impl Modal {
                             }
                     })
                     .chain([Line::raw(picker.input.text()).width()])
+                    .chain(picker.export.as_ref().map(|export| {
+                        Line::raw(picker.dir.join(export.filename()).to_string_lossy()).width()
+                    }))
                     .max()
                     .unwrap_or(0),
-                picker.entries.len().saturating_add(1),
+                picker
+                    .entries
+                    .len()
+                    .saturating_add(if picker.export.is_some() { 2 } else { 1 }),
             ),
             Self::Presets { confirm, .. } => (
                 confirm
@@ -722,9 +805,12 @@ impl Modal {
                 | Self::Templates {
                     confirm: Some(_), ..
                 } => (None, None),
-                Self::OpenFile(_) => {
-                    let [field, list] =
-                        Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
+                Self::OpenFile(picker) => {
+                    let [field, list] = Layout::vertical([
+                        Constraint::Length(if picker.export.is_some() { 2 } else { 1 }),
+                        Constraint::Min(0),
+                    ])
+                    .areas(inner);
                     (Some(field), Some(list))
                 }
                 Self::Templates {
@@ -865,13 +951,45 @@ impl Modal {
     /// Opens a path field while the event loop loads the starting directory.
     /// `generation` tells this dialog apart from earlier ones for late IO results.
     pub fn open_file(start: PathBuf, generation: u64) -> Self {
+        Self::file_picker(start, generation, None)
+    }
+
+    /// Opens the shared picker with a suggested export name.
+    pub(crate) fn export_file(
+        start: PathBuf,
+        generation: u64,
+        source: PathBuf,
+        card: crate::settings::Card,
+    ) -> Self {
+        Self::file_picker(
+            start,
+            generation,
+            Some(ExportDraft {
+                format: Format::Png,
+                dpi: TextInput::new("", 32),
+                editing_dpi: false,
+                source,
+                card,
+            }),
+        )
+    }
+
+    fn file_picker(start: PathBuf, generation: u64, export: Option<ExportDraft>) -> Self {
         Self::OpenFile(Box::new(FilePicker {
-            input: TextInput::new(start.join("").to_string_lossy(), PATH_MAX_CHARS),
+            input: TextInput::new(
+                if export.is_some() {
+                    String::new()
+                } else {
+                    start.join("").display().to_string()
+                },
+                PATH_MAX_CHARS,
+            ),
             list: ListPicker::new(0),
             dir: start,
             entries: Vec::new(),
             sessions: Vec::new(),
-            typed: false,
+            typed: export.is_some(),
+            export,
             generation,
         }))
     }
@@ -879,7 +997,10 @@ impl Modal {
     /// Active text field, excluding prompts behind a confirmation.
     pub fn text_input_mut(&mut self) -> Option<&mut TextInput> {
         match self {
-            Self::OpenFile(picker) => Some(&mut picker.input),
+            Self::OpenFile(picker) => match &mut picker.export {
+                Some(export) if export.editing_dpi => Some(&mut export.dpi),
+                _ => Some(&mut picker.input),
+            },
             Self::Templates {
                 prompt,
                 confirm: None,
@@ -893,6 +1014,7 @@ impl Modal {
     /// Inserts pasted text into the active field, recognizing dropped paths.
     pub fn paste(&mut self, text: &str) {
         if let Self::OpenFile(picker) = self
+            && !picker.export.as_ref().is_some_and(|e| e.editing_dpi)
             && let Some(path) = rthid_io::paste::dropped_path(text)
         {
             picker.input = TextInput::new(path.to_string_lossy(), PATH_MAX_CHARS);
@@ -934,6 +1056,20 @@ impl Modal {
             Self::Dropdown(_) => vec![ListPicker::MOVE, ListPicker::SUBMIT, ListPicker::CANCEL],
             Self::Confirm { question, .. } => question.hints().to_vec(),
             Self::OpenFile(picker) => {
+                if let Some(export) = &picker.export {
+                    let mut hints = vec![
+                        Hint::new("Enter", "export"),
+                        ListPicker::CANCEL,
+                        Hint::new("Tab/BackTab", "format"),
+                    ];
+                    if export.format != Format::Svg {
+                        hints.push(Hint::new("F2", "path/DPI"));
+                    }
+                    if !export.editing_dpi && !picker.entries.is_empty() {
+                        hints.push(Hint::new("Up/Down", "select"));
+                    }
+                    return hints;
+                }
                 let listed = !picker.entries.is_empty();
                 [
                     (picker.typed || listed).then_some(Hint::new("Enter", "open")),
