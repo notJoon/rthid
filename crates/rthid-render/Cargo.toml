@@ -7,6 +7,7 @@ publish = false
 [dependencies]
 rthid-dither = { path = "../rthid-dither" }
 png = "0.18"
+zip = { version = "9.9.0", default-features = false }
 
 [dev-dependencies]
 divan.workspace = true

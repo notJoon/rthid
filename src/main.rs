@@ -44,6 +44,7 @@ mod memo;
 mod modal;
 /// Physical card composition.
 mod print;
+mod render;
 /// Editing session directories.
 mod session;
 /// Editable settings and palette presets.
@@ -69,7 +70,7 @@ use std::{
 use clap::{Parser, ValueEnum};
 use ratatui::crossterm::event::{self, Event};
 use rthid_io::{
-    image::{check_not_source, load_with_original},
+    image::load_with_original,
     io::{Done, IO, Outcome},
 };
 use rthid_term::{BufferedTerminal, SessionOptions, run_terminal_with_options, synchronized_draw};
@@ -77,8 +78,15 @@ use rthid_term::{BufferedTerminal, SessionOptions, run_terminal_with_options, sy
 use crate::{app::App, cells::Glyphs, ui::Renderer};
 
 #[derive(Parser)]
-#[command(version, about)]
+#[command(
+    version,
+    about,
+    args_conflicts_with_subcommands = true,
+    disable_help_subcommand = true
+)]
 struct Args {
+    #[command(subcommand)]
+    command: Option<Command>,
     /// Source image or session directory to preview.
     image: Option<PathBuf>,
     /// Write a companion PNG to a file or existing directory. Directories use
@@ -89,7 +97,7 @@ struct Args {
     #[arg(long, value_name = "PATH")]
     mass_svg: Option<PathBuf>,
     /// Size the PNG at N DPI (1 to 4800), requiring --preview-png.
-    #[arg(long, value_name = "N", requires = "preview_png", value_parser = clap::value_parser!(u32).range(1..=4800))]
+    #[arg(long, value_name = "N", requires = "preview_png", value_parser = settings::parse_dpi)]
     dpi: Option<u32>,
     /// Load user presets and templates from this TOML file.
     #[arg(long, value_name = "PATH")]
@@ -107,6 +115,45 @@ struct Args {
     /// Detect terminal graphics or use glyph rendering.
     #[arg(long, value_enum, default_value = "auto")]
     graphics: CliGraphics,
+}
+
+#[derive(clap::Subcommand)]
+enum Command {
+    /// Render images or saved sessions without opening the terminal editor.
+    Render(RenderArgs),
+}
+
+#[derive(clap::Args)]
+struct RenderArgs {
+    /// Images or session directories to export.
+    #[arg(required = true)]
+    inputs: Vec<PathBuf>,
+    /// Apply a saved settings template.
+    #[arg(long, value_name = "NAME")]
+    template: Option<String>,
+    /// Raster output resolution in dots per inch.
+    #[arg(long, value_name = "N", value_parser = settings::parse_dpi)]
+    dpi: Option<u32>,
+    /// Directory for the rendered files.
+    #[arg(long, value_name = "DIR", default_value = ".")]
+    out_dir: PathBuf,
+    /// Output file format.
+    #[arg(long, value_enum, default_value = "png")]
+    format: Format,
+    /// Load templates from this TOML file.
+    #[arg(long, value_name = "PATH")]
+    config: Option<PathBuf>,
+}
+
+/// Output formats shared by the editor and batch renderer.
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Format {
+    /// Composite raster image.
+    Png,
+    /// Composite and individual ink plates.
+    Zip,
+    /// Mass study sheet.
+    Svg,
 }
 
 // TODO: CliGlyphs mirrors cells::Glyphs to keep clap out of lower modules.
@@ -180,22 +227,25 @@ fn same_path(a: &Path, b: &Path) -> bool {
             (std::path::absolute(a), std::path::absolute(b)),
             (Ok(a), Ok(b)) if a == b
         )
-        || matches!((resolve(a), resolve(b)), (Some(a), Some(b)) if a == b)
+        || matches!((rthid_io::atomic::destination(a), rthid_io::atomic::destination(b)), (Ok(a), Ok(b)) if a == b)
 }
 
-// Canonical path, or canonical parent plus file name when the file does not exist yet.
-fn resolve(path: &Path) -> Option<PathBuf> {
-    path.canonicalize().ok().or_else(|| {
-        let parent = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        Some(parent.canonicalize().ok()?.join(path.file_name()?))
-    })
+fn check_export_source(
+    source: &Path,
+    destinations: &[impl AsRef<Path>],
+) -> Result<(), rthid_io::io::Cause> {
+    if destinations
+        .iter()
+        .any(|path| same_path(source, path.as_ref()))
+    {
+        return Err(rthid_io::io::Cause::IsSource(source.to_owned()));
+    }
+    Ok(())
 }
 
 fn run() -> io::Result<()> {
     let Args {
+        command,
         image: path,
         preview_png,
         mass_svg,
@@ -206,6 +256,9 @@ fn run() -> io::Result<()> {
         mass_invert,
         graphics,
     } = Args::parse();
+    if let Some(Command::Render(args)) = command {
+        return render::run(args);
+    }
     let glyphs = glyphs.map(|glyphs| match glyphs {
         CliGlyphs::Sextant => Glyphs::Sextant,
         CliGlyphs::Quadrant => Glyphs::Quadrant,
@@ -219,11 +272,15 @@ fn run() -> io::Result<()> {
         })
         .transpose()?;
     let routed = path.as_deref().and_then(session::route);
+    let png =
+        preview_png.map(|png| export::Export::new(png, routed.as_deref().or(path.as_deref()), dpi));
+    let png_paths = png.as_ref().map_or(&[][..], export::Export::paths);
+    let protected: Vec<_> = png_paths.iter().chain(&mass_svg).collect();
     let restored = routed
         .as_deref()
         .map(|dir| {
             let started = Instant::now();
-            let session = session::read(dir);
+            let session = session::load(dir, &protected);
             log_timing(
                 &mut debug_log.as_mut(),
                 "decode",
@@ -235,15 +292,8 @@ fn run() -> io::Result<()> {
             })
         })
         .transpose()?;
-    let png =
-        preview_png.map(|png| export::Export::new(png, routed.as_deref().or(path.as_deref()), dpi));
-    let png_paths = png.as_ref().map_or(&[][..], export::Export::paths);
-    let protected: Vec<_> = png_paths.iter().chain(&mass_svg).collect();
-    if let (Some(dir), Some(session)) = (&routed, &restored) {
-        session::check_destinations(dir, session, &protected)?;
-    }
     if let Some(path) = &path {
-        check_not_source(path, &protected).map_err(|cause| {
+        check_export_source(path, &protected).map_err(|cause| {
             io::Error::new(io::ErrorKind::InvalidInput, format!("export path: {cause}"))
         })?;
     }
@@ -331,15 +381,7 @@ fn run() -> io::Result<()> {
     }
     for done in io.finish() {
         terminal_result = terminal_result.and(log_done(&done, &mut debug_log.as_mut()));
-        if let Outcome::Saved(Err(error)) = &done.outcome {
-            terminal_result = terminal_result.and(Err(io::Error::other(error.to_string())));
-        }
-        if matches!(
-            done.outcome,
-            Outcome::Exported(_) | Outcome::Updated(_) | Outcome::Saved(_)
-        ) {
-            app.complete(done);
-        }
+        terminal_result = terminal_result.and(complete_on_quit(&mut app, done));
     }
     // Edits whose background save did not finish are saved here.
     terminal_result = terminal_result.and(save_on_quit(
@@ -353,6 +395,19 @@ fn run() -> io::Result<()> {
         eprintln!("IO worker panicked: {message}");
     }
     terminal_result.and(app.export_result())
+}
+
+fn complete_on_quit(app: &mut App, done: Done) -> io::Result<()> {
+    let result = match &done.outcome {
+        Outcome::Saved(Err(error)) => Err(io::Error::other(error.to_string())),
+        Outcome::Exported(Err(error)) if done.tag != export::COMPANION_TAG => Err(
+            io::Error::other(format!("export: {}: {}", error.cause, error.path.display())),
+        ),
+        Outcome::Exported(_) | Outcome::Updated(_) | Outcome::Saved(_) => Ok(()),
+        _ => return Ok(()),
+    };
+    app.complete(done);
+    result
 }
 
 fn save_on_quit(
@@ -470,6 +525,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn quit_reports_an_unfinished_interactive_export() {
+        use rthid_io::io::{Cause, IoError, Op};
+        let mut app = App::builtin(image::RgbaImage::new(1, 1), None);
+        let error = IoError {
+            op: Op::Encode,
+            path: "plates.zip".into(),
+            cause: Cause::TimedOut,
+        };
+        let done = Done::new(1, Duration::ZERO, Outcome::Exported(Err(error)));
+        let error = complete_on_quit(&mut app, done).unwrap_err().to_string();
+        assert!(
+            error.contains("plates.zip") && error.contains("did not finish"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn explicit_mass_flags_override_restored_state() {
         let mut app = App::builtin(image::RgbaImage::new(2, 3), None);
         app.mass_tones = Some(rthid_dither::mass::WARM);
@@ -542,6 +614,24 @@ mod tests {
     }
 
     #[test]
+    fn render_requires_inputs_and_accepts_dpi_without_preview_png() {
+        assert!(Args::try_parse_from(["rthid", "render"]).is_err());
+        for dpi in ["0", "4801"] {
+            assert!(Args::try_parse_from(["rthid", "render", "photo.png", "--dpi", dpi]).is_err());
+        }
+        let args =
+            Args::try_parse_from(["rthid", "render", "a.png", "b.rthid", "--dpi", "4800"]).unwrap();
+        let Some(Command::Render(render)) = args.command else {
+            panic!("expected render")
+        };
+        assert_eq!(
+            render.inputs,
+            [PathBuf::from("a.png"), PathBuf::from("b.rthid")]
+        );
+        assert_eq!(render.dpi, Some(4800));
+    }
+
+    #[test]
     fn cli_defaults_definition_and_values() {
         let args = Args::try_parse_from(["rthid"]).unwrap();
         assert_eq!(args.image, None);
@@ -571,6 +661,7 @@ mod tests {
             "presets.toml",
         ])
         .unwrap();
+        assert!(args.command.is_none());
         assert_eq!(args.image, Some(PathBuf::from("photo.png")));
         assert_eq!(args.config, Some(PathBuf::from("presets.toml")));
         assert_eq!(args.preview_png, Some(PathBuf::from("dots.png")));

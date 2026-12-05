@@ -288,7 +288,7 @@ fn png_and_mass_svg_queue_together_and_svg_errors_surface() {
 }
 
 fn encoded_bytes(job: Job) -> (PathBuf, Vec<u8>) {
-    let Job::Export { path, write } = job else {
+    let Job::Export { path, write, .. } = job else {
         panic!("expected export");
     };
     let mut file = tempfile::tempfile().unwrap();
@@ -462,4 +462,161 @@ fn time_full_resolution_card_export() {
         times.sort();
         eprintln!("{w}x{h} {dpi}dpi median {:?}", times[5]);
     }
+}
+
+#[test]
+fn export_picker_cycles_formats_validates_dpi_and_uses_the_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::builtin(RgbaImage::new(8, 8), None);
+    let mut modal = Modal::export_file(dir.path().into(), 1, "scan.tif".into(), BUSINESS_CARD);
+    let submit = |modal: &mut Modal| {
+        modal
+            .handle_key(key(KeyCode::Enter), app.modal_ctx())
+            .effect
+    };
+    assert!(
+        matches!(submit(&mut modal), Some(Effect::Export {path, format: Format::Png, dpi: None}) if path == dir.path().join("scan-business-portrait.png"))
+    );
+    modal.handle_key(key(KeyCode::Tab), app.modal_ctx());
+    modal.handle_key(key(KeyCode::F(2)), app.modal_ctx());
+    modal.paste("4801");
+    assert!(matches!(submit(&mut modal), Some(Effect::Notice(_))));
+    modal.handle_key(key(KeyCode::Backspace), app.modal_ctx());
+    assert!(
+        matches!(submit(&mut modal), Some(Effect::Export {path, format: Format::Zip, dpi: Some(480)}) if path == dir.path().join("scan-business-portrait-480dpi.zip"))
+    );
+    modal.handle_key(key(KeyCode::Tab), app.modal_ctx());
+    assert!(
+        matches!(submit(&mut modal), Some(Effect::Export {path, format: Format::Svg, dpi: None}) if path == dir.path().join("scan-business-portrait.svg"))
+    );
+    modal.handle_key(key(KeyCode::Tab), app.modal_ctx());
+    modal.handle_key(key(KeyCode::BackTab), app.modal_ctx());
+    modal.paste(dir.path().to_str().unwrap());
+    app.apply_step(modal.handle_key(key(KeyCode::Enter), app.modal_ctx()));
+    let (path, svg) = encoded_bytes(jobs(&mut app).pop().unwrap());
+    assert_eq!(path, dir.path().join("test-image.svg"));
+    assert!(String::from_utf8(svg).unwrap().contains("<svg"));
+}
+
+#[test]
+fn export_requires_overwrite_confirmation_and_reports_the_worker_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("plates.zip");
+    std::fs::write(&path, "previous").unwrap();
+    let mut app = App::builtin(RgbaImage::new(8, 8), None);
+    press(&mut app, KeyCode::Char('E'));
+    assert!(matches!(jobs(&mut app).as_slice(), [Job::ListExports(_)]));
+    app.handle_paste(path.to_str().unwrap());
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(app.modal, Some(Modal::Confirm { .. })));
+    assert!(jobs(&mut app).is_empty());
+    press(&mut app, KeyCode::Esc);
+    assert!(app.dialog().is_some());
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('y'));
+    assert!(app.modal.is_none());
+    let (job, tag) = app.take_jobs().pop().unwrap();
+    let (output, bytes) = encoded_bytes(job);
+    assert_eq!(output, path);
+    assert!(bytes.starts_with(b"PK"));
+    app.complete(Done::new(
+        tag,
+        std::time::Duration::ZERO,
+        IoOutcome::Exported(Ok(path.clone())),
+    ));
+    assert_eq!(
+        app.notice(),
+        Some(format!("exported {}", path.display()).as_str())
+    );
+}
+
+#[test]
+fn export_rejects_the_source_session_and_all_companion_destinations() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("photo.png");
+    RgbaImage::new(8, 8).save(&source).unwrap();
+    let svg = dir.path().join("mass.svg");
+    let mut app = App::new(
+        Some((source.clone(), RgbaImage::new(8, 8))),
+        Some(dir.path().into()),
+        Some(svg.clone()),
+        None,
+        Loaded::default(),
+    );
+    let session = dir.path().join("photo.rthid");
+    std::fs::create_dir(&session).unwrap();
+    app.session = Some(session.clone());
+    jobs(&mut app);
+    for path in [
+        source,
+        session,
+        svg,
+        dir.path().join("photo-business-portrait.png"),
+    ] {
+        assert!(
+            app.apply(Effect::Export {
+                path,
+                format: Format::Png,
+                dpi: None
+            })
+            .is_err()
+        );
+    }
+    assert!(jobs(&mut app).is_empty());
+}
+
+#[test]
+fn one_shot_png_keeps_the_companion_current_and_reports_write_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let companion = dir.path().join("companion.png");
+    let mut app = App::builtin(RgbaImage::new(8, 8), Some(companion.clone()));
+    jobs(&mut app);
+    app.settings.flip = true;
+    let path = dir.path().join("once.png");
+    app.apply(Effect::Export {
+        path: path.clone(),
+        format: Format::Png,
+        dpi: None,
+    })
+    .unwrap();
+    let (job, tag) = app.take_jobs().pop().unwrap();
+    let (_, image) = encoded_export(job);
+    assert!(image.width() > 0);
+    app.refresh(false);
+    assert!(matches!(jobs(&mut app).as_slice(), [Job::Export {path, ..}] if path == &companion));
+    app.complete(Done::new(
+        tag,
+        std::time::Duration::ZERO,
+        IoOutcome::Exported(Err(IoError {
+            path,
+            op: IoOp::Encode,
+            cause: IoCause::Io(std::io::Error::other("disk full")),
+        })),
+    ));
+    assert!(app.notice().unwrap().contains("disk full"));
+    assert!(app.export_status().is_none());
+}
+
+#[test]
+fn full_resolution_one_shot_skips_the_preview_dither() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = App::empty();
+    app.settings = Settings::for_pixels(8, 8);
+    app.open_image(
+        temp.path().join("source.png"),
+        RgbaImage::new(8, 8),
+        Some(Arc::new(RgbaImage::from_pixel(
+            16,
+            16,
+            image::Rgba([255; 4]),
+        ))),
+    );
+    app.settings.zoom = 200;
+    let before = app.grid_cache.dithered.version();
+    app.write_export(temp.path().join("out.png"), Format::Png, None, false)
+        .unwrap();
+    let (_, output) = encoded_export(jobs(&mut app).pop().unwrap());
+    assert_eq!(output.get_pixel(0, 0).0, [255; 4]);
+    assert_eq!(app.grid_cache.dithered.version(), before);
 }

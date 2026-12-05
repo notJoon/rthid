@@ -1,0 +1,185 @@
+//! Synchronous batch exports from images and saved sessions.
+
+use crate::{
+    Format, RenderArgs, export, grid, print::Placement, session, settings::Template, store,
+};
+use rthid_dither::mass;
+use rthid_io::{
+    atomic,
+    image::{load_image, load_with_original},
+};
+use std::{
+    collections::HashSet,
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+/// Writes each successful output and reports failures after processing every input.
+pub(crate) fn run(args: RenderArgs) -> io::Result<()> {
+    let config = store::config_path(args.config.clone());
+    let template = args
+        .template
+        .as_deref()
+        .map(|name| load_template(config.as_deref(), name))
+        .transpose()?;
+    fs::create_dir_all(&args.out_dir)?;
+    let mut protected: HashSet<_> = args
+        .inputs
+        .iter()
+        .filter(|input| !input.is_dir())
+        .chain(config.iter())
+        .filter_map(|path| atomic::destination(path).ok())
+        .collect();
+    let sessions: Vec<_> = args
+        .inputs
+        .iter()
+        .map(|input| {
+            let Some(dir) = session::route(input) else {
+                return Ok(None);
+            };
+            protected.insert(atomic::destination(&dir)?);
+            if let Some(original) = session::external_original(&dir)?
+                && let Ok(path) = atomic::destination(&original)
+            {
+                protected.insert(path);
+            }
+            Ok(Some(dir))
+        })
+        .collect();
+    let mut outputs = HashSet::new();
+    let mut failures = 0;
+    for (input, dir) in args.inputs.iter().zip(sessions) {
+        let result = dir.and_then(|dir| {
+            render_one(
+                &args,
+                input,
+                dir.as_deref(),
+                template.as_ref(),
+                &protected,
+                &mut outputs,
+            )
+        });
+        match result {
+            Ok(path) => println!("{}", path.display()),
+            Err(error) => {
+                eprintln!("{}: {error}", input.display());
+                failures += 1;
+            }
+        }
+    }
+    if failures > 0 {
+        return Err(io::Error::other(format!("{failures} input(s) failed")));
+    }
+    Ok(())
+}
+
+fn load_template(config: Option<&Path>, name: &str) -> io::Result<Template> {
+    let loaded = store::load_or_builtin(config);
+    if let Some(template) = loaded
+        .templates
+        .iter()
+        .find(|template| template.name == name)
+    {
+        return Ok(template.clone());
+    }
+    if let Some(reason) = loaded.save_blocked {
+        let path = config.map_or_else(|| "config".into(), |path| path.display().to_string());
+        return Err(io::Error::other(format!("{path}: {reason}")));
+    }
+    let names: Vec<_> = loaded.templates.iter().map(|t| t.name.as_str()).collect();
+    let available = if names.is_empty() {
+        "none".into()
+    } else {
+        names.join(", ")
+    };
+    let mut message = format!("unknown template '{name}' (available templates: {available})");
+    for warning in loaded.warnings {
+        message.push_str(&format!("\nconfig: {warning}"));
+    }
+    Err(io::Error::other(message))
+}
+
+fn render_one(
+    args: &RenderArgs,
+    input: &Path,
+    dir: Option<&Path>,
+    template: Option<&Template>,
+    protected: &HashSet<PathBuf>,
+    outputs: &mut HashSet<PathBuf>,
+) -> io::Result<PathBuf> {
+    let session = dir.map(session::read).transpose()?;
+    let base = session
+        .as_ref()
+        .map(|s| s.settings.clone())
+        .unwrap_or_default();
+    let settings = match template {
+        Some(template) => template.apply(&base).map_err(io::Error::other)?,
+        None => base,
+    };
+    let path = args.out_dir.join(args.format.filename(
+        Some(dir.unwrap_or(input)),
+        settings.card,
+        args.dpi,
+    ));
+    let destination = atomic::destination(&path)?;
+    if destination.ancestors().any(|p| protected.contains(p)) {
+        return Err(io::Error::other(format!(
+            "export would overwrite an input: {}",
+            path.display()
+        )));
+    }
+    if outputs.contains(&destination) {
+        return Err(io::Error::other(format!(
+            "multiple inputs have the same output: {}",
+            path.display()
+        )));
+    }
+    let (preview, original) = match &session {
+        Some(session) => (session.source.clone(), None),
+        None if args.format == Format::Svg || settings.card.size_mm.is_none() => {
+            (load_image(input).map_err(io::Error::other)?.into(), None)
+        }
+        None => {
+            let (preview, original) = load_with_original(input).map_err(io::Error::other)?;
+            (preview.into(), original)
+        }
+    };
+    let dimensions = preview.dimensions();
+    let placement = Placement::new(dimensions, &settings).map_err(io::Error::other)?;
+    let maps: Vec<_> = session
+        .iter()
+        .flat_map(|s| s.document.visible_exposures().cloned())
+        .collect();
+    atomic::replace(&destination, |file| {
+        if args.format == Format::Svg {
+            let mass = session
+                .as_ref()
+                .map(|s| s.view.mass.clone())
+                .unwrap_or_default();
+            let grid = grid::placed_grid(&preview, placement, &maps);
+            let study = mass::mass_study(
+                grid.as_raw(),
+                grid.width() as usize,
+                grid.height() as usize,
+                &mass,
+            )
+            .map_err(io::Error::other)?;
+            let tones = session
+                .as_ref()
+                .and_then(|s| s.view.mass_tones)
+                .unwrap_or_else(|| mass::tones_from_palette(settings.palette.colors(), &mass));
+            return export::write_mass(file, &grid, &study, tones.map(|t| t.rgb), &mass);
+        }
+        let size = export::output_size(&settings, dimensions, placement, args.dpi)?;
+        let original = if export::uses_original(&settings, placement, dimensions) {
+            original.or_else(|| session.as_ref()?.recover_original())
+        } else {
+            None
+        };
+        let source = original.as_deref().unwrap_or(&preview);
+        let grid = export::render_grid(source, placement, &maps, settings.options())?;
+        args.format.raster_writer(&path, size, args.dpi)(file, &grid)
+    })?;
+    outputs.insert(destination);
+    Ok(path)
+}

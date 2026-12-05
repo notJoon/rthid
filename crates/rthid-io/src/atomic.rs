@@ -32,7 +32,15 @@ use std::{
 /// # Errors
 /// Returns path resolution, temporary file, write callback or replacement errors.
 pub fn replace(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
-    let path = resolve(path, false)?;
+    write_file(path, true, write)
+}
+
+pub(crate) fn write_file(
+    path: &Path,
+    overwrite: bool,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
+    let path = destination(path)?;
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -66,7 +74,11 @@ pub fn replace(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> 
         let _ = temp.as_file().set_permissions(metadata.permissions());
     }
     write(temp.as_file_mut())?;
-    temp.persist(&path)?;
+    if overwrite {
+        temp.persist(&path)?;
+    } else {
+        temp.persist_noclobber(&path)?;
+    }
     Ok(())
 }
 
@@ -91,6 +103,14 @@ pub fn read_regular(path: &Path) -> io::Result<Option<String>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// Resolves the file that an atomic replacement would write, including dangling links.
+///
+/// # Errors
+/// Returns an error for an unresolvable parent or a symlink loop.
+pub fn destination(path: &Path) -> io::Result<PathBuf> {
+    resolve(path, false)
 }
 
 fn resolve(path: &Path, create_parent: bool) -> io::Result<PathBuf> {

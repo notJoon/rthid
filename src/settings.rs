@@ -1163,6 +1163,14 @@ fn wrap(index: usize, dir: i32, len: usize) -> usize {
     (index as i64 + i64::from(dir)).rem_euclid(len as i64) as usize
 }
 
+/// Accepts physical export resolutions supported by the raster writers.
+pub(crate) fn parse_dpi(text: &str) -> Result<u32, &'static str> {
+    text.parse::<u32>()
+        .ok()
+        .filter(|dpi| (1..=4800).contains(dpi))
+        .ok_or("DPI must be a number from 1 to 4800")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

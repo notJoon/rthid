@@ -15,6 +15,19 @@ pub fn expand_tilde(text: &str, home: Option<&Path>) -> PathBuf {
     PathBuf::from(text)
 }
 
+/// Resolves an entered path against the picker directory after expanding home.
+pub fn resolve_entered(path: &Path, dir: Option<&Path>) -> PathBuf {
+    let expanded = path.to_str().map_or_else(
+        || path.to_path_buf(),
+        |text| expand_tilde(text, std::env::var_os("HOME").as_deref().map(Path::new)),
+    );
+    if expanded.is_relative() {
+        dir.map_or_else(|| expanded.clone(), |dir| dir.join(&expanded))
+    } else {
+        expanded
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

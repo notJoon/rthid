@@ -32,6 +32,10 @@ pub struct Listing {
 /// Returns an error if the directory cannot be resolved or opened.
 /// Entries that cannot be read or inspected are skipped.
 pub fn list_dir(dir: &Path) -> io::Result<Listing> {
+    list(dir, false)
+}
+
+pub(crate) fn list(dir: &Path, exports: bool) -> io::Result<Listing> {
     let dir = dir.canonicalize()?;
     let mut entries = Vec::new();
     for entry in std::fs::read_dir(&dir)? {
@@ -54,8 +58,12 @@ pub fn list_dir(dir: &Path) -> io::Result<Listing> {
         let is_dir = file_type.is_dir();
         if is_dir
             || (file_type.is_file()
-                && image::ImageFormat::from_path(entry.path())
-                    .is_ok_and(|format| format.reading_enabled()))
+                && (image::ImageFormat::from_path(&file_name)
+                    .is_ok_and(|format| format.reading_enabled())
+                    || exports
+                        && Path::new(&file_name).extension().is_some_and(|ext| {
+                            ext.eq_ignore_ascii_case("zip") || ext.eq_ignore_ascii_case("svg")
+                        })))
         {
             entries.push(Entry {
                 file_name,
@@ -104,7 +112,14 @@ mod tests {
     #[test]
     fn directory_listing_filters_and_sorts() {
         let temp = tempfile::tempdir().unwrap();
-        for name in [".hidden.png", "z.png", "b.png", "notes.txt"] {
+        for name in [
+            ".hidden.png",
+            "z.png",
+            "b.png",
+            "notes.txt",
+            "plates.ZIP",
+            "study.svg",
+        ] {
             std::fs::write(temp.path().join(name), b"").unwrap();
         }
         for name in ["c", "a"] {
@@ -124,6 +139,15 @@ mod tests {
                 ("b.png", false),
                 ("z.png", false)
             ]
+        );
+        let exports = list(temp.path(), true).unwrap();
+        assert_eq!(
+            exports
+                .entries
+                .iter()
+                .map(|entry| entry.name.as_str())
+                .collect::<Vec<_>>(),
+            ["..", "a", "c", "b.png", "plates.ZIP", "study.svg", "z.png"]
         );
         assert!(list_dir(&temp.path().join("missing")).is_err());
         #[cfg(unix)]
