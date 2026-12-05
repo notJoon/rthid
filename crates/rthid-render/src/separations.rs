@@ -9,7 +9,8 @@ fn hex([r, g, b]: [u8; 3]) -> String {
 }
 
 /// Writes black ink masks, a color composite and a plate guide in a stored ZIP archive.
-/// The last palette entry is paper. Only inks present in the grid receive plates.
+/// The highest-luma palette entry is paper (the last on a tie).
+/// Only other colors present in the grid receive plates.
 pub fn write_separations(
     writer: impl Write + io::Seek,
     grid: &Grid,
@@ -26,10 +27,15 @@ pub fn write_separations(
         ));
     }
 
-    let paper = grid.palette.len() - 1;
+    let (paper, color) = grid
+        .palette
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| a.luma().total_cmp(&b.luma()))
+        .expect("validated grid has a palette");
     let mut guide = format!(
-        "Black marks where ink goes.\npaper: #{}\n",
-        hex(grid.palette[paper].rgb)
+        "Black marks where ink goes. The lightest palette color is paper.\npaper: #{}\n",
+        hex(color.rgb)
     );
     let mut used = [false; 256];
     for &index in &grid.indices {
@@ -38,7 +44,8 @@ pub fn write_separations(
 
     let mut archive = ZipWriter::new(writer);
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
-    let inks = (0..paper.min(used.len())).filter(|&index| used[index]);
+    let inks =
+        (0..grid.palette.len().min(used.len())).filter(|&index| index != paper && used[index]);
     for (n, index) in inks.enumerate() {
         let ink = format!("ink{}", n + 1);
         let color = hex(grid.palette[index].rgb);
@@ -73,13 +80,9 @@ mod tests {
 
     #[test]
     fn archive_contains_only_used_inks_and_the_matching_composite() {
-        let grid = Grid::new(
-            vec![1, 2, 2, 1],
-            2,
-            2,
-            make_palette(&["#123", "#b64", "#fed"]).unwrap(),
-        )
-        .unwrap();
+        let mut palette = make_palette(&["#123", "#b64", "#fed"]).unwrap();
+        palette.swap(1, 2);
+        let grid = Grid::new(vec![2, 1, 1, 2], 2, 2, palette).unwrap();
         let size = (3, 2);
         let dpi = Some(300);
         let mut bytes = Cursor::new(Vec::new());
@@ -112,7 +115,7 @@ mod tests {
                 .lines()
                 .collect::<Vec<_>>(),
             [
-                "Black marks where ink goes.",
+                "Black marks where ink goes. The lightest palette color is paper.",
                 "paper: #ffeedd",
                 "ink1: #bb6644",
                 "Dither dots never overlap, so the plates interlock without overprinting."
