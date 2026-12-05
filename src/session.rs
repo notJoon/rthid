@@ -73,21 +73,19 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    /// A capped preview may have a larger original available on disk.
-    pub(crate) fn original_candidate(&self) -> Option<&Path> {
-        (self.source.width().max(self.source.height()) == rthid_io::image::MAX_SOURCE_SIDE)
-            .then(|| self.original_path.as_deref().unwrap_or(&self.source_path))
+    /// Loads an external original only when it still produces the saved preview.
+    pub(crate) fn recover_original(&self) -> Option<Arc<RgbaImage>> {
+        if self.source.width().max(self.source.height()) != rthid_io::image::MAX_SOURCE_SIDE {
+            return None;
+        }
+        let path = self.original_path.as_deref()?;
+        let (preview, original) = rthid_io::image::load_with_original(path).ok()?;
+        original.filter(|_| preview == *self.source)
     }
 }
 
-/// Recovers full resolution only when the decoded preview matches the saved pixels.
-pub(crate) fn matching_original(
-    path: &Path,
-    preview: &RgbaImage,
-) -> io::Result<Option<Arc<RgbaImage>>> {
-    let (image, original) = rthid_io::image::load_with_original(path).map_err(io::Error::other)?;
-    Ok(original.filter(|_| image == *preview))
-}
+/// The editor receives the saved document and its matching original together.
+pub(crate) type LoadedSession = (Session, Option<Arc<RgbaImage>>);
 
 #[derive(Serialize, Deserialize)]
 struct Manifest {
@@ -411,12 +409,21 @@ fn reject_symlink(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn read_manifest(path: &Path) -> io::Result<Manifest> {
+    let text = atomic::read_regular(path)
+        .map_err(|error| regular_error(path, error))?
+        .ok_or_else(|| named(path, "missing manifest"))?;
+    parse_manifest(path, &text)
+}
+
+/// Reads only the manifest so batch exports can protect external originals before writing.
+pub(crate) fn external_original(dir: &Path) -> io::Result<Option<PathBuf>> {
+    Ok(read_manifest(&dir.join("manifest.toml"))?.original_path)
+}
+
 fn read_once(dir: &Path, after_manifest: &mut impl FnMut()) -> io::Result<Session> {
     let path = dir.join("manifest.toml");
-    let text = atomic::read_regular(&path)
-        .map_err(|error| regular_error(&path, error))?
-        .ok_or_else(|| named(&path, "missing manifest"))?;
-    let manifest = parse_manifest(&path, &text)?;
+    let manifest = read_manifest(&path)?;
     after_manifest();
     if manifest.layers.len() > 256 {
         return Err(named(&path, "at most 256 layers are allowed"));
@@ -541,10 +548,11 @@ pub(crate) fn route(path: &Path) -> Option<PathBuf> {
 }
 
 /// Loads a session after checking that its files and exports are not protected.
-pub(crate) fn load(dir: &Path, protect: &[impl AsRef<Path>]) -> io::Result<Session> {
+pub(crate) fn load(dir: &Path, protect: &[impl AsRef<Path>]) -> io::Result<LoadedSession> {
     let session = read(dir)?;
     check_destinations(dir, &session, protect)?;
-    Ok(session)
+    let original = session.recover_original();
+    Ok((session, original))
 }
 
 /// Protects all session files after every possible export name is known.
@@ -557,12 +565,8 @@ pub(crate) fn check_destinations(
         .into_iter()
         .chain(&session.original_path)
     {
-        rthid_io::image::check_not_source(source, protect).map_err(|error| match error {
-            rthid_io::io::Cause::IsSource(path) => {
-                named(&path, "source image cannot be overwritten")
-            }
-            error => io::Error::other(error.to_string()),
-        })?;
+        crate::check_export_source(source, protect)
+            .map_err(|_| named(source, "source image cannot be overwritten"))?;
     }
     check_exports(dir, protect)
 }
@@ -957,6 +961,74 @@ mod tests {
             .to_rgb8();
         assert_eq!(png.get_pixel(66 * 4, 0).0, [0; 3]);
         assert_eq!(png.get_pixel(65 * 4, 4).0, [255; 3]);
+    }
+
+    #[test]
+    fn batch_protects_a_later_sessions_external_original() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("cover.rthid");
+        let original = temp.path().join("photo-image.png");
+        let mut session = fixture();
+        session.source.save(&original).unwrap();
+        session.original_path = Some(original.clone());
+        write(&dir, session).unwrap();
+        let input = temp.path().join("photo.png");
+        RgbaImage::new(8, 8).save(&input).unwrap();
+        let original_bytes = fs::read(&original).unwrap();
+
+        let result = crate::render::run(crate::RenderArgs {
+            inputs: vec![input, dir],
+            template: None,
+            dpi: None,
+            out_dir: temp.path().into(),
+            format: crate::Format::Png,
+            config: None,
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(original).unwrap(), original_bytes);
+        assert!(temp.path().join("cover-business-portrait.png").is_file());
+    }
+
+    #[test]
+    fn batch_svg_uses_preview_even_when_the_original_has_more_detail() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("cover.rthid");
+        let external = temp.path().join("original.png");
+        RgbaImage::from_fn(2048, 16, |x, _| {
+            let v = if x % 2 == 0 { 0 } else { 255 };
+            Rgba([v, v, v, 255])
+        })
+        .save(&external)
+        .unwrap();
+        let mut session = fixture();
+        session.source = rthid_io::image::load_image(&external).unwrap().into();
+        session.document = Document::new(1024, 8);
+        session.settings = Settings {
+            card: BUSINESS_CARD,
+            dot: 100,
+            ..Settings::default()
+        };
+        session.original_path = Some(external.clone());
+        write(&dir, session).unwrap();
+
+        let render = || {
+            crate::render::run(crate::RenderArgs {
+                inputs: vec![dir.clone()],
+                template: None,
+                dpi: None,
+                out_dir: temp.path().into(),
+                format: crate::Format::Svg,
+                config: None,
+            })
+            .unwrap();
+            fs::read(temp.path().join("cover-business-portrait.svg")).unwrap()
+        };
+        let with_original = render();
+        fs::remove_file(external).unwrap();
+        assert!(
+            with_original == render(),
+            "SVG changed when the original disappeared"
+        );
     }
 
     fn assert_equal(a: &Session, b: &Session) {

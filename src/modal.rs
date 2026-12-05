@@ -1,6 +1,6 @@
 //! Component based dialogs and palette drafts with cancel snapshots.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::Format;
 use crate::cells::View;
@@ -322,9 +322,22 @@ impl FilePicker {
         self.typed = self.export.is_some();
     }
 
-    fn submit(&self, path: PathBuf) -> Step {
+    /// Destination shown in place of editable text for a suggestion or a selected row.
+    pub(crate) fn export_placeholder(&self, export: &ExportDraft) -> Option<PathBuf> {
+        if self.typed {
+            self.input
+                .text()
+                .is_empty()
+                .then(|| self.dir.join(export.filename()))
+        } else {
+            let index = self.list.selected(self.entries.len())?;
+            Some(self.dir.join(&self.entries[index].file_name))
+        }
+    }
+
+    fn submit(&self, path: &Path) -> Step {
         let Some(export) = &self.export else {
-            return Step::effect(Next::Stay, Effect::Open(path, self.dir.clone()));
+            return Step::effect(Next::Stay, Effect::Open(path.to_owned(), self.dir.clone()));
         };
         let dpi = if export.format == Format::Svg || export.dpi.text().is_empty() {
             None
@@ -334,11 +347,9 @@ impl FilePicker {
                 Err(message) => return Step::notice(message.into()),
             }
         };
-        let path = if path.as_os_str().is_empty() {
-            self.dir.join(export.filename())
-        } else {
-            rthid_io::path::resolve_entered(&path, Some(&self.dir))
-        };
+        let path = self
+            .export_placeholder(export)
+            .unwrap_or_else(|| rthid_io::path::resolve_entered(path, Some(&self.dir)));
         Step::effect(
             Next::Stay,
             Effect::Export {
@@ -374,7 +385,7 @@ impl FilePicker {
             Outcome::Consumed => self.typed = true,
             Outcome::Cancel => return Step::close(),
             Outcome::Submit(()) if self.typed => {
-                return self.submit(PathBuf::from(self.input.text()));
+                return self.submit(Path::new(self.input.text()));
             }
             Outcome::Submit(()) => {
                 if let Some((index, entry)) = self
@@ -382,11 +393,13 @@ impl FilePicker {
                     .selected(self.entries.len())
                     .map(|i| (i, &self.entries[i]))
                 {
-                    let path = self.dir.join(&entry.file_name);
                     if entry.dir && (self.export.is_some() || !self.sessions[index]) {
-                        return Step::effect(Next::Stay, Effect::ListDir(path));
+                        return Step::effect(
+                            Next::Stay,
+                            Effect::ListDir(self.dir.join(&entry.file_name)),
+                        );
                     }
-                    return self.submit(PathBuf::from(&entry.file_name));
+                    return self.submit(Path::new(&entry.file_name));
                 }
             }
             Outcome::Ignored => {}
@@ -730,9 +743,13 @@ impl Modal {
                             }
                     })
                     .chain([Line::raw(picker.input.text()).width()])
-                    .chain(picker.export.as_ref().map(|export| {
-                        Line::raw(picker.dir.join(export.filename()).to_string_lossy()).width()
-                    }))
+                    .chain(
+                        picker
+                            .export
+                            .as_ref()
+                            .and_then(|export| picker.export_placeholder(export))
+                            .map(|path| Line::raw(path.to_string_lossy()).width()),
+                    )
                     .max()
                     .unwrap_or(0),
                 picker
@@ -1015,17 +1032,15 @@ impl Modal {
     pub fn paste(&mut self, text: &str) {
         if let Self::OpenFile(picker) = self
             && !picker.export.as_ref().is_some_and(|e| e.editing_dpi)
-            && let Some(path) = rthid_io::paste::dropped_path(text)
         {
-            picker.input = TextInput::new(path.to_string_lossy(), PATH_MAX_CHARS);
             picker.typed = true;
-            return;
+            if let Some(path) = rthid_io::paste::dropped_path(text) {
+                picker.input = TextInput::new(path.to_string_lossy(), PATH_MAX_CHARS);
+                return;
+            }
         }
         if let Some(input) = self.text_input_mut() {
             input.insert_str(text);
-            if let Self::OpenFile(picker) = self {
-                picker.typed = true;
-            }
         }
     }
 

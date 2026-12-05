@@ -14,7 +14,7 @@ fn edits_during_load_require_confirmation_for_sessions_and_images() {
             let outcome = if session_load {
                 IoOutcome::Loaded(Ok(rthid_io::io::Output {
                     path: temp.path().join("next.rthid"),
-                    value: Box::new(loaded),
+                    value: Box::new((loaded, None::<Arc<RgbaImage>>)),
                 }))
             } else {
                 IoOutcome::Opened(Ok(Opened::Image {
@@ -130,7 +130,7 @@ fn session_load_replaces_editor_draft_with_session_settings() {
     }
     assert!(app.settings != expected);
 
-    app.open_session("next.rthid".into(), session);
+    app.open_session("next.rthid".into(), (session, None));
 
     assert!(app.settings == expected);
     assert!(app.modal.is_none());
@@ -269,7 +269,7 @@ fn layer_delete_confirmation_closes_when_another_document_opens() {
         &app,
         IoOutcome::Loaded(Ok(rthid_io::io::Output {
             path: next_path,
-            value: Box::new(next),
+            value: Box::new((next, None::<Arc<RgbaImage>>)),
         })),
     ));
     let layers = app.document.layers().len();

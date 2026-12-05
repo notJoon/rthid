@@ -19,9 +19,12 @@ Use `render` to export images or saved sessions without opening the editor:
 rthid render photos/*.png cover.rthid --format zip --dpi 300 --out-dir prints
 ```
 
-The default output is PNG in the current directory. Use `--template NAME` to
-apply saved settings or `--format svg` for a mass study sheet. To open an image
-literally named `render` in the editor, pass `./render`.
+The default output is PNG in the current directory. If two inputs produce the
+same output path, the first successful export keeps the path. The batch reports
+the collision, processes the remaining inputs, and exits with status 1.
+Use `--template NAME` to apply saved settings or `--format svg` for a mass
+study sheet. To open an image literally named `render` in the editor, pass
+`./render`.
 
 See [docs/preview.md](docs/preview.md) for keys and options.
 

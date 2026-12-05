@@ -13,12 +13,41 @@ use rthid_dither::mass::{MassOptions, MassStudy};
 use rthid_io::io::{Cause, IoError, Job, Op};
 use rthid_render::{Grid, MassSheet, check_output_size, preview_size};
 use std::{
+    fs::File,
     io,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
+/// IO tag reserved for automatically refreshed companion exports.
+pub(crate) const COMPANION_TAG: u64 = 0;
+
+type Encoder = Box<dyn FnOnce(&mut File) -> io::Result<()> + Send>;
+
 impl Format {
+    /// Captures the archive name only when the raster writer needs it.
+    pub(crate) fn raster_writer(
+        self,
+        path: &Path,
+        size: (u32, u32),
+        dpi: Option<u32>,
+    ) -> impl FnOnce(&mut File, &Grid) -> io::Result<()> + use<> {
+        let base = match self {
+            Self::Png => None,
+            Self::Zip => Some(
+                path.file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            Self::Svg => unreachable!("SVG uses the mass sheet writer"),
+        };
+        move |file, grid| match base {
+            Some(base) => rthid_render::write_separations(file, grid, size, dpi, &base),
+            None => rthid_render::write_png(file, grid, size, dpi),
+        }
+    }
+
     /// Moves between formats in display order.
     pub(crate) fn cycle(self, backwards: bool) -> Self {
         match (self, backwards) {
@@ -142,25 +171,21 @@ pub(crate) fn output_size(
 }
 
 /// Captures the current pixels or defers rendering the original to the IO worker.
-pub(crate) fn grid_job(
-    path: PathBuf,
+pub(crate) fn grid_writer(
     cache: &GridCache,
     document: &Document,
     settings: &Settings,
     placement: Placement,
     original: Option<Arc<RgbaImage>>,
     write: impl FnOnce(&mut std::fs::File, &Grid) -> io::Result<()> + Send + 'static,
-) -> io::Result<Job> {
+) -> io::Result<Encoder> {
     if let Some(original) = original {
         let maps: Vec<_> = document.visible_exposures().cloned().collect();
         let options = settings.options();
-        Ok(Job::Export {
-            path,
-            write: Box::new(move |file| {
-                let grid = render_grid(&original, placement, &maps, options)?;
-                write(file, &grid)
-            }),
-        })
+        Ok(Box::new(move |file| {
+            let grid = render_grid(&original, placement, &maps, options)?;
+            write(file, &grid)
+        }))
     } else {
         let indices = cache.dithered().expect("dithered grid").clone();
         let grid = Grid::new(
@@ -169,28 +194,18 @@ pub(crate) fn grid_job(
             placement.height,
             settings.palette.colors().to_vec(),
         )?;
-        Ok(Job::Export {
-            path,
-            write: Box::new(move |file| write(file, &grid)),
-        })
+        Ok(Box::new(move |file| write(file, &grid)))
     }
 }
 
 /// Uses the original when a physical card samples beyond the preview resolution.
-pub(crate) fn sampled_original(
-    original: Option<Arc<RgbaImage>>,
-    settings: &Settings,
-    placement: Placement,
-    source: (u32, u32),
-) -> Option<Arc<RgbaImage>> {
+pub(crate) fn uses_original(settings: &Settings, placement: Placement, source: (u32, u32)) -> bool {
     let rotated = if placement.rotation.swaps_axes() {
         (source.1, source.0)
     } else {
         source
     };
-    original.filter(|_| {
-        settings.card.size_mm.is_some() && (placement.sw > rotated.0 || placement.sh > rotated.1)
-    })
+    settings.card.size_mm.is_some() && (placement.sw > rotated.0 || placement.sh > rotated.1)
 }
 
 impl Export {
@@ -276,27 +291,29 @@ impl Export {
         original: Option<Arc<RgbaImage>>,
     ) -> Option<Job> {
         let source = cache.source.as_ref()?.dimensions();
-        let original = sampled_original(original, settings, placement, source);
+        let original = original.filter(|_| uses_original(settings, placement, source));
         let result = self.size(placement, settings, source).and_then(|size| {
             let exposure_ids = original.as_ref().map(|_| document.visible_exposure_ids());
             let grid = (cache.dithered.version(), size);
             if self.last_grid == Some(grid) && self.original_exposure_ids == exposure_ids {
                 return Ok(None);
             }
-            let dpi = self.dpi;
-            let job = grid_job(
-                self.state.path.clone(),
+            let write = grid_writer(
                 cache,
                 document,
                 settings,
                 placement,
                 original,
-                move |file, grid| rthid_render::write_png(file, grid, size, dpi),
+                Format::Png.raster_writer(&self.state.path, size, self.dpi),
             )
             .map_err(|error| self.invalid(error))?;
             self.last_grid = Some(grid);
             self.original_exposure_ids = exposure_ids;
-            Ok(Some(job))
+            Ok(Some(Job::Export {
+                path: self.state.path.clone(),
+                overwrite: true,
+                write,
+            }))
         });
         result.unwrap_or_else(|error| {
             self.complete(Err(&error));
@@ -358,13 +375,11 @@ impl MassExport {
             return None;
         }
         self.version = Some(version);
-        Some(mass_job(
-            self.state.path.clone(),
-            preview,
-            study,
-            tones,
-            options,
-        ))
+        Some(Job::Export {
+            path: self.state.path.clone(),
+            overwrite: true,
+            write: mass_writer(preview, study, tones, options),
+        })
     }
 
     /// Records a failed mass build once for its cache version.
@@ -392,20 +407,16 @@ impl MassExport {
 }
 
 /// Captures the mass study and preview for the SVG writer.
-pub(crate) fn mass_job(
-    path: PathBuf,
+pub(crate) fn mass_writer(
     preview: &RgbaImage,
     study: &MassStudy,
     tones: [[u8; 3]; 4],
     options: &MassOptions,
-) -> Job {
+) -> Encoder {
     let preview = preview.clone();
     let study = study.clone();
     let options = options.clone();
-    Job::Export {
-        path,
-        write: Box::new(move |file| write_mass(file, &preview, &study, tones, &options)),
-    }
+    Box::new(move |file| write_mass(file, &preview, &study, tones, &options))
 }
 
 /// Writes the placed image and its rounded mass contours on one sheet.

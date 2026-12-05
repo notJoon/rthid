@@ -19,7 +19,7 @@ pub fn write_separations(
 ) -> io::Result<()> {
     grid.validate()?;
     check_output_size(size)?;
-    if base.contains(['/', '\\']) || base.contains("..") {
+    if base.contains(['/', '\\']) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "invalid archive base name",
@@ -83,9 +83,13 @@ mod tests {
         let size = (3, 2);
         let dpi = Some(300);
         let mut bytes = Cursor::new(Vec::new());
-        write_separations(&mut bytes, &grid, size, dpi, "card").unwrap();
+        write_separations(&mut bytes, &grid, size, dpi, "v1..final").unwrap();
         let mut archive = ZipArchive::new(bytes).unwrap();
-        let names = ["card-ink1-bb6644.png", "card-composite.png", "README.txt"];
+        let names = [
+            "v1..final-ink1-bb6644.png",
+            "v1..final-composite.png",
+            "README.txt",
+        ];
         assert_eq!(archive.len(), names.len());
         let mut contents = Vec::new();
         for (index, name) in names.into_iter().enumerate() {
@@ -119,7 +123,7 @@ mod tests {
     #[test]
     fn unsafe_names_are_rejected_before_writing() {
         let grid = Grid::new(vec![0], 1, 1, make_palette(&["#fff"]).unwrap()).unwrap();
-        for base in ["a/b", "a\\b", "a..b"] {
+        for base in ["a/b", "a\\b"] {
             let mut bytes = Cursor::new(Vec::new());
             let error = write_separations(&mut bytes, &grid, (1, 1), None, base).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput);

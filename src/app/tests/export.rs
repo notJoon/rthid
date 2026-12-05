@@ -288,7 +288,7 @@ fn png_and_mass_svg_queue_together_and_svg_errors_surface() {
 }
 
 fn encoded_bytes(job: Job) -> (PathBuf, Vec<u8>) {
-    let Job::Export { path, write } = job else {
+    let Job::Export { path, write, .. } = job else {
         panic!("expected export");
     };
     let mut file = tempfile::tempfile().unwrap();
@@ -505,7 +505,7 @@ fn export_requires_overwrite_confirmation_and_reports_the_worker_result() {
     std::fs::write(&path, "previous").unwrap();
     let mut app = App::builtin(RgbaImage::new(8, 8), None);
     press(&mut app, KeyCode::Char('E'));
-    assert!(matches!(jobs(&mut app).as_slice(), [Job::List(_)]));
+    assert!(matches!(jobs(&mut app).as_slice(), [Job::ListExports(_)]));
     app.handle_paste(path.to_str().unwrap());
     press(&mut app, KeyCode::Tab);
     press(&mut app, KeyCode::Enter);
@@ -596,4 +596,27 @@ fn one_shot_png_keeps_the_companion_current_and_reports_write_errors() {
     ));
     assert!(app.notice().unwrap().contains("disk full"));
     assert!(app.export_status().is_none());
+}
+
+#[test]
+fn full_resolution_one_shot_skips_the_preview_dither() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = App::empty();
+    app.settings = Settings::for_pixels(8, 8);
+    app.open_image(
+        temp.path().join("source.png"),
+        RgbaImage::new(8, 8),
+        Some(Arc::new(RgbaImage::from_pixel(
+            16,
+            16,
+            image::Rgba([255; 4]),
+        ))),
+    );
+    app.settings.zoom = 200;
+    let before = app.grid_cache.dithered.version();
+    app.write_export(temp.path().join("out.png"), Format::Png, None, false)
+        .unwrap();
+    let (_, output) = encoded_export(jobs(&mut app).pop().unwrap());
+    assert_eq!(output.get_pixel(0, 0).0, [255; 4]);
+    assert_eq!(app.grid_cache.dithered.version(), before);
 }

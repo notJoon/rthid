@@ -152,8 +152,6 @@ pub struct App {
     source_path: Option<PathBuf>,
     original: Option<Arc<RgbaImage>>,
     original_path: Option<PathBuf>,
-    original_request: Option<u64>,
-    pending_exports: std::collections::HashMap<PathBuf, u64>,
     /// Directory used when saving the current editing session.
     pub(crate) session: Option<PathBuf>,
     saved: Option<SavedState>,
@@ -388,8 +386,6 @@ impl App {
             source_path: None,
             original: None,
             original_path: None,
-            original_request: None,
-            pending_exports: Default::default(),
             session: None,
             saved: None,
             saved_token: 0,
@@ -513,6 +509,7 @@ impl App {
         image: RgbaImage,
         original: Option<Arc<RgbaImage>>,
     ) {
+        self.original_path = Some(path.clone());
         self.set_image(path, image.into(), original);
         self.refresh(false);
         self.record_saved();
@@ -541,7 +538,6 @@ impl App {
         self.stroke = None;
         self.saved_token = 0;
         self.save_uncertain = false;
-        self.original_path = Some(path.clone());
         self.source_path = Some(path);
         self.session = None;
         self.document = Document::new(image.width(), image.height());
@@ -549,7 +545,6 @@ impl App {
         self.layers.select(row);
         self.grid_cache.set_source(image);
         self.original = original;
-        self.original_request = None;
         self.viewport = Viewport::default();
         self.last_drag = None;
         self.settings.reset_composition();
@@ -585,21 +580,17 @@ impl App {
     }
 
     /// Replaces source, settings and layers with a validated session and fresh history.
-    pub(crate) fn open_session(&mut self, dir: PathBuf, session: Session) {
+    pub(crate) fn open_session(
+        &mut self,
+        dir: PathBuf,
+        (session, original): session::LoadedSession,
+    ) {
         let row = self
             .layers
             .selected(self.document.layers().len())
             .unwrap_or(0);
-        let candidate = session.original_candidate().map(Path::to_owned);
-        let preview = session.source.clone();
-        self.set_image(session.source_path, session.source, None);
+        self.set_image(session.source_path, session.source, original);
         self.original_path = session.original_path;
-        if let Some(path) = candidate {
-            let job = Job::load(path, move |path| session::matching_original(path, &preview));
-            let tag = self.next_token();
-            self.original_request = Some(tag);
-            self.outbox.push((job, tag));
-        }
         self.document = session.document;
         self.layers.select(row);
         self.settings = session.settings;
@@ -759,15 +750,6 @@ impl App {
 
     /// Applies a finished job and reports whether the display changed.
     pub fn complete(&mut self, done: Done) -> bool {
-        if self.original_request == Some(done.tag)
-            && let IoOutcome::Loaded(result) = done.outcome
-        {
-            self.original_request = None;
-            self.original = result
-                .ok()
-                .and_then(|output| output.downcast::<Option<Arc<RgbaImage>>>().ok()?.1);
-            return self.original.is_some();
-        }
         let mut changed = false;
         let mut edited_during_open = false;
         // Dialog that asked for the result. Listings always come from one.
@@ -854,8 +836,7 @@ impl App {
                 let path = result
                     .as_ref()
                     .map_or_else(|error| &error.path, |path| path);
-                if self.pending_exports.get(path) == Some(&done.tag) {
-                    self.pending_exports.remove(path);
+                if done.tag != export::COMPANION_TAG {
                     return self.set_notice(match &result {
                         Ok(path) => format!("exported {}", path.display()),
                         Err(error) => format!("export: {}: {}", error.cause, path.display()),
@@ -952,7 +933,7 @@ impl App {
 
     fn replace_open(&mut self, outcome: IoOutcome) {
         match outcome {
-            IoOutcome::Loaded(Ok(output)) => match output.downcast::<Session>() {
+            IoOutcome::Loaded(Ok(output)) => match output.downcast::<session::LoadedSession>() {
                 Ok((path, session)) => self.open_session(path, session),
                 Err(error) => {
                     self.set_notice(io_notice(&error));
@@ -1009,7 +990,13 @@ impl App {
 
     fn request_list(&mut self, path: PathBuf) {
         let tag = self.dialog().unwrap_or(0);
-        self.outbox.push((Job::List(path), tag));
+        let job = if matches!(&self.modal, Some(Modal::OpenFile(picker)) if picker.export.is_some())
+        {
+            Job::ListExports(path)
+        } else {
+            Job::List(path)
+        };
+        self.outbox.push((job, tag));
     }
 
     /// Inserts pasted text into the active field or requests a dropped image.
@@ -1172,7 +1159,7 @@ impl App {
                 self.original.clone(),
             )
         {
-            self.outbox.push((job, 0));
+            self.outbox.push((job, export::COMPANION_TAG));
         }
         if let Some(export) = &mut self.mass_export {
             let version = self.grid_cache.mass_version();
@@ -1186,7 +1173,7 @@ impl App {
                     tones.map(|tone| tone.rgb),
                     &self.mass,
                 ) {
-                    self.outbox.push((job, 0));
+                    self.outbox.push((job, export::COMPANION_TAG));
                 }
             } else if let Some((_, error)) = self.grid_cache.mass_error() {
                 export.fail(version, error);
@@ -1916,11 +1903,9 @@ impl App {
                 dpi,
             ));
         }
-        for source in [Some(source), self.original_path.as_deref()]
-            .into_iter()
-            .flatten()
-        {
-            crate::check_export_source(source, &[&path]).map_err(|e| e.to_string())?;
+        crate::check_export_source(source, &[&path]).map_err(|e| e.to_string())?;
+        if let Some(original) = self.original_path.as_deref().filter(|&p| p != source) {
+            crate::check_export_source(original, &[&path]).map_err(|e| e.to_string())?;
         }
         if let Some(dir) = &self.session {
             let resolved = rthid_io::atomic::destination(&path).map_err(|e| e.to_string())?;
@@ -1946,24 +1931,23 @@ impl App {
             .grid_cache
             .placement(&self.settings)
             .ok_or("export dimensions unavailable")?;
-        let tones = self.mass_colors();
-        self.grid_cache.refresh(
-            &self.document,
-            &self.settings,
-            format != Format::Svg,
-            format == Format::Svg,
-            &self.mass,
-            &tones,
-        );
-        let job = match format {
+        let write = match format {
             Format::Svg => {
+                let tones = self.mass_colors();
+                self.grid_cache.refresh(
+                    &self.document,
+                    &self.settings,
+                    false,
+                    true,
+                    &self.mass,
+                    &tones,
+                );
                 let study = self.grid_cache.mass_study().ok_or_else(|| {
                     self.grid_cache
                         .mass_error()
                         .map_or("mass study unavailable", |(_, msg)| msg)
                 })?;
-                export::mass_job(
-                    path.clone(),
+                export::mass_writer(
                     self.grid_cache.grid().unwrap(),
                     study,
                     tones.map(|tone| tone.rgb),
@@ -1971,40 +1955,44 @@ impl App {
                 )
             }
             Format::Png | Format::Zip => {
-                let size = export::output_size(&self.settings, self.source_size(), placement, dpi)
+                let source = self.source_size();
+                let size = export::output_size(&self.settings, source, placement, dpi)
                     .map_err(|e| e.to_string())?;
-                let original = export::sampled_original(
-                    self.original.clone(),
-                    &self.settings,
-                    placement,
-                    self.source_size(),
-                );
-                let base = path
-                    .file_stem()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned();
-                export::grid_job(
-                    path.clone(),
+                let original = self
+                    .original
+                    .as_ref()
+                    .filter(|_| export::uses_original(&self.settings, placement, source))
+                    .cloned();
+                if original.is_none() {
+                    self.grid_cache.refresh(
+                        &self.document,
+                        &self.settings,
+                        true,
+                        false,
+                        &self.mass,
+                        &mass::MONO,
+                    );
+                }
+                export::grid_writer(
                     &self.grid_cache,
                     &self.document,
                     &self.settings,
                     placement,
                     original,
-                    move |file, grid| {
-                        if format == Format::Zip {
-                            rthid_render::write_separations(file, grid, size, dpi, &base)
-                        } else {
-                            rthid_render::write_png(file, grid, size, dpi)
-                        }
-                    },
+                    format.raster_writer(&path, size, dpi),
                 )
                 .map_err(|e| e.to_string())?
             }
         };
         let tag = self.next_token();
-        self.pending_exports.insert(path, tag);
-        self.outbox.push((job, tag));
+        self.outbox.push((
+            Job::Export {
+                path,
+                overwrite,
+                write,
+            },
+            tag,
+        ));
         self.modal = None;
         Ok(())
     }

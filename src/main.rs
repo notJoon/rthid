@@ -70,7 +70,7 @@ use std::{
 use clap::{Parser, ValueEnum};
 use ratatui::crossterm::event::{self, Event};
 use rthid_io::{
-    image::{check_not_source, load_with_original},
+    image::load_with_original,
     io::{Done, IO, Outcome},
 };
 use rthid_term::{BufferedTerminal, SessionOptions, run_terminal_with_options, synchronized_draw};
@@ -230,18 +230,15 @@ fn same_path(a: &Path, b: &Path) -> bool {
         || matches!((rthid_io::atomic::destination(a), rthid_io::atomic::destination(b)), (Ok(a), Ok(b)) if a == b)
 }
 
-fn check_export_source(source: &Path, destinations: &[impl AsRef<Path>]) -> io::Result<()> {
-    check_not_source(source, destinations).map_err(|cause| {
-        io::Error::new(io::ErrorKind::InvalidInput, format!("export path: {cause}"))
-    })?;
+fn check_export_source(
+    source: &Path,
+    destinations: &[impl AsRef<Path>],
+) -> Result<(), rthid_io::io::Cause> {
     if destinations
         .iter()
         .any(|path| same_path(source, path.as_ref()))
     {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("source image cannot be overwritten: {}", source.display()),
-        ));
+        return Err(rthid_io::io::Cause::IsSource(source.to_owned()));
     }
     Ok(())
 }
@@ -275,11 +272,15 @@ fn run() -> io::Result<()> {
         })
         .transpose()?;
     let routed = path.as_deref().and_then(session::route);
+    let png =
+        preview_png.map(|png| export::Export::new(png, routed.as_deref().or(path.as_deref()), dpi));
+    let png_paths = png.as_ref().map_or(&[][..], export::Export::paths);
+    let protected: Vec<_> = png_paths.iter().chain(&mass_svg).collect();
     let restored = routed
         .as_deref()
         .map(|dir| {
             let started = Instant::now();
-            let session = session::read(dir);
+            let session = session::load(dir, &protected);
             log_timing(
                 &mut debug_log.as_mut(),
                 "decode",
@@ -291,15 +292,10 @@ fn run() -> io::Result<()> {
             })
         })
         .transpose()?;
-    let png =
-        preview_png.map(|png| export::Export::new(png, routed.as_deref().or(path.as_deref()), dpi));
-    let png_paths = png.as_ref().map_or(&[][..], export::Export::paths);
-    let protected: Vec<_> = png_paths.iter().chain(&mass_svg).collect();
-    if let (Some(dir), Some(session)) = (&routed, &restored) {
-        session::check_destinations(dir, session, &protected)?;
-    }
     if let Some(path) = &path {
-        check_export_source(path, &protected)?;
+        check_export_source(path, &protected).map_err(|cause| {
+            io::Error::new(io::ErrorKind::InvalidInput, format!("export path: {cause}"))
+        })?;
     }
     if let Some(svg) = &mass_svg
         && png_paths.iter().any(|png| same_path(png, svg))
@@ -385,15 +381,7 @@ fn run() -> io::Result<()> {
     }
     for done in io.finish() {
         terminal_result = terminal_result.and(log_done(&done, &mut debug_log.as_mut()));
-        if let Outcome::Saved(Err(error)) = &done.outcome {
-            terminal_result = terminal_result.and(Err(io::Error::other(error.to_string())));
-        }
-        if matches!(
-            done.outcome,
-            Outcome::Exported(_) | Outcome::Updated(_) | Outcome::Saved(_)
-        ) {
-            app.complete(done);
-        }
+        terminal_result = terminal_result.and(complete_on_quit(&mut app, done));
     }
     // Edits whose background save did not finish are saved here.
     terminal_result = terminal_result.and(save_on_quit(
@@ -407,6 +395,19 @@ fn run() -> io::Result<()> {
         eprintln!("IO worker panicked: {message}");
     }
     terminal_result.and(app.export_result())
+}
+
+fn complete_on_quit(app: &mut App, done: Done) -> io::Result<()> {
+    let result = match &done.outcome {
+        Outcome::Saved(Err(error)) => Err(io::Error::other(error.to_string())),
+        Outcome::Exported(Err(error)) if done.tag != export::COMPANION_TAG => Err(
+            io::Error::other(format!("export: {}: {}", error.cause, error.path.display())),
+        ),
+        Outcome::Exported(_) | Outcome::Updated(_) | Outcome::Saved(_) => Ok(()),
+        _ => return Ok(()),
+    };
+    app.complete(done);
+    result
 }
 
 fn save_on_quit(
@@ -522,6 +523,23 @@ fn event_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quit_reports_an_unfinished_interactive_export() {
+        use rthid_io::io::{Cause, IoError, Op};
+        let mut app = App::builtin(image::RgbaImage::new(1, 1), None);
+        let error = IoError {
+            op: Op::Encode,
+            path: "plates.zip".into(),
+            cause: Cause::TimedOut,
+        };
+        let done = Done::new(1, Duration::ZERO, Outcome::Exported(Err(error)));
+        let error = complete_on_quit(&mut app, done).unwrap_err().to_string();
+        assert!(
+            error.contains("plates.zip") && error.contains("did not finish"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn explicit_mass_flags_override_restored_state() {

@@ -283,7 +283,7 @@ fn open_dialog_after_session_starts_in_its_parent() {
     let app = App::builtin(RgbaImage::new(2, 3), None);
     session::write(&dir, snapshot(&app)).unwrap();
     let mut app = App::builtin(RgbaImage::new(1, 1), None);
-    app.open_session(dir.clone(), session::read(&dir).unwrap());
+    app.open_session(dir.clone(), session::load(&dir, &[] as &[&Path]).unwrap());
 
     press(&mut app, KeyCode::Char('o'));
 
@@ -410,7 +410,7 @@ fn session_open_refreshes_once_with_restored_settings() {
     session::write(&dir, snapshot(&stored)).unwrap();
     let mut app = App::builtin(RgbaImage::new(1, 1), Some(temp.path().join("preview.png")));
     app.take_jobs();
-    app.open_session(dir.clone(), session::read(&dir).unwrap());
+    app.open_session(dir.clone(), session::load(&dir, &[] as &[&Path]).unwrap());
     assert_eq!(app.grid_cache.grid.get().unwrap().dimensions(), (3, 2));
     assert!(app.settings == stored.settings);
     assert!(matches!(
@@ -805,9 +805,9 @@ fn session_recovers_only_an_original_that_matches_its_saved_preview() {
                 .save(&image)
                 .unwrap();
         }
-        app.open_session(dir.clone(), session::read(&dir).unwrap());
-        assert!(app.original.is_none());
+        app.request_open(dir.clone(), None);
         run_session_job(&mut app);
+        assert!(app.take_jobs().is_empty());
         assert_eq!(
             app.original.as_ref().map(|p| p.dimensions()),
             matches.then_some((2048, 8))

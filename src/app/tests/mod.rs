@@ -42,6 +42,7 @@ fn done(app: &App, outcome: IoOutcome) -> Done {
             app.open_request.as_ref().map_or(0, |r| r.token)
         }
         IoOutcome::Listed(_) => app.dialog().unwrap_or(0),
+        IoOutcome::Exported(_) => crate::export::COMPANION_TAG,
         _ => app.last_token,
     };
     Done::new(tag, std::time::Duration::ZERO, outcome)

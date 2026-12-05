@@ -898,15 +898,16 @@ fn draw_modal(frame: &mut Frame, app: &App, screen_layout: &Layout) {
             .render(layout.dialog, frame.buffer_mut());
             let field = layout.field.unwrap();
             let entries = layout.list.unwrap();
-            let mut cursor = picker
-                .input
-                .render("", Style::default(), field, frame.buffer_mut());
+            let mut cursor = if picker.export.is_none() || picker.typed {
+                picker
+                    .input
+                    .render("", Style::default(), field, frame.buffer_mut())
+            } else {
+                None
+            };
             if let Some(export) = &picker.export {
-                if picker.input.text().is_empty() {
-                    frame.render_widget(
-                        Paragraph::new(picker.dir.join(export.filename()).display().to_string()),
-                        field,
-                    );
+                if let Some(path) = picker.export_placeholder(export) {
+                    frame.render_widget(Paragraph::new(path.display().to_string()), field);
                 }
                 let options = Rect {
                     y: field.y.saturating_add(1),
@@ -3151,6 +3152,43 @@ mod tests {
         );
         assert!(!app.panel.is_collapsed(0));
     }
+    #[test]
+    fn export_picker_shows_and_submits_the_selected_file_after_pasting_dpi() {
+        use ratatui::crossterm::event::KeyCode;
+        use rthid_io::dir::Entry;
+        let mut app = App::builtin(RgbaImage::new(4, 4), None);
+        app.modal = Some(Modal::export_file(
+            "/images".into(),
+            1,
+            "source.jpg".into(),
+            app.settings.card,
+        ));
+        app.set_listing(
+            "/images".into(),
+            vec![Entry {
+                file_name: "selected.png".into(),
+                name: "selected.png".into(),
+                dir: false,
+            }],
+        );
+        let mut modal = app.modal.take().unwrap();
+        modal.paste("stale.png");
+        for code in [KeyCode::Down, KeyCode::F(2)] {
+            modal.handle_key(key(code), app.modal_ctx());
+        }
+        modal.paste("300");
+        let step = modal.handle_key(key(KeyCode::Enter), app.modal_ctx());
+        assert!(
+            matches!(step.effect, Some(crate::modal::Effect::Export { path, dpi: Some(300), .. })
+            if path == std::path::Path::new("/images/selected.png"))
+        );
+        app.modal = Some(modal);
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let text = draw_text(&mut terminal, &app, &mut Renderer::default());
+        assert!(text.contains("/images/selected.png"));
+        assert!(!text.contains("stale.png"));
+    }
+
     #[test]
     fn open_dialog_keeps_path_above_scrolled_entries() {
         use ratatui::crossterm::event::KeyCode;

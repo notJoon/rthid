@@ -32,6 +32,14 @@ use std::{
 /// # Errors
 /// Returns path resolution, temporary file, write callback or replacement errors.
 pub fn replace(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
+    write_file(path, true, write)
+}
+
+pub(crate) fn write_file(
+    path: &Path,
+    overwrite: bool,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
     let path = destination(path)?;
     let parent = path
         .parent()
@@ -66,7 +74,11 @@ pub fn replace(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> 
         let _ = temp.as_file().set_permissions(metadata.permissions());
     }
     write(temp.as_file_mut())?;
-    temp.persist(&path)?;
+    if overwrite {
+        temp.persist(&path)?;
+    } else {
+        temp.persist_noclobber(&path)?;
+    }
     Ok(())
 }
 

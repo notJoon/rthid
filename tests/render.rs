@@ -119,3 +119,62 @@ fn failed_inputs_leave_later_sources_intact_and_still_render_them() {
     assert_eq!(String::from_utf8(output.stdout).unwrap().lines().count(), 1);
     assert!(dir.join("photo-image-image.png").is_file());
 }
+
+#[test]
+fn duplicate_outputs_preserve_the_first_and_continue_the_batch() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::create_dir(dir.join("other")).unwrap();
+    image(dir, "cover.png");
+    image::RgbImage::from_pixel(8, 12, image::Rgb([255; 3]))
+        .save(dir.join("other/cover.png"))
+        .unwrap();
+    image(dir, "next.png");
+    assert!(render(dir, &["cover.png"]).status.success());
+    let first = fs::read(dir.join("cover-image.png")).unwrap();
+
+    let output = render(dir, &["cover.png", "other/cover.png", "next.png"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("same output")
+    );
+    assert_eq!(fs::read(dir.join("cover-image.png")).unwrap(), first);
+    assert!(dir.join("next-image.png").is_file());
+}
+
+#[test]
+fn explicit_config_is_protected_without_a_template() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    image(dir, "cover.png");
+    let config = dir.join("cover-image.png");
+    fs::write(&config, "version = 1").unwrap();
+    let output = render(dir, &["cover.png", "--config", "cover-image.png"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(fs::read_to_string(config).unwrap(), "version = 1");
+}
+
+#[test]
+fn template_lookup_reports_config_diagnostics() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    image(dir, "cover.png");
+    for (content, reason) in [
+        ("version = 99", "unsupported config version 99"),
+        (
+            "[[template]]\nname = 'Zine'\nalgorithm = 'invalid-algorithm'",
+            "invalid-algorithm",
+        ),
+    ] {
+        fs::write(dir.join("config.toml"), content).unwrap();
+        let output = render(
+            dir,
+            &["cover.png", "--template", "Zine", "--config", "config.toml"],
+        );
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(error.contains(reason), "{error}");
+    }
+}
