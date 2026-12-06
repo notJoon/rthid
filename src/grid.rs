@@ -5,7 +5,7 @@ pub(crate) use blur::{BlurPreview, screen_dots};
 use blur::{DitheredDots, LazyScreen};
 
 use crate::{
-    document::{Document, ExposureMap, Revision, original_exposure},
+    document::{Document, ExposureMap, original_exposure},
     memo::Memo,
     print::Placement,
     settings::{Rotation, Settings},
@@ -15,7 +15,10 @@ use rthid_dither::{
     dither::{self, Options, PaletteColor},
     mass::{self, MassError, MassOptions},
 };
-use std::sync::Arc;
+use std::{
+    cell::OnceCell,
+    sync::{Arc, OnceLock},
+};
 
 /// Placement and source composition used to build the card grid.
 #[derive(PartialEq)]
@@ -38,19 +41,25 @@ pub(crate) struct DitherKey {
     options: Options,
 }
 
-/// Grid build and the geometry and colors of the mass study.
-#[derive(PartialEq)]
-pub(crate) struct MassKey {
-    grid: u64,
-    options: MassOptions,
-    tones: [PaletteColor; 4],
+/// An immutable analysis shared with export jobs. Contours are first traced on the SVG worker.
+pub(crate) struct MassGeometry {
+    pub(crate) study: mass::MassStudy,
+    rings: OnceLock<[Vec<mass::RoundedRing>; 3]>,
 }
 
-/// Mass image and the diagnostic from the same build.
-pub(crate) struct MassBuild {
-    image: RgbaImage,
-    study: Option<mass::MassStudy>,
-    error: Option<(MassError, String)>,
+impl MassGeometry {
+    pub(crate) fn rings(&self) -> &[Vec<mass::RoundedRing>; 3] {
+        self.rings.get_or_init(|| self.study.rounded_rings())
+    }
+}
+
+type MassAnalysis = Result<Arc<MassGeometry>, (MassError, String)>;
+
+#[derive(PartialEq)]
+struct MassViewKey {
+    analysis: u64,
+    size: (u32, u32),
+    tones: [PaletteColor; 4],
 }
 
 /// Source image, card grid, dithered indices and mass image. Each stage
@@ -59,11 +68,8 @@ pub(crate) struct MassBuild {
 pub struct GridCache {
     /// Loaded image before scaling and rotation.
     pub(crate) source: Option<Arc<RgbaImage>>,
-    /// Source with visible exposure layers applied, keyed by content revision.
-    composed: Option<RgbaImage>,
-    /// Document revision used by the latest refresh.
-    composed_revision: Option<Revision>,
-    composed_generation: u64,
+    /// Visible exposure maps in composition order; edits with identical pixels preserve the version.
+    composed: Memo<Vec<u64>, Option<RgbaImage>>,
     /// Composed card image cache.
     pub(crate) grid: Memo<GridKey, RgbaImage>,
     /// Palette indices from the last requested dither.
@@ -71,7 +77,8 @@ pub struct GridCache {
     /// Screen-composited dither dots keyed by dither revision and offset.
     pub(crate) screen: Memo<(u64, i32), Option<LazyScreen>>,
     /// Four tone colors from the last requested mass study.
-    pub(crate) mass: Memo<MassKey, MassBuild>,
+    mass: Memo<MassViewKey, OnceCell<RgbaImage>>,
+    analysis: Memo<(u64, MassOptions), MassAnalysis>,
 }
 
 impl GridCache {
@@ -83,12 +90,17 @@ impl GridCache {
     /// Replaces the image and invalidates all caches without resetting versions.
     pub fn set_source(&mut self, image: impl Into<Arc<RgbaImage>>) {
         self.source = Some(image.into());
-        self.composed = None;
-        self.composed_revision = None;
+        self.composed.clear();
         self.grid.clear();
         self.dithered.clear();
         self.mass.clear();
+        self.analysis.clear();
         self.screen.clear();
+    }
+
+    /// Exposure snapshot shared with the original-resolution export path.
+    pub(crate) fn exposure_ids(&self) -> &[u64] {
+        &self.composed.entry().expect("refreshed source").0
     }
 
     /// Current card placement when a source is loaded.
@@ -103,9 +115,8 @@ impl GridCache {
         edits: &Document,
         settings: &Settings,
         need_dither: bool,
-        need_mass: bool,
         mass_options: &MassOptions,
-        tones: &[PaletteColor; 4],
+        tones: Option<&[PaletteColor; 4]>,
     ) -> bool {
         let Some(source) = &self.source else {
             return false;
@@ -113,50 +124,41 @@ impl GridCache {
         let Some(placement) = self.placement(settings) else {
             return false;
         };
-        let revision = edits.revision();
-        if self.composed_revision.as_ref() != Some(&revision) {
-            let composed = edits.compose(source);
-            if composed != self.composed {
-                self.composed_generation += 1;
-                self.composed = composed;
-            }
-            self.composed_revision = Some(revision);
-        }
-        let source = self.composed.as_ref().unwrap_or(source);
+        self.composed.update_distinct_by(
+            |ids| edits.visible_exposure_ids().eq(ids.iter().copied()),
+            || edits.visible_exposure_ids().collect(),
+            || edits.compose(source),
+        );
+        let composed = self.composed.get().and_then(Option::as_ref);
+        let source = composed.unwrap_or(source);
         self.grid.update(
             GridKey {
                 placement,
-                composed: self.composed.as_ref().map(|_| self.composed_generation),
+                composed: composed.map(|_| self.composed.version()),
             },
             || placed_grid(source, placement, &[]),
         );
         let grid = self.grid.get().expect("processed grid");
         let (w, h) = grid.dimensions();
         let version = self.grid_version();
-        if need_mass {
+        if let Some(tones) = tones {
+            self.analysis.update((version, mass_options.clone()), || {
+                mass::mass_study(grid.as_raw(), w as usize, h as usize, mass_options)
+                    .map(|study| {
+                        Arc::new(MassGeometry {
+                            study,
+                            rings: OnceLock::new(),
+                        })
+                    })
+                    .map_err(|error| (error, format!("mass study: {error}")))
+            });
             self.mass.update(
-                MassKey {
-                    grid: version,
-                    options: mass_options.clone(),
+                MassViewKey {
+                    analysis: self.analysis.version(),
+                    size: (w, h),
                     tones: *tones,
                 },
-                || match mass::mass_study(grid.as_raw(), w as usize, h as usize, mass_options) {
-                    Ok(study) => MassBuild {
-                        image: RgbaImage::from_raw(w, h, study.rgba(w as usize, h as usize, tones))
-                            .expect("mass grid dimensions"),
-                        study: Some(study),
-                        error: None,
-                    },
-                    Err(error) => MassBuild {
-                        image: RgbaImage::from_pixel(
-                            w,
-                            h,
-                            Rgba([tones[0].rgb[0], tones[0].rgb[1], tones[0].rgb[2], 255]),
-                        ),
-                        study: None,
-                        error: Some((error, format!("mass study: {error}"))),
-                    },
-                },
+                OnceCell::new,
             );
         }
         if !need_dither {
@@ -193,20 +195,34 @@ impl GridCache {
 
     /// Last mass image, current after a refresh that requested it.
     pub fn mass(&self) -> Option<&RgbaImage> {
-        self.mass.get().map(|build| &build.image)
+        let (key, image) = self.mass.entry()?;
+        let (w, h) = key.size;
+        Some(image.get_or_init(|| {
+            match self.mass_geometry() {
+                Some(geometry) => RgbaImage::from_raw(
+                    w,
+                    h,
+                    geometry.study.rgba(w as usize, h as usize, &key.tones),
+                )
+                .expect("mass grid dimensions"),
+                None => {
+                    let [r, g, b] = key.tones[0].rgb;
+                    RgbaImage::from_pixel(w, h, Rgba([r, g, b, 255]))
+                }
+            }
+        }))
     }
 
-    /// Last successful mass study, current after a refresh that requested it.
-    pub fn mass_study(&self) -> Option<&mass::MassStudy> {
-        self.mass.get()?.study.as_ref()
+    pub(crate) fn mass_geometry(&self) -> Option<&Arc<MassGeometry>> {
+        self.analysis.get()?.as_ref().ok()
     }
 
     /// Error and status text from the last mass build, cleared on success.
     pub fn mass_error(&self) -> Option<(&MassError, &str)> {
-        self.mass
+        self.analysis
             .get()?
-            .error
             .as_ref()
+            .err()
             .map(|(error, text)| (error, text.as_str()))
     }
 
@@ -480,9 +496,8 @@ mod tests {
             &edits,
             settings,
             dithered,
-            mass,
             &MassOptions::default(),
-            &mass::MONO,
+            mass.then_some(&mass::MONO),
         )
     }
 
@@ -495,17 +510,17 @@ mod tests {
         let mut edits = empty_edits(&cache);
         let settings = Settings::for_pixels(8, 8);
         let options = MassOptions::default();
-        assert!(cache.refresh(&edits, &settings, true, false, &options, &mass::MONO));
+        assert!(cache.refresh(&edits, &settings, true, &options, None));
         assert_eq!(cache.grid(), Some(&source));
         let before = cache.grid_version();
         let indices = cache.dithered().unwrap().clone();
         edits.add_layer("Exposure".into());
-        assert!(!cache.refresh(&edits, &settings, true, false, &options, &mass::MONO));
+        assert!(!cache.refresh(&edits, &settings, true, &options, None));
         assert_eq!(cache.grid_version(), before);
         let before_stroke = edits.layers()[0].exposure.clone();
         edits.paint(0, |map| map.add(0, 0, STOP));
         edits.commit_stroke(0, before_stroke);
-        assert!(cache.refresh(&edits, &settings, true, false, &options, &mass::MONO));
+        assert!(cache.refresh(&edits, &settings, true, &options, None));
         assert!(cache.grid_version() > before);
         assert_ne!(cache.dithered().unwrap(), &indices);
         assert_eq!(
@@ -513,26 +528,26 @@ mod tests {
             [200, 200, 200, 255]
         );
         let versions = (
-            cache.composed_generation,
+            cache.composed.version(),
             cache.grid_version(),
             cache.dithered.version(),
         );
-        assert!(!cache.refresh(&edits, &settings, true, false, &options, &mass::MONO));
+        assert!(!cache.refresh(&edits, &settings, true, &options, None));
         assert_eq!(
             versions,
             (
-                cache.composed_generation,
+                cache.composed.version(),
                 cache.grid_version(),
                 cache.dithered.version()
             )
         );
         assert!(edits.undo(0));
-        assert!(cache.refresh(&edits, &settings, true, false, &options, &mass::MONO));
+        assert!(cache.refresh(&edits, &settings, true, &options, None));
         assert_eq!(cache.grid(), Some(&source));
         assert_eq!(cache.dithered(), Some(&indices));
         cache.set_source(RgbaImage::from_pixel(8, 8, Rgba([50, 50, 50, 255])));
-        assert!(cache.composed.is_none());
-        assert!(cache.refresh(&edits, &settings, true, false, &options, &mass::MONO));
+        assert!(cache.composed.get().is_none());
+        assert!(cache.refresh(&edits, &settings, true, &options, None));
         assert_eq!(cache.grid().unwrap().get_pixel(0, 0).0, [50, 50, 50, 255]);
     }
 
@@ -547,7 +562,7 @@ mod tests {
         let mut edits = empty_edits(&cache);
         edits.add_layer("Exposure".into());
         edits.paint(0, |map| map.add(0, 0, STOP));
-        assert!(cache.refresh(&edits, &settings, true, false, &options, &mass::MONO));
+        assert!(cache.refresh(&edits, &settings, true, &options, None));
         assert_eq!(
             cache.grid().unwrap().get_pixel(0, 0).0,
             [200, 200, 200, 255]
@@ -557,7 +572,7 @@ mod tests {
         replacement.add_layer("Exposure".into());
         replacement.paint(0, |map| map.add(0, 0, -STOP));
 
-        assert!(cache.refresh(&replacement, &settings, true, false, &options, &mass::MONO));
+        assert!(cache.refresh(&replacement, &settings, true, &options, None));
         assert_eq!(cache.grid().unwrap().get_pixel(0, 0).0, [50, 50, 50, 255]);
     }
 
@@ -573,29 +588,29 @@ mod tests {
         let before_stroke = edits.layers()[0].exposure.clone();
         edits.paint(0, |map| map.add(0, 0, STOP));
         edits.commit_stroke(0, before_stroke);
-        assert!(cache.refresh(&edits, &settings, true, false, &options, &mass::MONO));
+        assert!(cache.refresh(&edits, &settings, true, &options, None));
         let grid_version = cache.grid_version();
         let dither_version = cache.dithered.version();
-        let composed_generation = cache.composed_generation;
+        let composed_generation = cache.composed.version();
 
         edits.add_layer("Empty".into());
-        assert!(!cache.refresh(&edits, &settings, true, false, &options, &mass::MONO));
+        assert!(!cache.refresh(&edits, &settings, true, &options, None));
         assert_eq!(cache.grid_version(), grid_version);
         assert_eq!(cache.dithered.version(), dither_version);
-        assert_eq!(cache.composed_generation, composed_generation);
+        assert_eq!(cache.composed.version(), composed_generation);
 
         edits.set_visible(1, false);
-        assert!(!cache.refresh(&edits, &settings, true, false, &options, &mass::MONO));
+        assert!(!cache.refresh(&edits, &settings, true, &options, None));
         assert_eq!(cache.grid_version(), grid_version);
         assert_eq!(cache.dithered.version(), dither_version);
-        assert_eq!(cache.composed_generation, composed_generation);
+        assert_eq!(cache.composed.version(), composed_generation);
 
         edits.select(Some(0));
         edits.paint(0, |map| map.add(1, 0, STOP));
-        assert!(cache.refresh(&edits, &settings, true, false, &options, &mass::MONO));
+        assert!(cache.refresh(&edits, &settings, true, &options, None));
         assert!(cache.grid_version() > grid_version);
         assert!(cache.dithered.version() > dither_version);
-        assert!(cache.composed_generation > composed_generation);
+        assert!(cache.composed.version() > composed_generation);
         assert_eq!(
             cache.grid().unwrap().get_pixel(1, 0).0,
             [200, 200, 200, 255]
@@ -840,28 +855,72 @@ mod tests {
     }
 
     #[test]
+    fn mass_raster_and_svg_contours_are_built_by_their_consumers() {
+        use crate::{app::App, cells::View, ui};
+        use ratatui::{Terminal, backend::TestBackend, layout::Rect};
+        use rthid_io::io::Job;
+
+        let mut app = App::new(
+            Some(("source.png".into(), RgbaImage::new(16, 12))),
+            None,
+            Some("mass.svg".into()),
+            None,
+            Default::default(),
+        );
+        let layout = ui::layout(Rect::new(0, 0, 80, 24), 0);
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let mut renderer = ui::Renderer::default();
+        app.sync(layout.preview);
+        let frame = terminal
+            .draw(|f| ui::draw(f, &app, &layout, &mut renderer))
+            .unwrap();
+        ui::log_minimap(
+            &app,
+            &mut std::io::sink(),
+            &frame,
+            &app.geometry(layout.preview),
+        )
+        .unwrap();
+        let geometry = Arc::clone(app.grid_cache.mass_geometry().unwrap());
+        assert!(geometry.rings.get().is_none());
+        assert!(app.grid_cache.mass.get().unwrap().get().is_none());
+
+        let (Job::Export { write, .. }, _) = app.take_jobs().pop().unwrap() else {
+            panic!("missing SVG")
+        };
+        write(&mut tempfile::tempfile().unwrap()).unwrap();
+        assert!(geometry.rings.get().is_some());
+        assert!(app.grid_cache.mass.get().unwrap().get().is_none());
+
+        app.view = View::Mass;
+        app.mass_tones = Some(mass::WARM);
+        app.sync(layout.preview);
+        assert!(Arc::ptr_eq(
+            &geometry,
+            app.grid_cache.mass_geometry().unwrap()
+        ));
+        assert!(app.grid_cache.mass.get().unwrap().get().is_none());
+        terminal
+            .draw(|f| ui::draw(f, &app, &layout, &mut renderer))
+            .unwrap();
+        assert!(app.grid_cache.mass.get().unwrap().get().is_some());
+    }
+
+    #[test]
     fn mass_cache_tracks_grid_options_and_tones() {
         let mut cache = GridCache::default();
         let mut settings = Settings::for_pixels(8, 12);
         let mut options = MassOptions::default();
         cache.set_source(RgbaImage::new(8, 4));
-        cache.refresh(
-            &empty_edits(&cache),
-            &settings,
-            false,
-            false,
-            &options,
-            &mass::MONO,
-        );
+        cache.refresh(&empty_edits(&cache), &settings, false, &options, None);
         assert!(cache.mass().is_none());
         for (tones, expected) in [(mass::MONO, 1), (mass::MONO, 1), (mass::WARM, 2)] {
             assert!(!cache.refresh(
                 &empty_edits(&cache),
                 &settings,
                 false,
-                true,
                 &options,
-                &tones
+                Some(&tones)
             ));
             assert_eq!(cache.mass_version(), expected);
             assert_eq!(cache.mass().unwrap().dimensions(), (8, 12));
@@ -872,9 +931,8 @@ mod tests {
             &empty_edits(&cache),
             &settings,
             false,
-            true,
             &options,
-            &mass::WARM,
+            Some(&mass::WARM),
         );
         assert_eq!(cache.mass_version(), 3);
         settings.rotation = Rotation::R90;
@@ -882,9 +940,8 @@ mod tests {
             &empty_edits(&cache),
             &settings,
             false,
-            true,
             &options,
-            &mass::WARM,
+            Some(&mass::WARM),
         );
         assert_eq!(cache.mass_version(), 4);
         assert_eq!(cache.mass().unwrap().dimensions(), (8, 12));
@@ -895,9 +952,8 @@ mod tests {
             &empty_edits(&cache),
             &settings,
             false,
-            true,
             &options,
-            &mass::WARM,
+            Some(&mass::WARM),
         );
         assert_eq!(cache.mass_version(), 5);
     }
@@ -915,9 +971,8 @@ mod tests {
             &empty_edits(&cache),
             &settings,
             false,
-            true,
             &options,
-            &mass::WARM,
+            Some(&mass::WARM),
         );
         let grid = cache.grid().unwrap();
         assert_eq!(grid.dimensions(), (16, 12));
@@ -944,9 +999,8 @@ mod tests {
             &empty_edits(&cache),
             &Settings::for_pixels(8, 8),
             false,
-            true,
             &options,
-            &mass::MONO,
+            Some(&mass::MONO),
         );
         let image = cache.mass().unwrap();
         assert_eq!(image.dimensions(), (8, 8));
@@ -960,9 +1014,8 @@ mod tests {
             &empty_edits(&cache),
             &Settings::for_pixels(8, 8),
             false,
-            true,
             &options,
-            &mass::MONO,
+            Some(&mass::MONO),
         );
         assert_eq!(
             cache.mass_error().map(|(error, _)| error),

@@ -109,14 +109,14 @@ pub struct Preset {
 /// Built-in palettes followed by validated user presets.
 #[derive(Debug, PartialEq)]
 pub struct Palettes {
-    presets: Vec<Preset>,
+    presets: Cow<'static, [Preset]>,
 }
 
 impl Palettes {
     /// Original presets in selection order, with the default first.
     pub fn builtin() -> Self {
-        Self {
-            presets: [
+        static PRESETS: std::sync::LazyLock<Vec<Preset>> = std::sync::LazyLock::new(|| {
+            [
                 ("Black/white", vec!["#000", "#fff"], None),
                 ("4-gray", vec!["#000", "#555", "#aaa", "#fff"], None),
                 (
@@ -145,7 +145,10 @@ impl Palettes {
                 mode,
                 builtin: true,
             })
-            .collect(),
+            .collect()
+        });
+        Self {
+            presets: Cow::Borrowed(&PRESETS),
         }
     }
 
@@ -185,10 +188,10 @@ impl Palettes {
         build_palette(&preset.colors)?;
         preset.builtin = false;
         if let Some(i) = existing {
-            self.presets[i] = preset;
+            self.presets.to_mut()[i] = preset;
             Ok(i)
         } else {
-            self.presets.push(preset);
+            self.presets.to_mut().push(preset);
             Ok(self.len() - 1)
         }
     }
@@ -199,7 +202,7 @@ impl Palettes {
             None => Err("preset does not exist".into()),
             Some(preset) if preset.builtin => Err("built-in presets cannot be removed".into()),
             Some(_) => {
-                self.presets.remove(i);
+                self.presets.to_mut().remove(i);
                 Ok(())
             }
         }
@@ -516,7 +519,7 @@ impl Templates {
     pub fn upsert(&mut self, mut template: Template) -> Result<usize, String> {
         validate_name(&template.name, "template")?;
         // TODO: Templates and presets are separate lists, so decide whether this clash rule is
-        // needed at all. It also builds the built-in list on every call.
+        // needed at all.
         if Palettes::builtin().find(&template.name).is_some() {
             return Err("template name must not match a built-in preset".into());
         }

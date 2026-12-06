@@ -102,8 +102,10 @@ impl Outline {
     /// groups. Returns `None` only when there are no groups. See [`Outline`]
     /// for what happens when `lens` changes.
     pub fn selected(&self, lens: &[usize]) -> Option<Row> {
-        let rows = self.rows(lens);
-        self.picker.selected(rows.len()).map(|index| rows[index])
+        let count = self.rows(lens).count();
+        self.picker
+            .selected(count)
+            .and_then(|index| self.rows(lens).nth(index))
     }
 
     /// Returns the visible selection using the last rendered scroll offset.
@@ -113,7 +115,8 @@ impl Outline {
         block: Option<&Block<'_>>,
         lens: &[usize],
     ) -> Option<Rect> {
-        self.picker.selected_row(area, block, self.rows(lens).len())
+        self.picker
+            .selected_row(area, block, self.rows(lens).count())
     }
 
     /// Returns the keys owned by the selected group header.
@@ -138,11 +141,10 @@ impl Outline {
         {
             self.set_collapsed(group, false);
         }
-        let rows = self.rows(lens);
-        let index = rows
-            .iter()
-            .position(|candidate| *candidate == row)
-            .unwrap_or_else(|| rows.len().saturating_sub(1));
+        let index = self
+            .rows(lens)
+            .position(|candidate| candidate == row)
+            .unwrap_or_else(|| self.rows(lens).count().saturating_sub(1));
         self.picker.select(index);
     }
 
@@ -161,15 +163,18 @@ impl Outline {
     /// selected header. Enter on an outline with no groups is consumed.
     pub fn handle_key(&mut self, key: KeyEvent, lens: &[usize]) -> Outcome<usize> {
         self.resize(lens);
-        let rows = self.rows(lens);
-        match self.picker.handle_key(key, rows.len()) {
-            Outcome::Submit(index) => self.activate(rows[index]),
+        let count = self.rows(lens).count();
+        match self.picker.handle_key(key, count) {
+            Outcome::Submit(index) => self.activate_index(index, lens),
             Outcome::Ignored
                 if !key
                     .modifiers
                     .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
             {
-                let Some(Row::Header(group)) = self.picker.selected(rows.len()).map(|i| rows[i])
+                let Some(Row::Header(group)) = self
+                    .picker
+                    .selected(count)
+                    .and_then(|i| self.rows(lens).nth(i))
                 else {
                     return Outcome::Ignored;
                 };
@@ -205,8 +210,10 @@ impl Outline {
         if self.rendered_lens.borrow().as_deref() != Some(lens) {
             return None;
         }
-        let rows = self.rows(lens);
-        self.picker.row_at(position, rows.len()).map(|i| rows[i])
+        let count = self.rows(lens).count();
+        self.picker
+            .row_at(position, count)
+            .and_then(|i| self.rows(lens).nth(i))
     }
 
     /// Handles mouse input inside the content area remembered by the last render.
@@ -221,24 +228,25 @@ impl Outline {
             return Outcome::Ignored;
         }
         self.resize(lens);
-        let rows = self.rows(lens);
-        let outcome = self.picker.handle_mouse(mouse, rows.len());
+        let count = self.rows(lens).count();
+        let outcome = self.picker.handle_mouse(mouse, count);
         // ListPicker has selected the clicked row; a header toggles on the first click.
         if mouse.kind == MouseEventKind::Down(MouseButton::Left)
             && outcome != Outcome::Ignored
-            && let Some(index) = self.picker.selected(rows.len())
-            && let Row::Header(_) = rows[index]
+            && let Some(index) = self.picker.selected(count)
+            && matches!(self.rows(lens).nth(index), Some(Row::Header(_)))
         {
-            return self.activate(rows[index]);
+            return self.activate_index(index, lens);
         }
         match outcome {
-            Outcome::Submit(index) => self.activate(rows[index]),
+            Outcome::Submit(index) => self.activate_index(index, lens),
             outcome => outcome,
         }
     }
 
     /// Toggles a header or submits an item.
-    fn activate(&mut self, row: Row) -> Outcome<usize> {
+    fn activate_index(&mut self, index: usize, lens: &[usize]) -> Outcome<usize> {
+        let row = self.rows(lens).nth(index).expect("selected visible row");
         match row {
             Row::Header(group) => {
                 self.set_collapsed(group, !self.collapsed[group]);
@@ -265,6 +273,27 @@ impl Outline {
         area: Rect,
         buf: &mut Buffer,
     ) {
+        self.render_iter(
+            groups
+                .into_iter()
+                .map(|(title, items)| (title, items.into_iter())),
+            block,
+            highlight,
+            area,
+            buf,
+        );
+    }
+
+    /// Draws lazily produced item lines. Collapsed groups contribute their item
+    /// count to hit testing without formatting any of their items.
+    pub fn render_iter<'a, I: ExactSizeIterator<Item = Line<'a>>>(
+        &self,
+        groups: impl IntoIterator<Item = (Line<'a>, I)>,
+        block: Option<Block<'a>>,
+        highlight: Style,
+        area: Rect,
+        buf: &mut Buffer,
+    ) {
         let mut rendered = self.rendered_lens.borrow_mut();
         let lens = rendered.insert(Vec::new());
         let lines: Vec<_> = groups
@@ -276,8 +305,8 @@ impl Outline {
                 title
                     .spans
                     .insert(0, Span::raw(if collapsed { "▸ " } else { "▾ " }));
-                let items = if collapsed { Vec::new() } else { items };
-                std::iter::once((title, false)).chain(items.into_iter().map(|item| (item, true)))
+                let visible = if collapsed { 0 } else { items.len() };
+                std::iter::once((title, false)).chain(items.take(visible).map(|item| (item, true)))
             })
             .collect();
         let selected = self.picker.selected(lines.len());
@@ -318,17 +347,19 @@ impl Outline {
         }
     }
 
-    fn rows(&self, lens: &[usize]) -> Vec<Row> {
-        let mut rows = Vec::new();
-        let mut item = 0usize;
-        for (group, &len) in lens.iter().enumerate() {
-            rows.push(Row::Header(group));
-            if !self.is_collapsed(group) {
-                rows.extend((0..len).map(|offset| Row::Item(item.saturating_add(offset))));
-            }
-            item = item.saturating_add(len);
-        }
-        rows
+    // Headers and visible item ranges in display order; collapsed groups still occupy flat item indices.
+    fn rows<'a>(&'a self, lens: &'a [usize]) -> impl Iterator<Item = Row> + 'a {
+        let mut first = 0usize;
+        lens.iter().enumerate().flat_map(move |(group, &len)| {
+            let start = first;
+            first = first.saturating_add(len);
+            let end = if self.is_collapsed(group) {
+                start
+            } else {
+                first
+            };
+            std::iter::once(Row::Header(group)).chain((start..end).map(Row::Item))
+        })
     }
 }
 
@@ -350,6 +381,37 @@ mod tests {
         crossterm::event::{KeyEventKind, KeyEventState},
         style::Color,
     };
+
+    #[test]
+    fn collapsed_groups_keep_hit_counts_without_building_item_lines() {
+        let mut outline = Outline::new(&[3, 1]);
+        outline.select(Row::Header(0), &[3, 1]);
+        assert_eq!(
+            outline.handle_key(key(KeyCode::Left), &[3, 1]),
+            Outcome::Consumed
+        );
+        let area = Rect::new(0, 0, 20, 5);
+        let groups = [3, 1].into_iter().enumerate().map(|(group, len)| {
+            (
+                Line::raw("group"),
+                (0..len).map(move |_| {
+                    assert_eq!(group, 1, "collapsed row evaluated");
+                    Line::raw("visible")
+                }),
+            )
+        });
+        outline.render_iter(
+            groups,
+            None,
+            Style::default(),
+            area,
+            &mut Buffer::empty(area),
+        );
+        assert_eq!(
+            outline.row_at(Position::new(0, 2), &[3, 1]),
+            Some(Row::Item(3))
+        );
+    }
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)

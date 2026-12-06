@@ -563,14 +563,14 @@ impl App {
 
     /// Whether document, processing or preview state differs from the last saved snapshot.
     pub(crate) fn modified(&self) -> bool {
-        let current = self.current_state();
+        let current = std::cell::LazyCell::new(|| self.current_state());
         self.source_path.is_some()
             && (self.save_uncertain
                 || self
                     .saving
                     .iter()
-                    .any(|save| save.document == self.document.id() && save.state != current)
-                || self.saved.as_ref().is_some_and(|saved| *saved != current))
+                    .any(|save| save.document == self.document.id() && save.state != *current)
+                || self.saved.as_ref().is_some_and(|saved| *saved != *current))
     }
 
     /// Replaces source, settings and layers with a validated session and fresh history.
@@ -1123,16 +1123,18 @@ impl App {
 
     fn refresh(&mut self, inset_mass: bool) {
         let need_dither = self.view == View::Dithered || self.has_export();
-        let tones = self.mass_tones.unwrap_or_else(|| {
-            mass::tones_from_palette(self.settings.palette.colors(), &self.mass)
+        let need_mass = self.view == View::Mass || inset_mass || self.mass_export.is_some();
+        let tones = need_mass.then(|| {
+            self.mass_tones.unwrap_or_else(|| {
+                mass::tones_from_palette(self.settings.palette.colors(), &self.mass)
+            })
         });
         let changed = self.grid_cache.refresh(
             &self.document,
             &self.settings,
             need_dither,
-            self.view == View::Mass || inset_mass || self.mass_export.is_some(),
             &self.mass,
-            &tones,
+            tones.as_ref(),
         );
         if let Some(export) = &mut self.export
             && export.select_card(self.settings.card)
@@ -1152,15 +1154,15 @@ impl App {
         {
             self.outbox.push((job, 0));
         }
-        if let Some(export) = &mut self.mass_export {
+        if let (Some(export), Some(tones)) = (&mut self.mass_export, tones) {
             let version = self.grid_cache.mass_version();
-            if let (Some(preview), Some(study)) =
-                (self.grid_cache.grid(), self.grid_cache.mass_study())
+            if let (Some(preview), Some(geometry)) =
+                (self.grid_cache.grid(), self.grid_cache.mass_geometry())
             {
                 if let Some(job) = export.sync(
                     version,
                     preview,
-                    study,
+                    geometry,
                     tones.map(|tone| tone.rgb),
                     &self.mass,
                 ) {

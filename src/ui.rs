@@ -532,16 +532,14 @@ pub fn log_minimap(
         "[minimap] frame={} grid={w}x{h} view={:?} area={:?}",
         frame.count, app.viewport, geometry.area
     )?;
-    let Some(pixels) = app.inset() else {
-        return log.flush();
-    };
-    let mut overview = ratatui::buffer::Buffer::empty(geometry.area);
     if let Some(viewport::Minimap {
         frame: inset,
         map,
         viewport,
     }) = geometry.minimap
+        && let Some(pixels) = app.inset()
     {
+        let mut overview = ratatui::buffer::Buffer::empty(geometry.area);
         let mut fitted = viewport::geometry(
             &viewport::Viewport::default(),
             geometry.grid,
@@ -640,23 +638,20 @@ pub fn draw(frame: &mut Frame, app: &App, layout: &Layout, renderer: &mut Render
     let groups = GROUPS.iter().enumerate().map(|(group, &(title, len))| {
         let settings = &Setting::ALL[first..first + len];
         first += len;
-        // Keep all items so collapsed groups retain valid mouse hit counts.
-        let items = settings
-            .iter()
-            .map(|&setting| {
-                let label = Line::raw(setting.label(&app.settings, &app.library.palettes));
-                if setting.is_active(&app.settings) {
-                    label
-                } else {
-                    label.style(Style::default().fg(Color::DarkGray))
-                }
-            })
-            .collect();
+        let items = settings.iter().map(|&setting| {
+            let label = Line::raw(setting.label(&app.settings, &app.library.palettes));
+            if setting.is_active(&app.settings) {
+                label
+            } else {
+                label.style(Style::default().fg(Color::DarkGray))
+            }
+        });
         let changed = settings
             .iter()
-            .filter(|&&setting| app.settings.is_changed(setting, &app.library.palettes))
-            .count();
-        let title = if app.panel.is_collapsed(group) && changed > 0 {
+            .filter(|&&setting| app.settings.is_changed(setting, &app.library.palettes));
+        let title = if app.panel.is_collapsed(group)
+            && let changed @ 1.. = changed.count()
+        {
             Line::from(vec![
                 Span::raw(title),
                 Span::styled(
@@ -673,7 +668,7 @@ pub fn draw(frame: &mut Frame, app: &App, layout: &Layout, renderer: &mut Render
         .title("Parameters")
         .border_style(focus_style(app.focus == Focus::Parameters));
     let highlight = Style::default().fg(Color::Black).bg(Color::Cyan);
-    app.panel.render(
+    app.panel.render_iter(
         groups,
         Some(block),
         highlight,
@@ -1069,7 +1064,7 @@ fn draw_preview(
     let approximate = if image_mode {
         false
     } else {
-        let inset = app.inset().unwrap_or(pixels);
+        let inset = geometry.minimap.and_then(|_| app.inset()).unwrap_or(pixels);
         let buffer = frame.buffer_mut();
         let palette = app.settings.palette.colors();
         let life = (app.life.board())

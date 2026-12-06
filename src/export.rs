@@ -2,12 +2,12 @@
 
 use crate::{
     document::Document,
-    grid::{GridCache, dither_grid, placed_grid, screen_dots},
+    grid::{GridCache, MassGeometry, dither_grid, placed_grid, screen_dots},
     print::Placement,
     settings::{CARDS, Card, Settings},
 };
 use image::RgbaImage;
-use rthid_dither::mass::{MassOptions, MassStudy};
+use rthid_dither::mass::MassOptions;
 use rthid_io::io::{Cause, IoError, Job, Op};
 use rthid_render::{Grid, MassSheet, check_output_size, preview_size};
 use std::{
@@ -192,8 +192,10 @@ impl Export {
                 settings.card.size_mm.is_some()
                     && (placement.sw > rotated.0 || placement.sh > rotated.1)
             });
-            let exposure_ids = original.as_ref().map(|_| document.visible_exposure_ids());
-            if !changed && self.png_size == Some(size) && self.original_exposure_ids == exposure_ids
+            let exposure_ids = original.as_ref().map(|_| cache.exposure_ids());
+            if !changed
+                && self.png_size == Some(size)
+                && self.original_exposure_ids.as_deref() == exposure_ids
             {
                 return Ok(None);
             }
@@ -233,7 +235,7 @@ impl Export {
                 }
             };
             self.png_size = Some(size);
-            self.original_exposure_ids = exposure_ids;
+            self.original_exposure_ids = exposure_ids.map(<[_]>::to_vec);
             Ok(Some(job))
         });
         result.unwrap_or_else(|error| {
@@ -288,7 +290,7 @@ impl MassExport {
         &mut self,
         version: u64,
         preview: &image::RgbaImage,
-        study: &MassStudy,
+        geometry: &Arc<MassGeometry>,
         tones: [[u8; 3]; 4],
         options: &MassOptions,
     ) -> Option<Job> {
@@ -298,20 +300,19 @@ impl MassExport {
         self.version = Some(version);
         let path = self.state.path.clone();
         let preview = preview.clone();
-        let study = study.clone();
+        let geometry = Arc::clone(geometry);
         let options = options.clone();
         Some(Job::Export {
             path,
             write: Box::new(move |file| {
-                let rings = study.rounded_rings();
                 rthid_render::write_mass_svg(
                     file,
                     &MassSheet {
                         preview: preview.as_raw(),
                         preview_w: preview.width(),
                         preview_h: preview.height(),
-                        study: &study,
-                        rings: &rings,
+                        study: &geometry.study,
+                        rings: geometry.rings(),
                         tones,
                         options: &options,
                     },

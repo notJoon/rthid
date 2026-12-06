@@ -409,8 +409,8 @@ impl Document {
     }
 
     /// Content ids of the visible exposure maps, ignoring layer names.
-    pub(crate) fn visible_exposure_ids(&self) -> Vec<u64> {
-        self.visible_exposures().map(|map| map.id).collect()
+    pub(crate) fn visible_exposure_ids(&self) -> impl Iterator<Item = u64> {
+        self.visible_exposures().map(|map| map.id)
     }
 
     /// Applies summed visible offsets, avoiding a copy when no map contributes.
