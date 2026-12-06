@@ -14,11 +14,11 @@ pub use svg::{MassSheet, write_mass_svg};
 /// # Panics
 /// Panics if grid dimensions do not match the indices, a size overflows,
 /// a nonempty output has an empty grid, or `color_of` panics.
-pub(crate) fn rasterize(
-    idx: &[u8],
+pub(crate) fn rasterize<T: Copy>(
+    idx: &[T],
     grid: (usize, usize),
     out: (usize, usize),
-    color_of: impl Fn(u8) -> [u8; 3],
+    color_of: impl Fn(T) -> [u8; 3],
 ) -> Vec<u8> {
     let (gw, gh) = grid;
     let (ow, oh) = out;
@@ -202,6 +202,38 @@ pub fn write_png(
         (width as usize, height as usize),
         |i| grid.palette[usize::from(i)].rgb,
     );
+    encode_png(writer, &pixels, size, dpi)
+}
+
+/// Encodes opaque, already-composited dots using the same sampling and DPI as indexed dots.
+pub fn write_rgb_png(
+    writer: impl io::Write,
+    image: &image::RgbaImage,
+    size: (u32, u32),
+    dpi: Option<u32>,
+) -> io::Result<()> {
+    check_output_size(size)?;
+    if image.width() == 0 || image.height() == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "empty RGB grid",
+        ));
+    }
+    let pixels = rasterize(
+        image.as_raw().as_chunks::<4>().0,
+        (image.width() as usize, image.height() as usize),
+        (size.0 as usize, size.1 as usize),
+        |[r, g, b, _]| [r, g, b],
+    );
+    encode_png(writer, &pixels, size, dpi)
+}
+
+fn encode_png(
+    writer: impl io::Write,
+    pixels: &[u8],
+    (width, height): (u32, u32),
+    dpi: Option<u32>,
+) -> io::Result<()> {
     let mut writer = PngWriter {
         inner: writer,
         error: None,
@@ -221,7 +253,7 @@ pub fn write_png(
             }
         }));
         let mut png = encoder.write_header()?;
-        png.write_image_data(&pixels)?;
+        png.write_image_data(pixels)?;
         png.finish()
     })();
     result.map_err(|error| {

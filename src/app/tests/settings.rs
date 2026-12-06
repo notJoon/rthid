@@ -650,7 +650,7 @@ fn keyboard_navigation_skips_inactive_rows_in_both_directions() {
     let mut app = app_at(Setting::Serpentine);
     app.settings.dither = Dither::Atkinson;
     press(&mut app, KeyCode::Down);
-    assert_eq!(app.panel.selected(&GROUP_LENS), Some(Row::Header(2)));
+    assert_eq!(app.selected_setting(), Some(Setting::RgbBlur));
     press(&mut app, KeyCode::Up);
     assert_eq!(app.selected_setting(), Some(Setting::Serpentine));
 
@@ -671,7 +671,7 @@ fn inactive_selected_row_stays_until_navigation() {
     assert_eq!(app.selected_setting(), Some(Setting::Seed));
     select(&mut app, Setting::Serpentine);
     press(&mut app, KeyCode::Down);
-    assert_eq!(app.panel.selected(&GROUP_LENS), Some(Row::Header(2)));
+    assert_eq!(app.selected_setting(), Some(Setting::RgbBlur));
 }
 
 #[test]
@@ -854,15 +854,24 @@ fn reset_only_redithers_changed_values_and_preserves_pending_changes() {
             }
             continue;
         }
+        if setting == Setting::RgbBlur {
+            app.view = View::Dithered;
+            app.sync(test_layout().preview);
+        }
         let change = if matches!(
             setting,
-            Setting::Black | Setting::Sharpen | Setting::Seed | Setting::Margin | Setting::Bleed
+            Setting::Black
+                | Setting::Sharpen
+                | Setting::Seed
+                | Setting::Margin
+                | Setting::Bleed
+                | Setting::RgbBlur
         ) {
             KeyCode::Right
         } else {
             KeyCode::Left
         };
-        let rebuilds = setting != Setting::Dot;
+        let rebuilds = !matches!(setting, Setting::Dot | Setting::RgbBlur);
         assert_eq!(press(&mut app, change), rebuilds, "{setting:?}");
         assert_eq!(press(&mut app, KeyCode::Char('d')), rebuilds, "{setting:?}");
         assert!(!press(&mut app, KeyCode::Char('d')), "{setting:?}");

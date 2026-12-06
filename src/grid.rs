@@ -1,7 +1,7 @@
 //! Source image, print grid and processed preview caches.
 
 use crate::{
-    document::{Document, ExposureMap, Revision, original_exposure},
+    document::{Document, ExposureMap, Revision, compose_region, original_exposure, screen},
     memo::Memo,
     print::Placement,
     settings::{Rotation, Settings},
@@ -64,6 +64,8 @@ pub struct GridCache {
     pub(crate) grid: Memo<GridKey, RgbaImage>,
     /// Palette indices from the last requested dither.
     pub(crate) dithered: Memo<DitherKey, Vec<u8>>,
+    /// Screen-composited dither dots keyed by dither revision and offset.
+    pub(crate) screen: Memo<(u64, i32), Option<Arc<RgbaImage>>>,
     /// Four tone colors from the last requested mass study.
     pub(crate) mass: Memo<MassKey, MassBuild>,
 }
@@ -82,6 +84,7 @@ impl GridCache {
         self.grid.clear();
         self.dithered.clear();
         self.mass.clear();
+        self.screen.clear();
     }
 
     /// Current card placement when a source is loaded.
@@ -90,7 +93,7 @@ impl GridCache {
     }
 
     /// Rebuilds the grid and requested preview pixels when their inputs change.
-    /// Returns true when new dithered indices were built.
+    /// Returns true when the dithered output or RGB offset changed.
     pub fn refresh(
         &mut self,
         edits: &Document,
@@ -163,7 +166,18 @@ impl GridCache {
                 options: options.clone(),
             },
             || dither_grid(grid, placement, &options),
-        )
+        );
+        self.screen
+            .update((self.dithered.version(), settings.rgb_blur), || {
+                (settings.rgb_blur > 0).then(|| {
+                    Arc::new(screen_dots(
+                        self.dithered.get().unwrap(),
+                        placement,
+                        &options.palette,
+                        settings.rgb_blur as u32,
+                    ))
+                })
+            })
     }
 
     /// Last mass image, current after a refresh that requested it.
@@ -232,6 +246,33 @@ pub(crate) fn placed_grid(
         i64::from(placement.inset + y0),
     );
     grid
+}
+
+/// Screens three isolated color channels after dithering, clamping each to the artwork edge.
+pub(crate) fn screen_dots(
+    indices: &[u8],
+    placement: Placement,
+    palette: &[PaletteColor],
+    offset: u32,
+) -> RgbaImage {
+    let (left, top, right, bottom) = placement.covered();
+    let inset = placement.inset;
+    let bounds = (left + inset, top + inset, right + inset, bottom + inset);
+    let opaque = |[r, g, b]: [u8; 3]| Rgba([r, g, b, 255]);
+    let mut output = RgbaImage::from_pixel(
+        placement.width,
+        placement.height,
+        opaque(palette.last().unwrap().rgb),
+    );
+    compose_region(&mut output, bounds, |pixel, x, y| {
+        let row = y as usize * placement.width as usize;
+        let color = |x: u32| palette[usize::from(indices[row + x as usize])].rgb;
+        let red = color(x.saturating_add(offset).min(bounds.2 - 1))[0];
+        let green = color(x)[1];
+        let blue = color(x.saturating_sub(offset).max(bounds.0))[2];
+        *pixel = opaque(screen(screen([red, 0, 0], [0, green, 0]), [0, 0, blue]));
+    });
+    output
 }
 
 /// Dithers covered dots and fills uncovered dots with paper.

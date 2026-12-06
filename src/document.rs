@@ -432,17 +432,45 @@ impl Document {
             }
             let left = (index % columns) as u32 * TILE;
             let top = (index / columns) as u32 * TILE;
-            for y in top..(top + TILE).min(self.height) {
-                for x in left..(left + TILE).min(self.width) {
+            compose_region(
+                &mut output,
+                (
+                    left,
+                    top,
+                    (left + TILE).min(self.width),
+                    (top + TILE).min(self.height),
+                ),
+                |pixel, x, y| {
                     let offset: i32 = maps.iter().map(|map| i32::from(map.get(x, y))).sum();
                     if offset != 0 {
-                        apply_factor(output.get_pixel_mut(x, y), exposure_factor(offset));
+                        apply_factor(pixel, exposure_factor(offset));
                     }
-                }
-            }
+                },
+            );
         }
         Some(output)
     }
+}
+
+/// Applies a layer operation inside its half-open bounds.
+pub(crate) fn compose_region(
+    image: &mut RgbaImage,
+    (left, top, right, bottom): (u32, u32, u32, u32),
+    mut blend: impl FnMut(&mut image::Rgba<u8>, u32, u32),
+) {
+    for y in top..bottom {
+        for x in left..right {
+            blend(image.get_pixel_mut(x, y), x, y);
+        }
+    }
+}
+
+/// Screens two opaque RGB layers by multiplying their inverse intensities.
+pub(crate) fn screen(base: [u8; 3], layer: [u8; 3]) -> [u8; 3] {
+    std::array::from_fn(|i| {
+        let inverse = u16::from(255 - base[i]) * u16::from(255 - layer[i]);
+        255 - ((inverse + 127) / 255) as u8
+    })
 }
 
 /// Builds a sampler for preview-coordinate exposure maps on the original.
@@ -509,6 +537,11 @@ mod tests {
         let before = doc.layers()[index].exposure.clone();
         doc.paint(index, |map| map.add(0, 0, delta));
         assert!(doc.commit_stroke(index, before));
+    }
+
+    #[test]
+    fn screen_blends_overlapping_channels() {
+        assert_eq!(screen([128, 24, 0], [128, 255, 93]), [192, 255, 93]);
     }
 
     #[test]

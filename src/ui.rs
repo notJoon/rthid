@@ -1137,7 +1137,12 @@ fn status(app: &App, geometry: &viewport::PreviewGeometry, report: PreviewReport
     let mode = if geometry.zoom == viewport::Zoom::Fit {
         format!(
             "Fit ({}){}",
-            app.glyphs.name(),
+            if app.view == View::Dithered && app.settings.rgb_blur > 0 && app.life.board().is_none()
+            {
+                "half block"
+            } else {
+                app.glyphs.name()
+            },
             if report.approximate {
                 " approximate"
             } else {
@@ -3146,7 +3151,7 @@ mod tests {
         let mut renderer = Renderer::default();
         let mut app = App::builtin(RgbaImage::new(4, 4), None);
         let mut terminal = Terminal::new(TestBackend::new(60, 15)).unwrap();
-        for _ in 0..15 {
+        for _ in 0..16 {
             app.handle_key(
                 key(KeyCode::Down),
                 &app.geometry(layout(terminal.size().unwrap(), 0).preview),
@@ -3162,7 +3167,7 @@ mod tests {
                 })
                 .unwrap();
         }
-        assert_eq!(app.panel.selected(&GROUP_LENS), Some(Row::Item(14)));
+        assert_eq!(app.panel.selected(&GROUP_LENS), Some(Row::Item(15)));
         let panel = layout(terminal.size().unwrap(), 0).parameters;
         let first_panel_row = |terminal: &Terminal<TestBackend>| {
             (panel.x + 1..panel.right() - 1)
@@ -3177,7 +3182,7 @@ mod tests {
             &app.geometry(layout(terminal.size().unwrap(), 0).preview),
         );
         let text = draw_text(&mut terminal, &app, &mut renderer);
-        assert_eq!(app.panel.selected(&GROUP_LENS), Some(Row::Item(13)));
+        assert_eq!(app.panel.selected(&GROUP_LENS), Some(Row::Item(14)));
         assert_eq!(first_panel_row(&terminal), "▾ Tone");
         for label in ["Tone", "Brightness", "Contrast"] {
             assert!(text.contains(label), "missing {label}: {text}");

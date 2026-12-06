@@ -2,7 +2,7 @@
 
 use crate::{
     document::Document,
-    grid::{GridCache, dither_grid, placed_grid},
+    grid::{GridCache, dither_grid, placed_grid, screen_dots},
     print::Placement,
     settings::{CARDS, Card, Settings},
 };
@@ -202,13 +202,26 @@ impl Export {
             let job = if let Some(original) = original {
                 let maps: Vec<_> = document.visible_exposures().cloned().collect();
                 let options = settings.options();
+                let offset = settings.rgb_blur as u32;
                 Job::Export {
                     path,
                     write: Box::new(move |file| {
                         let grid = placed_grid(&original, placement, &maps);
                         let indices = dither_grid(&grid, placement, &options);
+                        if offset > 0 {
+                            let image = screen_dots(&indices, placement, &options.palette, offset);
+                            return rthid_render::write_rgb_png(file, &image, size, dpi);
+                        }
                         let grid = Grid::new(indices, w, h, options.palette)?;
                         rthid_render::write_png(file, &grid, size, dpi)
+                    }),
+                }
+            } else if let Some(Some(image)) = cache.screen.get() {
+                let image = image.clone();
+                Job::Export {
+                    path,
+                    write: Box::new(move |file| {
+                        rthid_render::write_rgb_png(file, &image, size, dpi)
                     }),
                 }
             } else {
