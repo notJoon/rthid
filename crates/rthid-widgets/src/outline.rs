@@ -382,37 +382,6 @@ mod tests {
         style::Color,
     };
 
-    #[test]
-    fn collapsed_groups_keep_hit_counts_without_building_item_lines() {
-        let mut outline = Outline::new(&[3, 1]);
-        outline.select(Row::Header(0), &[3, 1]);
-        assert_eq!(
-            outline.handle_key(key(KeyCode::Left), &[3, 1]),
-            Outcome::Consumed
-        );
-        let area = Rect::new(0, 0, 20, 5);
-        let groups = [3, 1].into_iter().enumerate().map(|(group, len)| {
-            (
-                Line::raw("group"),
-                (0..len).map(move |_| {
-                    assert_eq!(group, 1, "collapsed row evaluated");
-                    Line::raw("visible")
-                }),
-            )
-        });
-        outline.render_iter(
-            groups,
-            None,
-            Style::default(),
-            area,
-            &mut Buffer::empty(area),
-        );
-        assert_eq!(
-            outline.row_at(Position::new(0, 2), &[3, 1]),
-            Some(Row::Item(3))
-        );
-    }
-
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
     }
@@ -454,11 +423,15 @@ mod tests {
         let mut outline = Outline::new(&[1, 1]);
         let area = Rect::new(0, 0, 12, 4);
         let render = |outline: &Outline| {
-            outline.render(
-                [
-                    (Line::raw("A"), vec![Line::raw("a")]),
-                    (Line::raw("B"), vec![Line::raw("b")]),
-                ],
+            let groups = ["A", "B"].into_iter().enumerate().map(|(group, title)| {
+                let items = std::iter::once_with(move || {
+                    assert!(!outline.is_collapsed(group), "collapsed row evaluated");
+                    Line::raw("item")
+                });
+                (Line::raw(title), items)
+            });
+            outline.render_iter(
+                groups,
                 None,
                 Style::default(),
                 area,
@@ -480,6 +453,10 @@ mod tests {
         assert_eq!(
             outline.row_at(Position::new(2, 1), &[1, 1]),
             Some(Row::Header(1))
+        );
+        assert_eq!(
+            outline.row_at(Position::new(2, 2), &[1, 1]),
+            Some(Row::Item(1))
         );
         outline.invalidate();
         assert_eq!(outline.row_at(Position::new(2, 1), &[1, 1]), None);
