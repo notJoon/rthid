@@ -14,15 +14,19 @@ fn rgb_blur_offsets_the_dithered_dots_before_png_scaling() {
         press(&mut app, KeyCode::Right);
         assert_eq!(app.settings.rgb_blur, offset);
         assert_eq!(app.grid_cache.dithered.version(), version);
-        let Some(Pixels::Rgb { image, .. }) = app.displayed() else {
+        let Some(Pixels::Blurred { dots, .. }) = app.displayed() else {
             panic!("missing screen preview")
         };
+        let image = RgbaImage::from_fn(8, 8, |x, y| {
+            let [r, g, b] = dots.rgb(x, y);
+            image::Rgba([r, g, b, 255])
+        });
         let scale = plain.width() / image.width();
         for x in 0..image.width() {
             let v = |distance: i32| if x as i32 == 3 + distance { 255 } else { 0 };
             assert_eq!(image.get_pixel(x, 0).0, [v(-offset), v(0), v(offset), 255]);
         }
-        let expected = image.clone();
+        let expected = image;
         let png = encoded_export(jobs(&mut app).pop().unwrap()).1;
         for (x, y, pixel) in png.enumerate_pixels() {
             assert_eq!(pixel, expected.get_pixel(x / scale, y / scale));

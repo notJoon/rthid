@@ -216,8 +216,7 @@ impl Export {
                         rthid_render::write_png(file, &grid, size, dpi)
                     }),
                 }
-            } else if let Some(Some(image)) = cache.screen.get() {
-                let image = image.clone();
+            } else if let Some(image) = cache.blurred_png() {
                 Job::Export {
                     path,
                     write: Box::new(move |file| {

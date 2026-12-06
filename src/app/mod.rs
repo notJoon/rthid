@@ -1201,10 +1201,9 @@ impl App {
                 version: self.grid_cache.grid_version(),
                 view: View::Original,
             },
-            View::Dithered if let Some(Some(image)) = self.grid_cache.screen.get() => Pixels::Rgb {
-                image,
+            View::Dithered if let Some(dots) = self.grid_cache.blurred() => Pixels::Blurred {
+                dots,
                 version: self.grid_cache.screen.version(),
-                view: View::Dithered,
             },
             View::Dithered => Pixels::Indexed {
                 indices: self.grid_cache.dithered().expect("dithered grid"),

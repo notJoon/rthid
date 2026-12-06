@@ -159,10 +159,7 @@ fn grid_cache_rebuilds_only_stale_stages() {
     assert_eq!(app.grid_cache.dithered.version(), 3);
     assert_eq!(app.grid_size(), (263, 474));
     let (w, h) = app.grid_size();
-    assert_eq!(
-        app.grid_cache.dithered.get().unwrap().len(),
-        (w * h) as usize
-    );
+    assert_eq!(app.grid_cache.dithered().unwrap().len(), (w * h) as usize);
     let before = versions(&app);
     let replacement = RgbaImage::from_pixel(20, 10, image::Rgba([255, 255, 255, 255]));
     app.document = Document::new(replacement.width(), replacement.height());
@@ -992,5 +989,53 @@ fn print_controls_rebuild_once_and_preserve_the_view() {
         let before = versions(&app);
         assert!(!press(&mut app, KeyCode::Right));
         assert_eq!(versions(&app), before);
+    }
+}
+
+#[test]
+#[ignore = "release timing benchmark"]
+fn bench_rgb_blur_preview() {
+    use ratatui::buffer::Buffer;
+    use std::{hint::black_box, time::Instant};
+
+    for (w, h) in [(250, 450), (1024, 1024), (2000, 2000)] {
+        eprintln!("{w}x{h} preview");
+        let source = RgbaImage::from_fn(w, h, |x, y| {
+            let v = (x ^ y) as u8;
+            image::Rgba([v, v, v, 255])
+        });
+        let mut app = App::builtin(source, None);
+        app.view = View::Dithered;
+        let area = Rect::new(0, 0, 80, 24);
+        app.sync(area); // Dithering is independent of the blur offset.
+        assert_eq!(app.grid_size(), (w, h));
+        let mut buffer = Buffer::empty(area);
+        let mut caches = crate::cells::OverviewCaches::default();
+        for zoom in [Zoom::Fit, Zoom::In(1), Zoom::In(4)] {
+            app.viewport.zoom = zoom;
+            let mut times = Vec::new();
+            for i in 0..32 {
+                app.settings.rgb_blur = 1 + i % 2;
+                let start = Instant::now();
+                app.sync(area);
+                crate::cells::render(
+                    app.displayed().unwrap(),
+                    app.inset().unwrap(),
+                    app.glyphs,
+                    &app.geometry(area),
+                    &mut buffer,
+                    &mut caches,
+                );
+                black_box(&buffer);
+                let elapsed = start.elapsed();
+                if i == 0 {
+                    eprintln!("{zoom:?} first frame {elapsed:?}");
+                } else {
+                    times.push(elapsed);
+                }
+            }
+            times.sort_unstable();
+            eprintln!("{zoom:?} {:?}", times[15]);
+        }
     }
 }

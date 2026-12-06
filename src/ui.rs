@@ -1088,7 +1088,12 @@ fn draw_preview(
             let cache = &mut renderer.overviews.inset;
             cells::draw_minimap(inset, app.glyphs, geometry, buffer, cache);
         }
-        if app.dragging() && matches!(pixels, cells::Pixels::Rgb { .. }) {
+        if app.dragging()
+            && matches!(
+                pixels,
+                cells::Pixels::Rgb { .. } | cells::Pixels::Blurred { .. }
+            )
+        {
             cells::map_rgb_colors(
                 frame.buffer_mut(),
                 geometry
@@ -1242,12 +1247,13 @@ mod tests {
     #[test]
     fn g_starts_life_from_the_visible_dither_and_space_turns_it_off() {
         let mut app = App::builtin(RgbaImage::from_pixel(4, 4, image::Rgba([255; 4])), None);
+        let layer = app.document.add_layer("Burn".into());
+        app.document
+            .paint(layer, |map| map.add(1, 1, -8 * crate::document::STOP));
         app.settings.palette = crate::settings::Palette::custom(&["#000", "#fff"]);
         app.view = View::Dithered;
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         let mut renderer = Renderer::default();
-        draw_snapshot(&mut app, &mut terminal, &mut renderer);
-        app.grid_cache.dithered.get_mut().unwrap()[5] = 0;
         let (dither, ..) = draw_snapshot(&mut app, &mut terminal, &mut renderer);
         let preview = layout(terminal.size().unwrap(), 0).preview;
         let geometry = app.geometry(preview);
