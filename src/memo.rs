@@ -22,13 +22,10 @@ impl<K: PartialEq, V> Memo<K, V> {
     /// Rebuilds when the key differs and returns whether it rebuilt.
     /// Drops the previous value before building.
     pub fn update(&mut self, key: K, build: impl FnOnce() -> V) -> bool {
-        if self.entry.as_ref().is_some_and(|(old, _)| *old == key) {
+        if self.matches(|old| *old == key) {
             return false;
         }
-        self.clear();
-        let value = build();
-        self.entry = Some((key, value));
-        self.version += 1;
+        self.rebuild(key, build);
         true
     }
 
@@ -48,20 +45,58 @@ impl<K, V> Memo<K, V> {
         key: impl FnOnce() -> K,
         build: impl FnOnce() -> V,
     ) -> bool {
-        if self.entry.as_ref().is_some_and(|(old, _)| is_current(old)) {
+        if self.matches(is_current) {
             return false;
         }
         let key = key();
-        self.clear();
-        let value = build();
-        self.entry = Some((key, value));
-        self.version += 1;
+        self.rebuild(key, build);
         true
+    }
+
+    /// Remembers new inputs even when they produce identical output. Only a
+    /// changed value advances the version observed by downstream caches.
+    pub fn update_distinct_by(
+        &mut self,
+        is_current: impl FnOnce(&K) -> bool,
+        key: impl FnOnce() -> K,
+        build: impl FnOnce() -> V,
+    ) where
+        V: PartialEq,
+    {
+        if self.matches(is_current) {
+            return;
+        }
+        let key = key();
+        if let Some((previous_key, previous_value)) = &mut self.entry {
+            let value = build();
+            *previous_key = key;
+            if *previous_value != value {
+                *previous_value = value;
+                self.version += 1;
+            }
+        } else {
+            self.rebuild(key, build);
+        }
+    }
+
+    fn matches(&self, is_current: impl FnOnce(&K) -> bool) -> bool {
+        self.entry.as_ref().is_some_and(|(old, _)| is_current(old))
+    }
+
+    fn rebuild(&mut self, key: K, build: impl FnOnce() -> V) {
+        self.clear();
+        self.entry = Some((key, build()));
+        self.version += 1;
     }
 
     /// The most recently built value, if any.
     pub fn get(&self) -> Option<&V> {
-        self.entry.as_ref().map(|(_, value)| value)
+        self.entry().map(|(_, value)| value)
+    }
+
+    /// The key and value of the same completed build.
+    pub fn entry(&self) -> Option<&(K, V)> {
+        self.entry.as_ref()
     }
 
     /// The cached value for in place updates, which do not bump the version.

@@ -856,6 +856,7 @@ mod tests {
         app.settings.rotation = Rotation::R270;
         app.settings.flip = true;
         app.settings.seed = u32::MAX;
+        app.settings.rgb_blur = 3;
         app.settings.dither = Dither::Noise;
         app.settings.strength = 0.75;
         app.settings.serpentine = false;

@@ -183,7 +183,7 @@ fn panel_mouse_toggles_headers_and_leaves_seed_and_numeric_rows_unchanged() {
     click(
         &mut app,
         layout.parameters.x + 2,
-        layout.parameters.y + 17,
+        layout.parameters.y + 18,
         &geometry,
         screen,
     );
@@ -193,7 +193,7 @@ fn panel_mouse_toggles_headers_and_leaves_seed_and_numeric_rows_unchanged() {
     assert!(click(
         &mut app,
         layout.parameters.x + 2,
-        layout.parameters.y + 17,
+        layout.parameters.y + 18,
         &geometry,
         screen
     ));

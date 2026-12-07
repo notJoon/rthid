@@ -5,12 +5,12 @@ edition = "2024"
 publish = false
 
 [dependencies]
+image.workspace = true
 rthid-dither = { path = "../rthid-dither" }
 png = "0.18"
 
 [dev-dependencies]
 divan.workspace = true
-image.workspace = true
 tempfile.workspace = true
 
 [[bench]]

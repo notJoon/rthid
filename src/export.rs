@@ -2,12 +2,12 @@
 
 use crate::{
     document::Document,
-    grid::{GridCache, dither_grid, placed_grid},
+    grid::{GridCache, MassGeometry, dither_grid, placed_grid, screen_dots},
     print::Placement,
     settings::{CARDS, Card, Settings},
 };
 use image::RgbaImage;
-use rthid_dither::mass::{MassOptions, MassStudy};
+use rthid_dither::mass::MassOptions;
 use rthid_io::io::{Cause, IoError, Job, Op};
 use rthid_render::{Grid, MassSheet, check_output_size, preview_size};
 use std::{
@@ -192,8 +192,10 @@ impl Export {
                 settings.card.size_mm.is_some()
                     && (placement.sw > rotated.0 || placement.sh > rotated.1)
             });
-            let exposure_ids = original.as_ref().map(|_| document.visible_exposure_ids());
-            if !changed && self.png_size == Some(size) && self.original_exposure_ids == exposure_ids
+            let exposure_ids = original.as_ref().map(|_| cache.exposure_ids());
+            if !changed
+                && self.png_size == Some(size)
+                && self.original_exposure_ids.as_deref() == exposure_ids
             {
                 return Ok(None);
             }
@@ -202,13 +204,25 @@ impl Export {
             let job = if let Some(original) = original {
                 let maps: Vec<_> = document.visible_exposures().cloned().collect();
                 let options = settings.options();
+                let offset = settings.rgb_blur as u32;
                 Job::Export {
                     path,
                     write: Box::new(move |file| {
                         let grid = placed_grid(&original, placement, &maps);
                         let indices = dither_grid(&grid, placement, &options);
+                        if offset > 0 {
+                            let image = screen_dots(&indices, placement, &options.palette, offset);
+                            return rthid_render::write_rgb_png(file, &image, size, dpi);
+                        }
                         let grid = Grid::new(indices, w, h, options.palette)?;
                         rthid_render::write_png(file, &grid, size, dpi)
+                    }),
+                }
+            } else if let Some(image) = cache.blurred_png() {
+                Job::Export {
+                    path,
+                    write: Box::new(move |file| {
+                        rthid_render::write_rgb_png(file, &image, size, dpi)
                     }),
                 }
             } else {
@@ -221,7 +235,7 @@ impl Export {
                 }
             };
             self.png_size = Some(size);
-            self.original_exposure_ids = exposure_ids;
+            self.original_exposure_ids = exposure_ids.map(<[_]>::to_vec);
             Ok(Some(job))
         });
         result.unwrap_or_else(|error| {
@@ -276,7 +290,7 @@ impl MassExport {
         &mut self,
         version: u64,
         preview: &image::RgbaImage,
-        study: &MassStudy,
+        geometry: &Arc<MassGeometry>,
         tones: [[u8; 3]; 4],
         options: &MassOptions,
     ) -> Option<Job> {
@@ -286,20 +300,19 @@ impl MassExport {
         self.version = Some(version);
         let path = self.state.path.clone();
         let preview = preview.clone();
-        let study = study.clone();
+        let geometry = Arc::clone(geometry);
         let options = options.clone();
         Some(Job::Export {
             path,
             write: Box::new(move |file| {
-                let rings = study.rounded_rings();
                 rthid_render::write_mass_svg(
                     file,
                     &MassSheet {
                         preview: preview.as_raw(),
                         preview_w: preview.width(),
                         preview_h: preview.height(),
-                        study: &study,
-                        rings: &rings,
+                        study: &geometry.study,
+                        rings: geometry.rings(),
                         tones,
                         options: &options,
                     },

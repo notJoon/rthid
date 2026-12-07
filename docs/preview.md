@@ -233,6 +233,14 @@ Strength and Serpentine apply to diffusion algorithms. Seed applies to Noise.
 Unused rows stay visible and dimmed and keep their values across algorithm changes.
 Up/Down skip them; a row that becomes unused while selected stays selected until you move.
 
+In the Dither group, select **RGB blur** and press Right once for a 1 px offset.
+Left and Right adjust the distance up to 16 px. Zero switches the effect off.
+Each pixel here is one dithered dot. Red shifts left, green stays centered and
+blue shifts right. The channels combine in Screen mode within the artwork edges.
+The preview shows the result in truecolor half blocks and PNG export scales the
+composited dots to the requested output size. Templates and sessions remember
+the offset as `rgb_blur`.
+
 Templates keep their own colors, card, dot size, margin and bleed, so later
 preset edits or removal do not alter them. Card ids are `image`, `business-portrait`,
 `business-landscape`, `euro-business`, `trading`, `square` and `postcard`.

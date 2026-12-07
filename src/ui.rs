@@ -532,16 +532,14 @@ pub fn log_minimap(
         "[minimap] frame={} grid={w}x{h} view={:?} area={:?}",
         frame.count, app.viewport, geometry.area
     )?;
-    let Some(pixels) = app.inset() else {
-        return log.flush();
-    };
-    let mut overview = ratatui::buffer::Buffer::empty(geometry.area);
     if let Some(viewport::Minimap {
         frame: inset,
         map,
         viewport,
     }) = geometry.minimap
+        && let Some(pixels) = app.inset()
     {
+        let mut overview = ratatui::buffer::Buffer::empty(geometry.area);
         let mut fitted = viewport::geometry(
             &viewport::Viewport::default(),
             geometry.grid,
@@ -640,23 +638,20 @@ pub fn draw(frame: &mut Frame, app: &App, layout: &Layout, renderer: &mut Render
     let groups = GROUPS.iter().enumerate().map(|(group, &(title, len))| {
         let settings = &Setting::ALL[first..first + len];
         first += len;
-        // Keep all items so collapsed groups retain valid mouse hit counts.
-        let items = settings
-            .iter()
-            .map(|&setting| {
-                let label = Line::raw(setting.label(&app.settings, &app.library.palettes));
-                if setting.is_active(&app.settings) {
-                    label
-                } else {
-                    label.style(Style::default().fg(Color::DarkGray))
-                }
-            })
-            .collect();
+        let items = settings.iter().map(|&setting| {
+            let label = Line::raw(setting.label(&app.settings, &app.library.palettes));
+            if setting.is_active(&app.settings) {
+                label
+            } else {
+                label.style(Style::default().fg(Color::DarkGray))
+            }
+        });
         let changed = settings
             .iter()
-            .filter(|&&setting| app.settings.is_changed(setting, &app.library.palettes))
-            .count();
-        let title = if app.panel.is_collapsed(group) && changed > 0 {
+            .filter(|&&setting| app.settings.is_changed(setting, &app.library.palettes));
+        let title = if app.panel.is_collapsed(group)
+            && let changed @ 1.. = changed.count()
+        {
             Line::from(vec![
                 Span::raw(title),
                 Span::styled(
@@ -673,7 +668,7 @@ pub fn draw(frame: &mut Frame, app: &App, layout: &Layout, renderer: &mut Render
         .title("Parameters")
         .border_style(focus_style(app.focus == Focus::Parameters));
     let highlight = Style::default().fg(Color::Black).bg(Color::Cyan);
-    app.panel.render(
+    app.panel.render_iter(
         groups,
         Some(block),
         highlight,
@@ -1069,7 +1064,7 @@ fn draw_preview(
     let approximate = if image_mode {
         false
     } else {
-        let inset = app.inset().unwrap_or(pixels);
+        let inset = geometry.minimap.and_then(|_| app.inset()).unwrap_or(pixels);
         let buffer = frame.buffer_mut();
         let palette = app.settings.palette.colors();
         let life = (app.life.board())
@@ -1088,7 +1083,12 @@ fn draw_preview(
             let cache = &mut renderer.overviews.inset;
             cells::draw_minimap(inset, app.glyphs, geometry, buffer, cache);
         }
-        if app.dragging() && matches!(pixels, cells::Pixels::Rgb { .. }) {
+        if app.dragging()
+            && matches!(
+                pixels,
+                cells::Pixels::Rgb { .. } | cells::Pixels::Blurred { .. }
+            )
+        {
             cells::map_rgb_colors(
                 frame.buffer_mut(),
                 geometry
@@ -1137,7 +1137,12 @@ fn status(app: &App, geometry: &viewport::PreviewGeometry, report: PreviewReport
     let mode = if geometry.zoom == viewport::Zoom::Fit {
         format!(
             "Fit ({}){}",
-            app.glyphs.name(),
+            if app.view == View::Dithered && app.settings.rgb_blur > 0 && app.life.board().is_none()
+            {
+                "half block"
+            } else {
+                app.glyphs.name()
+            },
             if report.approximate {
                 " approximate"
             } else {
@@ -1237,12 +1242,13 @@ mod tests {
     #[test]
     fn g_starts_life_from_the_visible_dither_and_space_turns_it_off() {
         let mut app = App::builtin(RgbaImage::from_pixel(4, 4, image::Rgba([255; 4])), None);
+        let layer = app.document.add_layer("Burn".into());
+        app.document
+            .paint(layer, |map| map.add(1, 1, -8 * crate::document::STOP));
         app.settings.palette = crate::settings::Palette::custom(&["#000", "#fff"]);
         app.view = View::Dithered;
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         let mut renderer = Renderer::default();
-        draw_snapshot(&mut app, &mut terminal, &mut renderer);
-        app.grid_cache.dithered.get_mut().unwrap()[5] = 0;
         let (dither, ..) = draw_snapshot(&mut app, &mut terminal, &mut renderer);
         let preview = layout(terminal.size().unwrap(), 0).preview;
         let geometry = app.geometry(preview);
@@ -3146,7 +3152,7 @@ mod tests {
         let mut renderer = Renderer::default();
         let mut app = App::builtin(RgbaImage::new(4, 4), None);
         let mut terminal = Terminal::new(TestBackend::new(60, 15)).unwrap();
-        for _ in 0..15 {
+        for _ in 0..16 {
             app.handle_key(
                 key(KeyCode::Down),
                 &app.geometry(layout(terminal.size().unwrap(), 0).preview),
@@ -3162,7 +3168,7 @@ mod tests {
                 })
                 .unwrap();
         }
-        assert_eq!(app.panel.selected(&GROUP_LENS), Some(Row::Item(14)));
+        assert_eq!(app.panel.selected(&GROUP_LENS), Some(Row::Item(15)));
         let panel = layout(terminal.size().unwrap(), 0).parameters;
         let first_panel_row = |terminal: &Terminal<TestBackend>| {
             (panel.x + 1..panel.right() - 1)
@@ -3177,7 +3183,7 @@ mod tests {
             &app.geometry(layout(terminal.size().unwrap(), 0).preview),
         );
         let text = draw_text(&mut terminal, &app, &mut renderer);
-        assert_eq!(app.panel.selected(&GROUP_LENS), Some(Row::Item(13)));
+        assert_eq!(app.panel.selected(&GROUP_LENS), Some(Row::Item(14)));
         assert_eq!(first_panel_row(&terminal), "▾ Tone");
         for label in ["Tone", "Brightness", "Contrast"] {
             assert!(text.contains(label), "missing {label}: {text}");

@@ -159,10 +159,7 @@ fn grid_cache_rebuilds_only_stale_stages() {
     assert_eq!(app.grid_cache.dithered.version(), 3);
     assert_eq!(app.grid_size(), (263, 474));
     let (w, h) = app.grid_size();
-    assert_eq!(
-        app.grid_cache.dithered.get().unwrap().len(),
-        (w * h) as usize
-    );
+    assert_eq!(app.grid_cache.dithered().unwrap().len(), (w * h) as usize);
     let before = versions(&app);
     let replacement = RgbaImage::from_pixel(20, 10, image::Rgba([255, 255, 255, 255]));
     app.document = Document::new(replacement.width(), replacement.height());
@@ -650,7 +647,7 @@ fn keyboard_navigation_skips_inactive_rows_in_both_directions() {
     let mut app = app_at(Setting::Serpentine);
     app.settings.dither = Dither::Atkinson;
     press(&mut app, KeyCode::Down);
-    assert_eq!(app.panel.selected(&GROUP_LENS), Some(Row::Header(2)));
+    assert_eq!(app.selected_setting(), Some(Setting::RgbBlur));
     press(&mut app, KeyCode::Up);
     assert_eq!(app.selected_setting(), Some(Setting::Serpentine));
 
@@ -671,7 +668,7 @@ fn inactive_selected_row_stays_until_navigation() {
     assert_eq!(app.selected_setting(), Some(Setting::Seed));
     select(&mut app, Setting::Serpentine);
     press(&mut app, KeyCode::Down);
-    assert_eq!(app.panel.selected(&GROUP_LENS), Some(Row::Header(2)));
+    assert_eq!(app.selected_setting(), Some(Setting::RgbBlur));
 }
 
 #[test]
@@ -854,15 +851,24 @@ fn reset_only_redithers_changed_values_and_preserves_pending_changes() {
             }
             continue;
         }
+        if setting == Setting::RgbBlur {
+            app.view = View::Dithered;
+            app.sync(test_layout().preview);
+        }
         let change = if matches!(
             setting,
-            Setting::Black | Setting::Sharpen | Setting::Seed | Setting::Margin | Setting::Bleed
+            Setting::Black
+                | Setting::Sharpen
+                | Setting::Seed
+                | Setting::Margin
+                | Setting::Bleed
+                | Setting::RgbBlur
         ) {
             KeyCode::Right
         } else {
             KeyCode::Left
         };
-        let rebuilds = setting != Setting::Dot;
+        let rebuilds = !matches!(setting, Setting::Dot | Setting::RgbBlur);
         assert_eq!(press(&mut app, change), rebuilds, "{setting:?}");
         assert_eq!(press(&mut app, KeyCode::Char('d')), rebuilds, "{setting:?}");
         assert!(!press(&mut app, KeyCode::Char('d')), "{setting:?}");
@@ -983,5 +989,53 @@ fn print_controls_rebuild_once_and_preserve_the_view() {
         let before = versions(&app);
         assert!(!press(&mut app, KeyCode::Right));
         assert_eq!(versions(&app), before);
+    }
+}
+
+#[test]
+#[ignore = "release timing benchmark"]
+fn bench_rgb_blur_preview() {
+    use ratatui::buffer::Buffer;
+    use std::{hint::black_box, time::Instant};
+
+    for (w, h) in [(250, 450), (1024, 1024), (2000, 2000)] {
+        eprintln!("{w}x{h} preview");
+        let source = RgbaImage::from_fn(w, h, |x, y| {
+            let v = (x ^ y) as u8;
+            image::Rgba([v, v, v, 255])
+        });
+        let mut app = App::builtin(source, None);
+        app.view = View::Dithered;
+        let area = Rect::new(0, 0, 80, 24);
+        app.sync(area); // Dithering is independent of the blur offset.
+        assert_eq!(app.grid_size(), (w, h));
+        let mut buffer = Buffer::empty(area);
+        let mut caches = crate::cells::OverviewCaches::default();
+        for zoom in [Zoom::Fit, Zoom::In(1), Zoom::In(4)] {
+            app.viewport.zoom = zoom;
+            let mut times = Vec::new();
+            for i in 0..32 {
+                app.settings.rgb_blur = 1 + i % 2;
+                let start = Instant::now();
+                app.sync(area);
+                crate::cells::render(
+                    app.displayed().unwrap(),
+                    app.inset().unwrap(),
+                    app.glyphs,
+                    &app.geometry(area),
+                    &mut buffer,
+                    &mut caches,
+                );
+                black_box(&buffer);
+                let elapsed = start.elapsed();
+                if i == 0 {
+                    eprintln!("{zoom:?} first frame {elapsed:?}");
+                } else {
+                    times.push(elapsed);
+                }
+            }
+            times.sort_unstable();
+            eprintln!("{zoom:?} {:?}", times[15]);
+        }
     }
 }
