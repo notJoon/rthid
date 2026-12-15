@@ -8,8 +8,8 @@ use std::{
     sync::Arc,
 };
 
-// Sources are shrunk on load to bound dither work per keypress.
-const MAX_SOURCE_SIDE: u32 = 1024;
+/// Longest preview side after shrinking a decoded source.
+pub const MAX_SOURCE_SIDE: u32 = 1024;
 
 // Reject oversized sources before decoding can exhaust memory.
 const MAX_DECODE_ALLOC: u64 = 256 * 1024 * 1024;

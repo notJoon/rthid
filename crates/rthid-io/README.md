@@ -68,6 +68,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut worker = IO::new(None)?;
     worker.submit(Job::Export {
         path: path.clone(),
+        overwrite: false,
         write: Box::new(move |file| file.write_all(&bytes)),
     }, 7);
     let results = worker.finish();
@@ -133,11 +134,13 @@ already started running may still finish; a shutdown timeout is not cancellation
   preview is shrunk.
 - `dir::list_dir` is an image-picker listing: it hides dotfiles and unsupported
   file extensions, sorts directories first, and adds `..` when there is a parent.
+  `Job::ListExports` also includes ZIP and SVG files for the export picker.
 
 See the crate docs (`cargo doc -p rthid-io --open`) for the API.
 
 For PNG output, build a grid with [rthid-render](../rthid-render) and pass an
-encoder closure to `Job::Export`. IO replaces the destination only on success.
+encoder closure to `Job::Export`. With `overwrite: false`, the commit fails if
+the destination already exists. With `overwrite: true`, a successful encode replaces it.
 `atomic::read_regular` and `atomic::update` report paths with generic file wording.
 Lock timeouts retain `WouldBlock`, and file type failures retain `InvalidInput`.
 

@@ -64,12 +64,16 @@ pub enum Job {
     },
     /// List the given directory.
     List(PathBuf),
+    /// List the given directory including existing export destinations.
+    ListExports(PathBuf),
     /// Runs an encoder into a temporary file and replaces the destination only on success.
     ///
     /// A newer Export replaces a queued Export for the same destination path.
     Export {
         /// Export destination.
         path: PathBuf,
+        /// May replace an existing destination when the encoded file is committed.
+        overwrite: bool,
         /// Encoder carrying its owned output snapshot.
         // Archive formats may need Seek, and the file stays the single owner of the temporary path.
         #[allow(clippy::type_complexity)]
@@ -131,7 +135,7 @@ impl Job {
     pub(crate) fn kind(&self) -> Kind {
         match self {
             Self::Open { .. } => Kind::Open,
-            Self::List(_) => Kind::List,
+            Self::List(_) | Self::ListExports(_) => Kind::List,
             Self::Export { .. } => Kind::Export,
             Self::Update { .. } => Kind::Update,
             Self::Save { .. } => Kind::Save,
@@ -149,7 +153,7 @@ impl Job {
     fn context(&self) -> (Op, PathBuf) {
         match self {
             Self::Open { path, .. } => (Op::Decode, path.clone()),
-            Self::List(path) => (Op::List, path.clone()),
+            Self::List(path) | Self::ListExports(path) => (Op::List, path.clone()),
             Self::Export { path, .. } => (Op::Encode, path.clone()),
             Self::Update { path, .. } => (Op::Save, path.clone()),
             Self::Save { dir, .. } => (Op::Save, dir.clone()),
@@ -790,8 +794,8 @@ fn run(
     }
 }
 
-fn listing(path: &Path) -> Result<Listing, Cause> {
-    crate::dir::list_dir(path).map_err(Cause::Io)
+fn listing(path: &Path, exports: bool) -> Result<Listing, Cause> {
+    crate::dir::list(path, exports).map_err(Cause::Io)
 }
 
 fn execute(
@@ -813,7 +817,8 @@ fn execute(
             }
             if path.is_dir() {
                 *op = Op::List;
-                return listing(path).map(|listing| Outcome::Opened(Ok(Opened::Dir(listing))));
+                return listing(path, false)
+                    .map(|listing| Outcome::Opened(Ok(Opened::Dir(listing))));
             }
             crate::image::check_not_source(path, &protect)?;
             let (image, original) =
@@ -838,9 +843,12 @@ fn execute(
                 value,
             })))
         }
-        Job::List(_) => listing(path).map(|listing| Outcome::Listed(Ok(listing))),
-        Job::Export { write, .. } => {
-            crate::atomic::replace(path, write).map_err(Cause::Io)?;
+        Job::List(_) | Job::ListExports(_) => listing(path, matches!(job, Job::ListExports(_)))
+            .map(|listing| Outcome::Listed(Ok(listing))),
+        Job::Export {
+            write, overwrite, ..
+        } => {
+            crate::atomic::write_file(path, overwrite, write).map_err(Cause::Io)?;
             Ok(Outcome::Exported(Ok(path.clone())))
         }
         Job::Update { wait, edit, .. } => {
@@ -867,7 +875,7 @@ fn execute(
         Job::Pause(entered, resume) => {
             entered.send(()).unwrap();
             resume.recv().unwrap();
-            listing(path).map(|listing| Outcome::Listed(Ok(listing)))
+            listing(path, false).map(|listing| Outcome::Listed(Ok(listing)))
         }
     }
 }
@@ -880,6 +888,7 @@ mod tests {
     fn export(path: PathBuf, white: bool) -> Job {
         Job::Export {
             path,
+            overwrite: true,
             write: Box::new(move |file| file.write_all(&[u8::from(white)])),
         }
     }
@@ -1067,6 +1076,7 @@ mod tests {
         worker.submit(
             Job::Export {
                 path: path.clone(),
+                overwrite: true,
                 write: Box::new(|file| {
                     file.write_all(b"partial")?;
                     Err(io::Error::other("encoder failed"))
@@ -1084,6 +1094,29 @@ mod tests {
                 if error.to_string() == "encoder failed"));
         assert_eq!(std::fs::read(path).unwrap(), b"old");
         assert!(worker.finish().is_empty());
+    }
+
+    #[test]
+    fn create_only_export_preserves_a_file_created_during_encoding() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new.png");
+        let other_writer = path.clone();
+        let mut worker = IO::new(None).unwrap();
+        worker.submit(
+            Job::Export {
+                path: path.clone(),
+                overwrite: false,
+                write: Box::new(move |file| {
+                    file.write_all(b"export")?;
+                    std::fs::write(other_writer, b"another writer")
+                }),
+            },
+            1,
+        );
+        assert!(matches!(wait(&mut worker).outcome,
+            Outcome::Exported(Err(IoError { cause: Cause::Io(error), .. }))
+                if error.kind() == io::ErrorKind::AlreadyExists));
+        assert_eq!(std::fs::read(path).unwrap(), b"another writer");
     }
 
     #[test]

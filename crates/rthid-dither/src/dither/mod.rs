@@ -49,6 +49,13 @@ pub struct PaletteColor {
     pub rgb: [u8; 3],
 }
 
+impl PaletteColor {
+    /// Rec. 601 luma in the range 0 to 1, used for palette ordering.
+    pub fn luma(self) -> f64 {
+        luma(self.rgb.map(f64::from)) / 255.0
+    }
+}
+
 /// Per channel adjustments applied before dithering, in the order sharpen,
 /// contrast, brightness, gamma, then black and white points. The defaults leave
 /// pixels unchanged. All values must be finite and gamma must be positive.
@@ -237,8 +244,7 @@ pub fn make_palette(hexes: &[&str]) -> Result<Vec<PaletteColor>, PaletteError> {
                 })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let lum = |p: &PaletteColor| luma(p.rgb.map(f64::from)) / 255.0;
-    palette.sort_by(|a, b| lum(a).total_cmp(&lum(b)));
+    palette.sort_by(|a, b| a.luma().total_cmp(&b.luma()));
     Ok(palette)
 }
 
@@ -321,8 +327,7 @@ fn validate(rgba: &[u8], w: usize, h: usize, options: &Options) -> usize {
     if options.mode == Mode::Tone {
         for (index, pair) in palette.windows(2).enumerate() {
             assert!(
-                luma(pair[0].rgb.map(f64::from)) / 255.0
-                    <= luma(pair[1].rgb.map(f64::from)) / 255.0,
+                pair[0].luma() <= pair[1].luma(),
                 "Tone palette is out of order at index {}",
                 index + 1
             );
