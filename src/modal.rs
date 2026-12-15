@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use crate::Format;
 use crate::cells::View;
 
+use crate::app::LoadedDocument;
+
 use crate::settings::{
     Dither, MAX_COLORS, MAX_NAME_CHARS, Palettes, Preset, Setting, Settings, Templates,
     build_palette, validate_name,
@@ -91,7 +93,7 @@ pub enum Effect {
     /// Continue an accepted source replacement.
     OpenConfirmed(PathBuf, Option<PathBuf>),
     /// Replace the document with a load accepted after intervening edits.
-    OpenLoaded(Box<rthid_io::io::Outcome>),
+    OpenLoaded(Box<LoadedDocument>),
     /// Write a session after any overwrite confirmation.
     SaveSession {
         /// Destination captured when the confirmation opened.
