@@ -508,7 +508,7 @@ impl IO {
             }),
             Err(error) => {
                 general.stop();
-                let _ = general.thread.take().unwrap().join();
+                general.join_until(Instant::now() + SHUTDOWN_WAIT);
                 Err(error)
             }
         }

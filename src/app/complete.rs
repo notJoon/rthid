@@ -116,6 +116,9 @@ impl From<Done> for Completion {
 
 impl Completion {
     pub(super) fn apply(self, app: &mut App) -> bool {
+        if let Self::InteractiveExport(Ok(path)) | Self::CompanionExport(Ok(path)) = &self {
+            refresh_export_picker(app, path);
+        }
         match self {
             Self::Open { tag, result } => apply_open(app, tag, result),
             Self::List { tag, result } => apply_list(app, tag, result),
@@ -211,9 +214,6 @@ fn apply_save(app: &mut App, tag: u64, result: Result<PathBuf, IoError>) -> bool
 }
 
 fn apply_interactive_export(app: &mut App, result: Result<PathBuf, IoError>) -> bool {
-    if let Ok(path) = &result {
-        refresh_export_picker(app, path);
-    }
     app.set_notice(match result {
         Ok(path) => format!("exported {}", path.display()),
         Err(error) => format!("export: {}: {}", error.cause, error.path.display()),
@@ -221,9 +221,6 @@ fn apply_interactive_export(app: &mut App, result: Result<PathBuf, IoError>) -> 
 }
 
 fn apply_companion_export(app: &mut App, result: Result<PathBuf, IoError>) -> bool {
-    if let Ok(path) = &result {
-        refresh_export_picker(app, path);
-    }
     let path = result
         .as_ref()
         .map_or_else(|error| &error.path, |path| path);
