@@ -289,18 +289,18 @@ mod tests {
     #[test]
     fn previews_only_allocate_the_representation_they_consume() {
         let mut app = App::builtin(RgbaImage::new(128, 96), None);
-        app.view = View::Dithered;
-        app.viewport.hide_minimap = true;
+        app.view.mode = View::Dithered;
+        app.view.viewport.hide_minimap = true;
         app.settings.rgb_blur = 1;
         let area = Rect::new(0, 0, 24, 12);
         let mut caches = cells::OverviewCaches::default();
         for zoom in [Zoom::In(2), Zoom::Fit] {
-            app.viewport.zoom = zoom;
+            app.view.viewport.zoom = zoom;
             app.sync(area);
             cells::render(
                 app.displayed().unwrap(),
                 app.inset().unwrap(),
-                app.glyphs,
+                app.preview.glyphs,
                 &app.geometry(area),
                 &mut Buffer::empty(area),
                 &mut caches,

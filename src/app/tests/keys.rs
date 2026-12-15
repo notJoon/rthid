@@ -192,11 +192,11 @@ fn empty_preview_ignores_navigation_but_keeps_panel_edits() {
             &app.geometry(layout.preview),
             &layout,
         );
-        assert_eq!(app.viewport.zoom, Zoom::Fit);
-        assert_eq!((app.viewport.x, app.viewport.y), (0, 0));
-        assert!(!app.viewport.hide_minimap);
+        assert_eq!(app.view.viewport.zoom, Zoom::Fit);
+        assert_eq!((app.view.viewport.x, app.view.viewport.y), (0, 0));
+        assert!(!app.view.viewport.hide_minimap);
         assert!(app.pointer.preview_drag().is_none());
-        assert_eq!(app.view, View::Original);
+        assert_eq!(app.view.mode, View::Original);
         assert_eq!(versions(&app), (0, 0));
     }
     app.focus = Focus::Parameters;
@@ -209,7 +209,7 @@ fn empty_preview_ignores_navigation_but_keeps_panel_edits() {
     app.open_image(PathBuf::from("first.png"), RgbaImage::new(20, 10), None);
     assert_eq!(app.grid_size(), (450, 250));
     assert!(app.displayed().is_some());
-    assert_eq!(app.view, View::Original);
+    assert_eq!(app.view.mode, View::Original);
     assert_eq!(versions(&app), (1, 0));
 }
 

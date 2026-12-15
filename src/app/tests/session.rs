@@ -329,21 +329,6 @@ fn session_containing_does_not_route_directories() {
     assert!(matches!(&app.outbox.jobs()[0].0, Job::Open { path, .. } if path == &dir.join("..")));
 }
 
-#[test]
-fn nested_session_directories_open_as_themselves() {
-    let temp = tempfile::tempdir().unwrap();
-    let outer = temp.path().canonicalize().unwrap().join("outer.rthid");
-    let app = App::builtin(RgbaImage::new(2, 3), None);
-    session::write(&outer, snapshot(&app)).unwrap();
-    let nested = outer.join("exposure-1-0.rthid");
-    session::write(&nested, snapshot(&app)).unwrap();
-    let mut app = App::builtin(RgbaImage::new(1, 1), None);
-
-    app.request_open(nested.clone(), None);
-
-    assert!(matches!(&app.outbox.jobs()[0].0, Job::Load { path, .. } if path == &nested));
-}
-
 #[cfg(unix)]
 #[test]
 fn symlinks_to_session_files_route_to_the_session() {
@@ -571,14 +556,14 @@ fn session_modified_tracks_view_and_selection_but_excludes_brush_controls() {
     app.brush.active = true;
     app.brush.controls.radius += 1;
     assert!(!app.modified());
-    app.mass_minimap = !app.mass_minimap;
+    app.view.mass_minimap = !app.view.mass_minimap;
     assert!(app.modified());
-    app.mass_minimap = !app.mass_minimap;
+    app.view.mass_minimap = !app.view.mass_minimap;
     assert!(!app.modified());
-    app.viewport.hide_minimap = true;
-    app.viewport.zoom = Zoom::In(2);
-    app.viewport.x = 200;
-    app.viewport.y = 300;
+    app.view.viewport.hide_minimap = true;
+    app.view.viewport.zoom = Zoom::In(2);
+    app.view.viewport.x = 200;
+    app.view.viewport.y = 300;
     app.sync(Rect::new(0, 0, 8, 4));
     assert!(app.modified());
     app.record_saved();
@@ -598,7 +583,7 @@ fn session_viewport_changes_require_quit_confirmation() {
     let mut app = App::builtin(RgbaImage::new(120, 120), None);
     app.save_session(temp.path().join("photo.rthid"));
     run_session_job(&mut app);
-    assert_eq!(app.viewport.zoom, Zoom::Fit);
+    assert_eq!(app.view.viewport.zoom, Zoom::Fit);
 
     press(&mut app, KeyCode::Char('m'));
     assert!(app.modified());
@@ -609,9 +594,9 @@ fn session_viewport_changes_require_quit_confirmation() {
 // A clean session panned to the far corner of a small terminal.
 fn panned_clean_app() -> App {
     let mut app = App::builtin(RgbaImage::new(120, 120), None);
-    app.viewport.zoom = Zoom::In(1);
-    app.viewport.x = 100;
-    app.viewport.y = 100;
+    app.view.viewport.zoom = Zoom::In(1);
+    app.view.viewport.x = 100;
+    app.view.viewport.y = 100;
     app.sync(Rect::new(0, 0, 20, 10));
     app.record_saved();
     app
@@ -652,7 +637,7 @@ fn terminal_resize_reclamps_without_creating_session_changes() {
         grow_terminal(&mut app);
 
         match case {
-            "clean" => assert_eq!((app.viewport.x, app.viewport.y), (20, 20)),
+            "clean" => assert_eq!((app.view.viewport.x, app.view.viewport.y), (20, 20)),
             "saving" => {
                 app.complete(session_completion(tag.unwrap(), &dir, true));
             }

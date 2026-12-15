@@ -387,7 +387,7 @@ impl App {
                 return false;
             }
         }
-        let before = (self.viewport.x, self.viewport.y);
+        let before = (self.view.viewport.x, self.view.viewport.y);
         let prev = self.pointer.take_preview();
         let point = (mouse.column, mouse.row);
         if !geometry.overflows() || !geometry.area.contains(point.into()) {
@@ -412,7 +412,7 @@ impl App {
                     && !(matches!(mouse.kind, MouseEventKind::Drag(_))
                         && prev.is_some_and(|drag| !drag.minimap))
                 {
-                    self.viewport.center_on_minimap(point, geometry);
+                    self.view.viewport.center_on_minimap(point, geometry);
                     self.pointer.set_preview(Drag {
                         point,
                         origin: geometry.origin,
@@ -445,25 +445,25 @@ impl App {
                             origin: drag.origin,
                             ..*geometry
                         };
-                        let before = (self.viewport.x, self.viewport.y);
-                        self.viewport.pan(
+                        let before = (self.view.viewport.x, self.view.viewport.y);
+                        self.view.viewport.pan(
                             (f64::from(i32::from(x) - i32::from(mouse.column)) * dx).round() as i64,
                             (f64::from(i32::from(y) - i32::from(mouse.row)) * dy).round() as i64,
                             &anchored,
                         );
-                        drag.moved |= before != (self.viewport.x, self.viewport.y);
+                        drag.moved |= before != (self.view.viewport.x, self.view.viewport.y);
                     }
                     self.pointer.set_preview(drag);
                 }
             }
-            MouseEventKind::ScrollUp => self.viewport.pan(0, -sy, geometry),
-            MouseEventKind::ScrollDown => self.viewport.pan(0, sy, geometry),
+            MouseEventKind::ScrollUp => self.view.viewport.pan(0, -sy, geometry),
+            MouseEventKind::ScrollDown => self.view.viewport.pan(0, sy, geometry),
             // Trackpads send horizontal swipes as sideways scrolls.
-            MouseEventKind::ScrollLeft => self.viewport.pan(-sx, 0, geometry),
-            MouseEventKind::ScrollRight => self.viewport.pan(sx, 0, geometry),
+            MouseEventKind::ScrollLeft => self.view.viewport.pan(-sx, 0, geometry),
+            MouseEventKind::ScrollRight => self.view.viewport.pan(sx, 0, geometry),
             _ => {}
         }
-        before != (self.viewport.x, self.viewport.y) || was_dragging != self.dragging()
+        before != (self.view.viewport.x, self.view.viewport.y) || was_dragging != self.dragging()
     }
 }
 

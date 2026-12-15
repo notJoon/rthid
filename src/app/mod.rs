@@ -20,15 +20,14 @@ pub(crate) use input::KeyOverlay;
 
 use crate::{
     brush::BrushRow,
-    cells::{Glyphs, View},
+    cells::View,
     document::Document,
     export::Export,
     grid::GridCache,
-    life::Life,
     modal::{Ctx, Effect, ExportDraft, Modal},
+    session::ViewState,
     settings::{GROUP_LENS, Setting, Settings},
     store::{Library, Loaded},
-    viewport::{CELL_ASPECT, Viewport},
 };
 use document::{LoadedSource, SessionTracker};
 use export::Exports;
@@ -36,8 +35,8 @@ use export::Exports;
 use image::RgbaImage;
 use input::BrushState;
 use mouse::Pointer;
+#[cfg(test)]
 use ratatui::layout::Rect;
-use rthid_dither::{dither::PaletteColor, mass::MassOptions};
 use rthid_io::{
     dir::Entry,
     io::{Done, Job},
@@ -47,7 +46,7 @@ use std::{
     path::{Path, PathBuf},
     time::Instant,
 };
-use view::ViewportBasis;
+use view::PreviewRuntime;
 
 /// Tagged background IO job queue with monotonic request tokens.
 #[derive(Default)]
@@ -133,23 +132,15 @@ pub struct App {
     pub modal: Option<Modal>,
     /// Open keyboard/mouse reference overlay, if active.
     pub(crate) keys: Option<KeyOverlay>,
-    /// Glyph set for sampled Dithered cells and the minimap.
-    pub glyphs: Glyphs,
-    /// Preview zoom, minimap and dot origin.
-    pub viewport: Viewport,
-    /// Terminal cell height divided by its width.
-    cell_aspect: f64,
-    /// Composition placement that the stored viewport coordinates reference.
-    viewport_basis: ViewportBasis,
-    /// Preview area used by settings edits between draws.
-    preview_area: Rect,
+    /// User-controlled preview mode, mass study options, and viewport state (saved in sessions).
+    pub(crate) view: ViewState,
+    /// Ephemeral terminal and layout runtime state for the preview pane.
+    pub(crate) preview: PreviewRuntime,
     /// Region receiving local keys.
     pub focus: Focus,
     pointer: Pointer,
     /// Source-pixel brush controls, active toggle, and sidebar cursor.
     pub(crate) brush: BrushState,
-    /// Whether the last synced preview has a visible minimap.
-    minimap_visible: bool,
     /// Image processing caches.
     pub grid_cache: GridCache,
     /// Source exposure layers and their undo history.
@@ -162,18 +153,6 @@ pub struct App {
     pub(crate) panel: Outline,
     /// Document layer list selection.
     pub(crate) layers: ListPicker,
-    /// Visible image layer.
-    pub view: View,
-    /// Easter egg Life animation on the dithered preview.
-    pub(crate) life: Life,
-    /// Layer restored when leaving Mass.
-    pub(crate) mass_return: View,
-    /// Whether the minimap shows the mass study instead of the main layer.
-    pub(crate) mass_minimap: bool,
-    /// Mass study analysis options.
-    pub mass: MassOptions,
-    /// Fixed tones for the mass study, or None to follow the active palette.
-    pub mass_tones: Option<[PaletteColor; 4]>,
     /// Whether the event loop should exit.
     pub quit: bool,
 }
@@ -185,15 +164,11 @@ impl App {
             source: None,
             sessions: SessionTracker::default(),
             exports: Exports::new(export, mass_svg),
-            glyphs: Glyphs::default(),
-            viewport: Viewport::default(),
-            cell_aspect: CELL_ASPECT,
-            viewport_basis: None,
-            preview_area: Rect::default(),
+            view: ViewState::default(),
+            preview: PreviewRuntime::default(),
             focus: Focus::Parameters,
             pointer: Pointer::default(),
             brush: BrushState::default(),
-            minimap_visible: false,
             grid_cache: GridCache::default(),
             document: Document::new(0, 0),
             library: Library::new(loaded),
@@ -204,12 +179,6 @@ impl App {
             settings: Settings::default(),
             panel: Outline::new(&GROUP_LENS),
             layers: ListPicker::new(0),
-            view: View::Original,
-            life: Life::default(),
-            mass_return: View::Original,
-            mass_minimap: true,
-            mass: MassOptions::default(),
-            mass_tones: None,
             quit: false,
         }
     }
@@ -237,7 +206,7 @@ impl App {
 
     /// Whether G may start or stop the Life animation.
     pub(crate) fn can_toggle_life(&self) -> bool {
-        self.view == View::Dithered && !self.brush.active
+        self.view.mode == View::Dithered && !self.brush.active
     }
 
     /// Whether a dialog or the key overlay covers the main screen.
@@ -285,9 +254,10 @@ impl App {
             .or_else(|| self.notice.as_ref().map(|notice| notice.text.as_str()))
             .or_else(|| self.settings.dimensions(self.source_size()).err())
             .or_else(|| {
-                (self.view == View::Mass || (self.mass_minimap && self.minimap_visible))
-                    .then(|| self.grid_cache.mass_error().map(|(_, text)| text))
-                    .flatten()
+                (self.view.mode == View::Mass
+                    || (self.view.mass_minimap && self.preview.minimap_visible()))
+                .then(|| self.grid_cache.mass_error().map(|(_, text)| text))
+                .flatten()
             })
             .or_else(|| self.library.notice())
             .or_else(|| self.export_status())
@@ -336,7 +306,7 @@ impl App {
             palettes: &self.library.palettes,
             templates: &self.library.templates,
             settings: &self.settings,
-            view: self.view,
+            view: self.view.mode,
         }
     }
 
@@ -415,8 +385,8 @@ impl App {
         let mut app = Self::builtin(RgbaImage::new(120, 120), None);
         app.settings = Settings::for_pixels(120, 120);
         app.refresh(false);
-        app.viewport.zoom = crate::viewport::Zoom::In(1);
-        app.viewport.hide_minimap = true;
+        app.view.viewport.zoom = crate::viewport::Zoom::In(1);
+        app.view.viewport.hide_minimap = true;
         app
     }
 

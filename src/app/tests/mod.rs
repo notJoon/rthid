@@ -9,12 +9,12 @@ use crate::{
     cells::Pixels,
     document::ExposureMap,
     modal::{Next, PATH_MAX_CHARS, Step},
-    session::{Session, ViewState},
+    session::Session,
     settings::{BUSINESS_CARD, Dither, Rotation, Template, Templates},
     store::Change,
     test_support::{click, drag, key, release, test_layout as standard_layout},
     ui::Layout,
-    viewport::Zoom,
+    viewport::{Viewport, Zoom},
 };
 use ratatui::{
     crossterm::event::{
@@ -22,7 +22,7 @@ use ratatui::{
     },
     layout::Rect,
 };
-use rthid_dither::dither::Mode;
+use rthid_dither::{dither::Mode, mass::MassOptions};
 use rthid_io::io::{Cause as IoCause, IoError, Op as IoOp, Opened, Outcome as IoOutcome};
 use std::sync::Arc;
 
@@ -173,7 +173,7 @@ fn snapshot(app: &App) -> Session {
         original_path: None,
         document: app.document.clone(),
         settings: app.settings.clone(),
-        view: ViewState::capture(app),
+        view: app.view.clone(),
     }
 }
 

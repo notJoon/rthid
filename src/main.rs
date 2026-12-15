@@ -200,14 +200,14 @@ fn log_done(done: &Done, debug_log: &mut Option<&mut File>) -> io::Result<()> {
 
 fn apply_mass_flags(app: &mut App, mass_tones: Option<CliMassTones>, mass_invert: bool) {
     if let Some(tones) = mass_tones {
-        app.mass_tones = match tones {
+        app.view.mass_tones = match tones {
             CliMassTones::Palette => None,
             CliMassTones::Mono => Some(rthid_dither::mass::MONO),
             CliMassTones::Warm => Some(rthid_dither::mass::WARM),
         };
     }
     if mass_invert {
-        app.mass.invert = true;
+        app.view.mass.invert = true;
     }
 }
 
@@ -326,7 +326,7 @@ fn run() -> io::Result<()> {
     let loaded = store::load_or_builtin(config_path.as_deref());
     let mut app = App::with_exports(png, mass_svg, loaded);
     let term_program = std::env::var("TERM_PROGRAM").ok();
-    app.glyphs = glyphs.unwrap_or_else(|| Glyphs::for_terminal(term_program.as_deref()));
+    app.preview.glyphs = glyphs.unwrap_or_else(|| Glyphs::for_terminal(term_program.as_deref()));
     if let Some((path, (image, original))) = source {
         app.open_image(path, image, original);
     }
@@ -444,7 +444,7 @@ fn event_loop(
             redraw |= app.complete(done);
         }
         // Life generations redraw without a minimap log record each.
-        let ticked = app.life.tick(Instant::now());
+        let ticked = app.preview.life.tick(Instant::now());
         if redraw || ticked {
             layout = ui::layout(layout.screen, app.document.layers().len());
             let started = Instant::now();
@@ -473,7 +473,8 @@ fn event_loop(
                 .retry_at()
                 .map(|deadline| deadline.saturating_duration_since(Instant::now())),
             io.busy().then_some(Duration::from_millis(30)),
-            app.life
+            app.preview
+                .life
                 .deadline()
                 .map(|deadline| deadline.saturating_duration_since(Instant::now())),
         ]
@@ -544,19 +545,19 @@ mod tests {
     #[test]
     fn explicit_mass_flags_override_restored_state() {
         let mut app = App::builtin(image::RgbaImage::new(2, 3), None);
-        app.mass_tones = Some(rthid_dither::mass::WARM);
-        app.mass.invert = true;
+        app.view.mass_tones = Some(rthid_dither::mass::WARM);
+        app.view.mass.invert = true;
         apply_mass_flags(&mut app, None, false);
-        assert_eq!(app.mass_tones, Some(rthid_dither::mass::WARM));
-        assert!(app.mass.invert);
+        assert_eq!(app.view.mass_tones, Some(rthid_dither::mass::WARM));
+        assert!(app.view.mass.invert);
         let args =
             Args::try_parse_from(["rthid", "--mass-tones", "palette", "--mass-invert"]).unwrap();
-        app.mass.invert = false;
+        app.view.mass.invert = false;
         apply_mass_flags(&mut app, args.mass_tones, args.mass_invert);
-        assert_eq!(app.mass_tones, None);
-        assert!(app.mass.invert);
+        assert_eq!(app.view.mass_tones, None);
+        assert!(app.view.mass.invert);
         apply_mass_flags(&mut app, Some(CliMassTones::Mono), false);
-        assert_eq!(app.mass_tones, Some(rthid_dither::mass::MONO));
+        assert_eq!(app.view.mass_tones, Some(rthid_dither::mass::MONO));
     }
 
     #[test]

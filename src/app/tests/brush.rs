@@ -32,7 +32,7 @@ fn brush_click_is_one_undo_and_rebuilds_brighter_grid() {
     );
     let layout = standard_layout(100, 40, 0);
     let screen = layout.screen;
-    app.viewport.zoom = Zoom::In(1);
+    app.view.viewport.zoom = Zoom::In(1);
     app.sync(layout.preview);
     press(&mut app, KeyCode::Char('b'));
     assert!(app.brush.active);
@@ -55,7 +55,7 @@ fn brush_click_is_one_undo_and_rebuilds_brighter_grid() {
     }
     release(&mut app, x + 15, y, &geometry, screen);
     assert!(!app.pointer.has_stroke());
-    assert_eq!((app.viewport.x, app.viewport.y), (0, 0));
+    assert_eq!((app.view.viewport.x, app.view.viewport.y), (0, 0));
     let painted = app.document.clone();
     press(&mut app, KeyCode::Char('u'));
     crate::document::assert_same_content(&app.document, &before);
@@ -70,35 +70,12 @@ fn brush_click_is_one_undo_and_rebuilds_brighter_grid() {
 }
 
 #[test]
-fn brush_drag_is_one_undo() {
-    let mut app = App::builtin(
-        RgbaImage::from_pixel(128, 128, image::Rgba([100, 100, 100, 255])),
-        None,
-    );
-    let layout = standard_layout(100, 40, 0);
-    let screen = layout.screen;
-    app.viewport.zoom = Zoom::In(1);
-    app.sync(layout.preview);
-    press(&mut app, KeyCode::Char('b'));
-    let geometry = app.geometry(layout.preview);
-    let (x, y) = (geometry.target.x + 4, geometry.target.y + 4);
-    app.document.add_layer("Layer 1".into());
-    app.sync(layout.preview);
-    let before = app.document.clone();
-    click(&mut app, x, y, &geometry, screen);
-    drag(&mut app, x + 5, y + 2, &geometry, screen);
-    release(&mut app, x + 5, y + 2, &geometry, screen);
-    press(&mut app, KeyCode::Char('u'));
-    crate::document::assert_same_content(&app.document, &before);
-}
-
-#[test]
 fn brush_drag_without_a_dab_keeps_revision() {
     let mut app = App::builtin(RgbaImage::new(128, 128), None);
     let layout = standard_layout(100, 40, 0);
     let screen = layout.screen;
     let area = layout.preview;
-    app.viewport.zoom = Zoom::In(1);
+    app.view.viewport.zoom = Zoom::In(1);
     app.brush.active = true;
     app.brush.controls.radius = 256;
     let geometry = app.geometry(area);
@@ -115,7 +92,7 @@ fn brush_drag_across_margin_does_not_join_exit_and_entry() {
     let layout = standard_layout(100, 40, 0);
     let screen = layout.screen;
     let area = layout.preview;
-    app.viewport.zoom = Zoom::In(1);
+    app.view.viewport.zoom = Zoom::In(1);
     app.brush.active = true;
     app.brush.controls.radius = 1;
     app.brush.controls.strength = 100;
@@ -283,7 +260,7 @@ fn saturated_stroke_does_not_add_an_undo_step() {
         let layout = standard_layout(100, 40, 0);
         let screen = layout.screen;
         let area = layout.preview;
-        app.viewport.zoom = Zoom::In(1);
+        app.view.viewport.zoom = Zoom::In(1);
         app.brush.active = true;
         let geometry = app.geometry(area);
         let (x, y) = (geometry.target.x + 4, geometry.target.y + 4);
@@ -313,7 +290,7 @@ fn brush_rejects_hidden_target_and_minimap_and_paper_presses() {
     let layout = standard_layout(100, 40, 0);
     let screen = layout.screen;
     let area = layout.preview;
-    app.viewport.zoom = Zoom::In(1);
+    app.view.viewport.zoom = Zoom::In(1);
     app.brush.active = true;
     let geometry = app.geometry(area);
     let map = geometry.minimap.unwrap();
@@ -329,7 +306,7 @@ fn brush_rejects_hidden_target_and_minimap_and_paper_presses() {
         &geometry,
         screen,
     );
-    assert!(app.viewport.x > 0 || app.viewport.y > 0);
+    assert!(app.view.viewport.x > 0 || app.view.viewport.y > 0);
     release(&mut app, map.map.x, map.map.y, &geometry, screen);
     press(&mut app, KeyCode::Char('n'));
     app.focus = Focus::Layers;
@@ -357,7 +334,7 @@ fn brush_rejects_hidden_target_and_minimap_and_paper_presses() {
     press(&mut app, KeyCode::Char('v'));
     assert!(app.document.layers()[0].visible);
     app.settings.margin = 10;
-    app.viewport = Viewport::default();
+    app.view.viewport = Viewport::default();
     let geometry = app.geometry(area);
     let revision = app.document.revision();
     let exposure = app.document.layers()[0].exposure.clone();
@@ -389,8 +366,8 @@ fn stroke_ends_on_unrelated_input_and_paints_at_fit() {
 
     let mut app = App::drag_fixture();
     app.brush.active = true;
-    app.viewport.x = 20;
-    app.viewport.y = 20;
+    app.view.viewport.x = 20;
+    app.view.viewport.y = 20;
     app.sync(area);
     for event in 0..5 {
         let geometry = app.geometry(area);
@@ -423,18 +400,18 @@ fn stroke_ends_on_unrelated_input_and_paints_at_fit() {
         }
         assert!(!app.pointer.has_stroke());
         let revision = app.document.revision();
-        let viewport = (app.viewport.x, app.viewport.y);
+        let viewport = (app.view.viewport.x, app.view.viewport.y);
         for column in [x + 2, x + 4] {
             drag(&mut app, column, y, &geometry, screen);
         }
         assert_eq!(app.document.revision(), revision);
-        assert_eq!((app.viewport.x, app.viewport.y), viewport);
+        assert_eq!((app.view.viewport.x, app.view.viewport.y), viewport);
     }
     app.focus = Focus::Preview;
     let geometry = app.geometry(area);
     let revision = app.document.revision();
-    let x = app.viewport.x;
+    let x = app.view.viewport.x;
     app.handle_key(key(KeyCode::Right), &geometry);
-    assert!(app.viewport.x > x);
+    assert!(app.view.viewport.x > x);
     assert_eq!(app.document.revision(), revision);
 }

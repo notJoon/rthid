@@ -1,15 +1,17 @@
 //! Versioned editing snapshots with a manifest committed after immutable pixel files.
 
 use crate::{
-    app::App,
     cells::View,
     document::{Document, ExposureMap, LUMA16_MIDPOINT, Layer},
     settings::{Rotation, Setting, Settings, Template, Templates, validate_name},
     store::FileTemplate,
-    viewport::{Viewport, Zoom},
+    viewport::{PreviewGeometry, Viewport, Zoom},
 };
 use image::{DynamicImage, ImageBuffer, ImageFormat, Luma, RgbaImage};
-use rthid_dither::{dither::PaletteColor, mass::MassOptions};
+use rthid_dither::{
+    dither::PaletteColor,
+    mass::{self, MassOptions},
+};
 use rthid_io::atomic;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -19,40 +21,87 @@ use std::{
     sync::Arc,
 };
 
-/// View controls stored independently of brush and undo state.
+/// User-controlled preview view, mass study options, and viewport state persisted in sessions.
 #[derive(Clone, PartialEq)]
 pub(crate) struct ViewState {
-    view: View,
-    mass_return: View,
-    mass_minimap: bool,
+    /// Active preview mode (`Original`, `Dithered`, or `Mass`).
+    pub(crate) mode: View,
+    /// Preview mode restored when leaving `View::Mass`.
+    pub(crate) mass_return: View,
+    /// Whether the minimap shows the mass study instead of the main view.
+    pub(crate) mass_minimap: bool,
     /// Contour settings for the mass sheet.
     pub(crate) mass: MassOptions,
     /// Explicit ink colors when the sheet uses a fixed palette.
     pub(crate) mass_tones: Option<[PaletteColor; 4]>,
+    /// Preview zoom, minimap visibility, and dot origin.
     pub(crate) viewport: Viewport,
 }
 
-impl ViewState {
-    /// Captures the user controlled preview state.
-    pub(crate) fn capture(app: &App) -> Self {
+impl Default for ViewState {
+    fn default() -> Self {
         Self {
-            view: app.view,
-            mass_return: app.mass_return,
-            mass_minimap: app.mass_minimap,
-            mass: app.mass.clone(),
-            mass_tones: app.mass_tones,
-            viewport: app.viewport,
+            mode: View::Original,
+            mass_return: View::Original,
+            mass_minimap: true,
+            mass: MassOptions::default(),
+            mass_tones: None,
+            viewport: Viewport::default(),
+        }
+    }
+}
+
+impl ViewState {
+    /// Resets per-image navigation and active view while preserving mass study preferences.
+    pub(crate) fn reset_for_new_image(&mut self) {
+        self.viewport = Viewport::default();
+        self.mode = View::Original;
+        self.mass_return = View::Original;
+    }
+
+    /// Toggles between `View::Dithered` and `View::Original`.
+    pub(crate) fn toggle_dithered(&mut self) {
+        self.mode = match self.mode {
+            View::Dithered => View::Original,
+            _ => View::Dithered,
         }
     }
 
-    /// Restores preview controls without changing brush controls.
-    pub(crate) fn restore(self, app: &mut App) {
-        app.view = self.view;
-        app.mass_return = self.mass_return;
-        app.mass_minimap = self.mass_minimap;
-        app.mass = self.mass;
-        app.mass_tones = self.mass_tones;
-        app.viewport = self.viewport;
+    /// Toggles `View::Mass`, remembering the previous mode so leaving restores it.
+    pub(crate) fn toggle_mass(&mut self) {
+        match self.mode {
+            View::Mass => {
+                self.mode = self.mass_return;
+            }
+            _ => {
+                self.mass_return = self.mode;
+                self.mode = View::Mass;
+            }
+        }
+    }
+
+    /// Preview mode to show after a dithering setting changes (keeps `Mass` active).
+    pub(crate) fn edit_mode(&self) -> View {
+        match self.mode {
+            View::Mass => View::Mass,
+            _ => View::Dithered,
+        }
+    }
+
+    /// Whether the current view can show a separate mass minimap.
+    pub(crate) fn mass_map_available(&self, geometry: &PreviewGeometry) -> bool {
+        geometry.minimap.is_some() && self.mode != View::Mass
+    }
+
+    /// Whether the visible minimap uses mass study pixels.
+    pub(crate) fn mass_inset_shown(&self, geometry: &PreviewGeometry) -> bool {
+        self.mass_minimap && self.mass_map_available(geometry)
+    }
+
+    /// Resolves fixed mass study tones or derives four tones from the active palette.
+    pub(crate) fn mass_colors(&self, palette: &[PaletteColor]) -> [PaletteColor; 4] {
+        self.mass_tones
+            .unwrap_or_else(|| mass::tones_from_palette(palette, &self.mass))
     }
 }
 
@@ -163,7 +212,7 @@ struct FileView {
 impl From<&ViewState> for FileView {
     fn from(v: &ViewState) -> Self {
         Self {
-            view: v.view.into(),
+            view: v.mode.into(),
             mass_return: v.mass_return.into(),
             mass_minimap: v.mass_minimap,
             sigma: v.mass.sigma,
@@ -202,7 +251,7 @@ impl FileView {
             _ => return Err(io::Error::other("invalid viewport zoom")),
         };
         Ok(ViewState {
-            view: self.view.into(),
+            mode: self.view.into(),
             mass_return: self.mass_return.into(),
             mass_minimap: self.mass_minimap,
             mass: MassOptions {
@@ -344,6 +393,7 @@ fn resolve(path: &Path) -> io::Result<PathBuf> {
         } else {
             ancestor
         };
+
         match existing.canonicalize() {
             Ok(resolved) => return Ok(resolved.join(path.strip_prefix(ancestor).unwrap())),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -425,17 +475,21 @@ fn read_once(dir: &Path, after_manifest: &mut impl FnMut()) -> io::Result<Sessio
     let path = dir.join("manifest.toml");
     let manifest = read_manifest(&path)?;
     after_manifest();
+
     if manifest.layers.len() > 256 {
         return Err(named(&path, "at most 256 layers are allowed"));
     }
+
     let source_path = child(dir, &manifest.source)?;
     reject_symlink(&source_path)?;
+
     let source = rthid_io::image::load_image(&source_path).map_err(|error| match error {
         image::ImageError::IoError(error) => pixel_error(&source_path, error),
         error => named(&source_path, error),
     })?;
     let (width, height) = source.dimensions();
     let mut layers = Vec::new();
+
     if (width, height) != (manifest.source_width, manifest.source_height)
         || source_hash(&source) != manifest.source_hash
     {
@@ -444,6 +498,7 @@ fn read_once(dir: &Path, after_manifest: &mut impl FnMut()) -> io::Result<Sessio
             "source pixels differ from manifest, the session copy was modified outside rthid, reopen the original image",
         ));
     }
+
     for layer in manifest.layers {
         validate_name(&layer.name, "layer").map_err(|e| named(&path, e))?;
         if layer.name.chars().any(char::is_control) {
@@ -459,15 +514,18 @@ fn read_once(dir: &Path, after_manifest: &mut impl FnMut()) -> io::Result<Sessio
                 ),
                 ImageFormat::Png,
             );
+
             let mut limits = image::Limits::default();
             limits.max_image_width = Some(width);
             limits.max_image_height = Some(height);
             limits.max_alloc = Some(256 * 1024 * 1024);
             reader.limits(limits);
+
             let image = reader.decode().map_err(|e| named(&layer_path, e))?;
             let DynamicImage::ImageLuma16(image) = image else {
                 return Err(named(&layer_path, "expected 16 bit grayscale PNG"));
             };
+
             if image.dimensions() != (width, height) {
                 return Err(named(&layer_path, "layer dimensions differ from source"));
             }
@@ -475,11 +533,13 @@ fn read_once(dir: &Path, after_manifest: &mut impl FnMut()) -> io::Result<Sessio
         } else {
             ExposureMap::new(width, height)
         };
+
         let mut restored = Layer::new(layer.name, width, height);
         restored.visible = layer.visible;
         restored.exposure = exposure;
         layers.push(restored);
     }
+
     let document = Document::from_layers(width, height, layers, manifest.selected)
         .map_err(|e| named(&path, e))?;
     let file = manifest.settings;
@@ -487,11 +547,13 @@ fn read_once(dir: &Path, after_manifest: &mut impl FnMut()) -> io::Result<Sessio
     template.name = "Session".into();
     let mut templates = Templates::default();
     templates.upsert(template).map_err(|e| named(&path, e))?;
+
     let mut settings = templates
         .get(0)
         .unwrap()
         .apply(&Settings::default())
         .map_err(|e| named(&path, e))?;
+
     settings.zoom = Setting::Zoom.snap(f64::from(file.zoom)) as i32;
     settings.pan_x = Setting::PanX.snap(f64::from(file.pan_x)) as i32;
     settings.pan_y = Setting::PanY.snap(f64::from(file.pan_y)) as i32;
@@ -502,10 +564,12 @@ fn read_once(dir: &Path, after_manifest: &mut impl FnMut()) -> io::Result<Sessio
         270 => Rotation::R270,
         _ => return Err(named(&path, "invalid rotation")),
     };
+
     settings.flip = file.flip;
     settings
         .dimensions((width, height))
         .map_err(|e| named(&path, e))?;
+
     let view = manifest.view.into_state().map_err(|e| named(&path, e))?;
     Ok(Session {
         source_path,
@@ -796,7 +860,10 @@ fn cleanup(dir: &Path, manifest: &Manifest) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::{BUSINESS_CARD, Dither, Palette};
+    use crate::{
+        app::App,
+        settings::{BUSINESS_CARD, Dither, Palette},
+    };
     use image::{GrayImage, Rgba};
 
     fn read_err(dir: &Path) -> String {
@@ -903,15 +970,15 @@ mod tests {
         app.settings.tone.black = 0.1;
         app.settings.tone.white = 0.8;
         app.settings.tone.sharpen = 0.5;
-        app.view = View::Mass;
-        app.mass_return = View::Dithered;
-        app.mass_minimap = false;
-        app.mass.sigma = 2.5;
-        app.mass.thresholds = [0.2, 0.6, 0.9];
-        app.mass.invert = true;
-        app.mass.ellipses = false;
-        app.mass_tones = Some(rthid_dither::mass::WARM);
-        app.viewport = Viewport {
+        app.view.mode = View::Mass;
+        app.view.mass_return = View::Dithered;
+        app.view.mass_minimap = false;
+        app.view.mass.sigma = 2.5;
+        app.view.mass.thresholds = [0.2, 0.6, 0.9];
+        app.view.mass.invert = true;
+        app.view.mass.ellipses = false;
+        app.view.mass_tones = Some(rthid_dither::mass::WARM);
+        app.view.viewport = Viewport {
             zoom: Zoom::Out(3),
             x: 11,
             y: 21,
@@ -924,7 +991,7 @@ mod tests {
             source: app.grid_cache.source.clone().unwrap(),
             document: app.document.clone(),
             settings: app.settings.clone(),
-            view: ViewState::capture(&app),
+            view: app.view.clone(),
         }
     }
 

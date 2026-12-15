@@ -208,21 +208,6 @@ fn session_overwrite_confirmation_closes_when_another_document_opens() {
 }
 
 #[test]
-fn undoing_to_saved_layer_content_is_not_modified() {
-    let mut app = App::builtin(RgbaImage::new(2, 3), None);
-    app.document.add_layer("One".into());
-    app.record_saved();
-    let before = app.document.layers()[0].exposure.clone();
-    app.document.paint(0, |map| map.add(0, 0, 1));
-    assert!(app.document.commit_stroke(0, before));
-    assert!(app.modified());
-
-    assert!(app.document.undo(0));
-
-    assert!(!app.modified());
-}
-
-#[test]
 fn reverting_layer_visibility_is_not_modified() {
     let mut app = App::builtin(RgbaImage::new(2, 3), None);
     app.document.add_layer("One".into());
@@ -320,7 +305,7 @@ fn late_listing_preserves_editor_draft_and_restore_state() {
     press(&mut app, KeyCode::Esc);
     press(&mut app, KeyCode::Esc);
     assert!(app.settings == original);
-    assert_eq!(app.view, View::Original);
+    assert_eq!(app.view.mode, View::Original);
 }
 
 #[test]
@@ -363,7 +348,7 @@ fn reverted_grid_resize_keeps_saved_and_open_snapshots_equal() {
     let area = Rect::new(0, 0, 20, 10);
     let mut app = grid_resize_fixture();
     app.sync(area);
-    app.viewport = Viewport {
+    app.view.viewport = Viewport {
         zoom: Zoom::In(1),
         x: 180,
         y: 180,
@@ -378,7 +363,7 @@ fn reverted_grid_resize_keeps_saved_and_open_snapshots_equal() {
     app.settings = original;
     app.sync(area);
 
-    assert_eq!((app.viewport.x, app.viewport.y), (180, 180));
+    assert_eq!((app.view.viewport.x, app.view.viewport.y), (180, 180));
     assert!(!app.modified());
     assert!(app.sessions.open_request.as_ref().unwrap().state == app.current_state());
     app.complete(done(

@@ -179,7 +179,7 @@ fn panel_mouse_toggles_headers_and_leaves_seed_and_numeric_rows_unchanged() {
     app.focus = Focus::Preview;
     render_panel(&app, layout.parameters);
     let geometry = app.geometry(layout.preview);
-    let viewport = (app.viewport.x, app.viewport.y);
+    let viewport = (app.view.viewport.x, app.view.viewport.y);
     click(
         &mut app,
         layout.parameters.x + 2,
@@ -199,6 +199,6 @@ fn panel_mouse_toggles_headers_and_leaves_seed_and_numeric_rows_unchanged() {
     ));
     assert!(app.focus != Focus::Preview);
     assert!(press(&mut app, KeyCode::Right));
-    assert_eq!((app.viewport.x, app.viewport.y), viewport);
+    assert_eq!((app.view.viewport.x, app.view.viewport.y), viewport);
     assert_eq!(app.settings.tone.brightness, 0.05);
 }

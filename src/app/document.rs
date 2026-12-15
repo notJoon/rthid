@@ -2,7 +2,6 @@
 
 use super::App;
 use crate::{
-    cells::View,
     document::{Document, Revision},
     modal::{Effect, Modal},
     session::{self, Session, ViewState},
@@ -369,18 +368,16 @@ impl App {
         self.layers.invalidate();
         self.layers.select(row);
         self.grid_cache.set_source(image);
-        self.viewport = Viewport::default();
+        self.view.reset_for_new_image();
         self.settings.reset_composition();
-        self.viewport_basis = self.current_viewport_basis();
-        self.view = View::Original;
-        self.mass_return = View::Original;
+        self.preview.set_basis(self.current_viewport_basis());
     }
 
     pub(super) fn current_state(&self) -> SavedState {
         SavedState {
             revision: self.document.revision(),
             settings: self.settings.clone(),
-            view: ViewState::capture(self),
+            view: self.view.clone(),
             selected: self.document.selected(),
         }
     }
@@ -416,8 +413,8 @@ impl App {
         self.document = session.document;
         self.layers.select(row);
         self.settings = session.settings;
-        session.view.restore(self);
-        self.viewport_basis = self.current_viewport_basis();
+        self.view = session.view;
+        self.preview.set_basis(self.current_viewport_basis());
         self.sessions.set_dir(dir);
         self.refresh(false);
         self.record_saved();
@@ -485,7 +482,7 @@ impl App {
             source: source_pixels,
             document: self.document.clone(),
             settings: self.settings.clone(),
-            view: ViewState::capture(self),
+            view: self.view.clone(),
         };
         let protect = self.exports.protected_paths();
         self.outbox.push(

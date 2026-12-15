@@ -264,33 +264,20 @@ impl App {
         }
         if let Some(preview_key) = preview_key {
             match preview_key {
-                PreviewKey::ToggleOriginal => {
-                    self.view = if self.view == View::Dithered {
-                        View::Original
-                    } else {
-                        View::Dithered
-                    };
-                }
-                PreviewKey::ToggleMass => {
-                    if self.view == View::Mass {
-                        self.view = self.mass_return;
-                    } else {
-                        self.mass_return = self.view;
-                        self.view = View::Mass;
-                    }
-                }
-                PreviewKey::ToggleLife => self.life.toggle(),
+                PreviewKey::ToggleOriginal => self.view.toggle_dithered(),
+                PreviewKey::ToggleMass => self.view.toggle_mass(),
+                PreviewKey::ToggleLife => self.preview.life.toggle(),
                 PreviewKey::ToggleMinimap => {
-                    self.viewport.hide_minimap = !self.viewport.hide_minimap;
+                    self.view.viewport.hide_minimap = !self.view.viewport.hide_minimap;
                 }
                 PreviewKey::ToggleMinimapMass => {
-                    self.mass_minimap = !self.mass_minimap;
+                    self.view.mass_minimap = !self.view.mass_minimap;
                 }
                 PreviewKey::Zoom(zoom) => {
-                    self.viewport.set_zoom(zoom, geometry);
+                    self.view.viewport.set_zoom(zoom, geometry);
                     self.pointer.clear_preview();
                 }
-                PreviewKey::Pan(dx, dy) => self.viewport.pan(dx, dy, geometry),
+                PreviewKey::Pan(dx, dy) => self.view.viewport.pan(dx, dy, geometry),
             }
             return;
         }
@@ -344,7 +331,7 @@ impl App {
                     return;
                 };
                 let next = self.settings.with_default(setting, &self.library.palettes);
-                self.set_settings_or_notice(next, self.view);
+                self.set_settings_or_notice(next, self.view.mode);
             }
             KeyCode::Left | KeyCode::Char('h') if self.focus == Focus::Parameters => {
                 self.adjust(-1)
@@ -390,7 +377,7 @@ impl App {
             KeyCode::Char('m') => Some(PreviewKey::ToggleMinimap),
             KeyCode::Char('M') => Some(PreviewKey::ToggleMinimapMass),
             KeyCode::Char('0') => Some(PreviewKey::Zoom(Zoom::Fit)),
-            KeyCode::Char('+' | '=' | '-') => Some(PreviewKey::Zoom(self.viewport.zoom.step(
+            KeyCode::Char('+' | '=' | '-') => Some(PreviewKey::Zoom(self.view.viewport.zoom.step(
                 code != KeyCode::Char('-'),
                 geometry.grid,
                 geometry.area,
@@ -432,7 +419,7 @@ impl App {
                 self.set_notice(message);
             }
             Effect::Preview(settings) => {
-                self.set_settings(settings, self.edit_view())?;
+                self.set_settings(settings, self.view.edit_mode())?;
             }
             Effect::Restore { settings, view } => {
                 self.set_settings(settings, view)?;
@@ -440,7 +427,7 @@ impl App {
             Effect::SavePreset { preset, base } => {
                 let settings = base.with_preset(&preset);
                 self.library.commit(Change::UpsertPreset(preset))?;
-                self.set_settings(settings, self.edit_view())?;
+                self.set_settings(settings, self.view.edit_mode())?;
             }
             Effect::RemovePreset(name) => self.library.commit(Change::RemovePreset(name))?,
             Effect::SaveTemplate(name) => {
@@ -465,14 +452,14 @@ impl App {
     fn edit_settings(&mut self, edit: impl FnOnce(&mut Settings)) {
         let mut next = self.settings.clone();
         edit(&mut next);
-        self.set_settings_or_notice(next, self.view);
+        self.set_settings_or_notice(next, self.view.mode);
     }
 
     pub(super) fn set_settings(&mut self, settings: Settings, view: View) -> Result<(), String> {
         settings.dimensions(self.source_size())?;
         self.settings = settings;
-        self.resize_viewports(self.preview_area);
-        self.view = view;
+        self.resize_viewports(self.preview.area());
+        self.view.mode = view;
         Ok(())
     }
 
@@ -482,21 +469,13 @@ impl App {
         }
     }
 
-    fn edit_view(&self) -> View {
-        if self.view == View::Mass {
-            View::Mass
-        } else {
-            View::Dithered
-        }
-    }
-
     // Enter and arrow keys share the preview rule and preserve it for rejected edits.
     // The mass study stays selected because palette edits recolor its tones.
     fn apply_setting(&mut self, setting: Setting, next: Settings) {
         let view = if next != self.settings && setting.shows_dithered() {
-            self.edit_view()
+            self.view.edit_mode()
         } else {
-            self.view
+            self.view.mode
         };
         self.set_settings_or_notice(next, view);
     }

@@ -261,7 +261,7 @@ impl App {
                     &self.document,
                     &self.settings,
                     false,
-                    &self.mass,
+                    &self.view.mass,
                     Some(&tones),
                 );
                 let geometry = self.grid_cache.mass_geometry().ok_or_else(|| {
@@ -273,7 +273,7 @@ impl App {
                     self.grid_cache.grid().unwrap(),
                     geometry,
                     tones.map(|tone| tone.rgb),
-                    &self.mass,
+                    &self.view.mass,
                 ))
             }
             Format::Png | Format::Zip => {
@@ -287,8 +287,13 @@ impl App {
                     .filter(|_| export::uses_original(&self.settings, placement, source))
                     .cloned();
                 if original.is_none() {
-                    self.grid_cache
-                        .refresh(&self.document, &self.settings, true, &self.mass, None);
+                    self.grid_cache.refresh(
+                        &self.document,
+                        &self.settings,
+                        true,
+                        &self.view.mass,
+                        None,
+                    );
                 }
                 export::grid_writer(
                     &self.grid_cache,
