@@ -7,6 +7,7 @@ use crate::{
 };
 use ratatui::layout::Rect;
 use rthid_dither::dither::Mode;
+use rthid_io::io::{Cause as IoCause, IoError, Op as IoOp, Opened, Outcome as IoOutcome};
 
 mod brush;
 mod documents;

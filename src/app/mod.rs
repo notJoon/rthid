@@ -1,5 +1,9 @@
 //! Interactive state and the key and mouse handling that changes it.
 
+mod complete;
+
+pub(crate) use complete::LoadedDocument;
+
 use crate::{
     Format,
     brush::{Brush, BrushRow, Stroke},
@@ -8,7 +12,7 @@ use crate::{
     export::{self, Export, MassExport},
     grid::GridCache,
     life::{Life, Preview},
-    modal::{Ctx, Effect, Modal, Next, Step},
+    modal::{Ctx, Effect, ExportDraft, Modal, Next, Step},
     print::Placement,
     session::{self, Session, ViewState},
     settings::{GROUP_LENS, Setting, Settings, Template},
@@ -26,7 +30,7 @@ use rthid_dither::{
 };
 use rthid_io::{
     dir::Entry,
-    io::{Cause as IoCause, Done, IoError, Job, Op as IoOp, Opened, Outcome as IoOutcome},
+    io::{Done, Job},
 };
 use rthid_widgets::{Confirm, ListPicker, Outcome, Outline, Row};
 use std::{
@@ -126,21 +130,10 @@ struct Notice {
     text: String,
 }
 
-fn io_notice(error: &IoError) -> String {
-    let prefix = match error.op {
-        IoOp::Decode | IoOp::List => "open",
-        IoOp::Encode => "PNG",
-        IoOp::Save => "save",
-    };
-    match &error.cause {
-        IoCause::Stopped => format!("{}: {}: {}", error.op, error.cause, error.path.display()),
-        IoCause::IsSource(path) => format!(
-            "open: source image cannot be overwritten: {}",
-            path.display()
-        ),
-        // Session errors already end with their most specific path.
-        IoCause::Io(cause) if session::error_has_path(cause) => format!("{prefix}: {cause}"),
-        cause => format!("{prefix}: {cause}: {}", error.path.display()),
+impl Notice {
+    fn matches_export(&self, path: &Path, status: Option<&str>) -> bool {
+        matches!(&self.source, Source::Export(dest) if dest == path)
+            && status == Some(self.text.as_str())
     }
 }
 
@@ -750,146 +743,7 @@ impl App {
 
     /// Applies a finished job and reports whether the display changed.
     pub fn complete(&mut self, done: Done) -> bool {
-        let mut changed = false;
-        let mut edited_during_open = false;
-        // Dialog that asked for the result. Listings always come from one.
-        let mut requester = Some(done.tag);
-        let opened = matches!(done.outcome, IoOutcome::Opened(_) | IoOutcome::Loaded(_));
-        if matches!(done.outcome, IoOutcome::Listed(_)) && self.dialog() != Some(done.tag) {
-            return false;
-        }
-        if opened {
-            let Some(request) = self
-                .open_request
-                .take_if(|request| request.token == done.tag)
-            else {
-                return false;
-            };
-            edited_during_open = request.state != self.current_state();
-            requester = request.dialog;
-            changed = true;
-        }
-        match done.outcome {
-            IoOutcome::Saved(result) => {
-                let Some(index) = self.saving.iter().position(|save| save.token == done.tag) else {
-                    return false;
-                };
-                let save = self.saving.remove(index);
-                match result {
-                    Ok(dir)
-                        if self.document.id() == save.document && save.token > self.saved_token =>
-                    {
-                        self.saved_token = save.token;
-                        self.save_uncertain = false;
-                        self.session = Some(dir.clone());
-                        self.saved = Some(save.state);
-                        self.set_notice(format!(
-                            "saved {}",
-                            dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy()
-                        ));
-                    }
-                    Ok(_) => return false,
-                    Err(error) => {
-                        if save.superseded && self.document.id() == save.document {
-                            self.save_uncertain = true;
-                        }
-                        self.set_notice(io_notice(&error));
-                    }
-                }
-                changed = true;
-            }
-            outcome @ (IoOutcome::Loaded(Ok(_)) | IoOutcome::Opened(Ok(Opened::Image { .. }))) => {
-                if requester.is_some() && requester == self.dialog() {
-                    self.modal = None;
-                }
-                if edited_during_open {
-                    self.confirm(
-                        Confirm::new("Discard unsaved changes?")
-                            .detail("Edits made while loading will be lost.")
-                            .yes_label("discard changes"),
-                        Effect::OpenLoaded(Box::new(outcome)),
-                    );
-                } else {
-                    self.replace_open(outcome);
-                }
-                changed = true;
-            }
-            IoOutcome::Opened(Ok(Opened::Dir(listing))) | IoOutcome::Listed(Ok(listing)) => {
-                if requester.is_none() && self.modal.is_none() {
-                    self.open_dialog(listing.dir.clone());
-                }
-                // Opens without a dialog fill whichever dialog is open.
-                let routed = match requester {
-                    Some(generation) => self.dialog() == Some(generation),
-                    None => self.dialog().is_some(),
-                };
-                if routed {
-                    if opened {
-                        self.route_listing(listing.dir, listing.entries);
-                    } else {
-                        self.set_listing(listing.dir, listing.entries);
-                    }
-                    changed = true;
-                }
-            }
-            IoOutcome::Exported(result) => {
-                let path = result
-                    .as_ref()
-                    .map_or_else(|error| &error.path, |path| path);
-                if done.tag != export::COMPANION_TAG {
-                    return self.set_notice(match &result {
-                        Ok(path) => format!("exported {}", path.display()),
-                        Err(error) => format!("export: {}: {}", error.cause, path.display()),
-                    });
-                }
-                if self
-                    .export
-                    .as_ref()
-                    .is_some_and(|png| png.path() != path && png.paths().contains(path))
-                {
-                    return false;
-                }
-                let mut export_error = None;
-                let exports = self.export.as_mut().map(Export::state_mut);
-                let mass = self.mass_export.as_mut().map(MassExport::state_mut);
-                for export in exports.into_iter().chain(mass).filter(|e| e.path() == path) {
-                    let clear_notice = result.is_ok()
-                        && export.status().is_some_and(|status| {
-                            self.notice.as_ref().is_some_and(|notice| {
-                                matches!(&notice.source, Source::Export(destination) if destination == path) && notice.text == status
-                            })
-                        });
-                    changed |= export.complete(result.as_ref().map(|_| ()));
-                    if clear_notice {
-                        self.notice = None;
-                        changed = true;
-                    }
-                    export_error = export.status().map(ToOwned::to_owned);
-                }
-                if let Err(error) = result {
-                    changed |= self.report_notice(Notice {
-                        source: Source::Export(error.path.clone()),
-                        text: export_error.unwrap_or_else(|| io_notice(&error)),
-                    });
-                }
-            }
-            IoOutcome::Updated(result) => {
-                let Some(()) = self.library.complete(done.tag, result, Instant::now()) else {
-                    return false;
-                };
-                // A failure or a newly blocked save shows through the persistent fallback.
-                if self.library.notice().is_some() {
-                    self.notice = None;
-                }
-                changed = true;
-            }
-            IoOutcome::Opened(Err(error))
-            | IoOutcome::Listed(Err(error))
-            | IoOutcome::Loaded(Err(error)) => {
-                changed |= self.set_notice(io_notice(&error));
-            }
-        }
-        changed
+        complete::Completion::from(done).apply(self)
     }
 
     fn next_token(&mut self) -> u64 {
@@ -928,23 +782,6 @@ impl App {
             );
         } else {
             self.start_open(path, dir);
-        }
-    }
-
-    fn replace_open(&mut self, outcome: IoOutcome) {
-        match outcome {
-            IoOutcome::Loaded(Ok(output)) => match output.downcast::<session::LoadedSession>() {
-                Ok((path, session)) => self.open_session(path, session),
-                Err(error) => {
-                    self.set_notice(io_notice(&error));
-                }
-            },
-            IoOutcome::Opened(Ok(Opened::Image {
-                path,
-                image,
-                original,
-            })) => self.open_image(path, image, original),
-            _ => unreachable!("only successful document loads can be accepted"),
         }
     }
 
@@ -992,9 +829,17 @@ impl App {
         matches!(&self.modal, Some(Modal::OpenFile(picker)) if picker.export.is_some())
     }
 
+    fn export_draft_mut(&mut self) -> Option<&mut ExportDraft> {
+        match &mut self.modal {
+            Some(Modal::OpenFile(picker)) => picker.export.as_mut(),
+            _ => None,
+        }
+    }
+
     fn request_list(&mut self, path: PathBuf) {
         let tag = self.dialog().unwrap_or(0);
-        let job = if self.is_export_picker() {
+        let job = if let Some(draft) = self.export_draft_mut() {
+            draft.requested_dir = Some(path.clone());
             Job::ListExports(path)
         } else {
             Job::List(path)
@@ -2034,7 +1879,7 @@ impl App {
                 }
             }
             Effect::OpenConfirmed(path, dir) => self.start_open(path, dir),
-            Effect::OpenLoaded(outcome) => self.replace_open(*outcome),
+            Effect::OpenLoaded(loaded) => loaded.apply(self),
             Effect::SaveSession { dir } => self.save_session(dir),
             Effect::Export { path, format, dpi } => self.write_export(path, format, dpi, false)?,
             Effect::OverwriteExport(path, format, dpi) => {

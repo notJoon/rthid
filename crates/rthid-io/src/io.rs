@@ -49,7 +49,7 @@ pub trait Edit: Send {
     fn apply(&self, text: Option<String>) -> io::Result<String>;
 }
 
-/// Owned filesystem work for the shared thread.
+/// Owned filesystem work for the background workers.
 ///
 /// [`IO::submit`] replaces queued work of the same variant. Export and Save coalesce per path.
 pub enum Job {
@@ -109,9 +109,6 @@ pub enum Job {
         #[allow(clippy::type_complexity)]
         read: Box<dyn FnOnce(&Path) -> io::Result<Box<dyn Any + Send>> + Send>,
     },
-    /// Trigger a panic to verify worker recovery.
-    #[cfg(test)]
-    Panic(PathBuf),
     /// Hold the worker so tests can queue work deterministically.
     #[cfg(test)]
     Pause(Sender<()>, Receiver<()>),
@@ -141,15 +138,13 @@ impl Job {
             Self::Save { .. } => Kind::Save,
             Self::Load { .. } => Kind::Load,
             #[cfg(test)]
-            Self::Panic(_) => Kind::Open,
-            #[cfg(test)]
             Self::Pause(..) => Kind::List,
         }
     }
 
     // TODO: Kind, op and path are derived again in `Done`, `Pending` and `failure`. Store them as
     //       explicit `Done` fields with `execute` returning the resolved path, and move the test
-    //       only Panic and Pause jobs behind an injected executor.
+    //       only Pause job behind an injected executor.
     fn context(&self) -> (Op, PathBuf) {
         match self {
             Self::Open { path, .. } => (Op::Decode, path.clone()),
@@ -158,8 +153,6 @@ impl Job {
             Self::Update { path, .. } => (Op::Save, path.clone()),
             Self::Save { dir, .. } => (Op::Save, dir.clone()),
             Self::Load { path, .. } => (Op::Decode, path.clone()),
-            #[cfg(test)]
-            Self::Panic(path) => (Op::Decode, path.clone()),
             #[cfg(test)]
             Self::Pause(..) => (Op::List, PathBuf::new()),
         }
@@ -434,7 +427,7 @@ impl Pending {
     }
 }
 
-/// Thread name for process panic hooks that need to recognize the IO worker.
+/// Shared name for process panic hooks that need to recognize either IO worker.
 pub const WORKER_NAME: &str = "rthid-io";
 
 /// Longest wait for the worker when the queue shuts down.
@@ -460,9 +453,9 @@ struct Queue {
     ready: Condvar,
 }
 
-/// One filesystem thread with an independent newest result for each work kind.
+/// A dedicated export thread and a general filesystem thread, with latest-only results.
 ///
-/// Open, Load, List and Update each have one queued slot. Export and Save have slots per path.
+/// Open, Load, List (including ListExports) and Update each have one queued slot. Export and Save have slots per path.
 /// A submission replaces queued work in its slot, and [`Self::poll`] discards superseded results.
 /// Work already running may still complete its filesystem changes.
 ///
@@ -473,12 +466,17 @@ struct Queue {
 /// save any that remain with [`crate::atomic::update`] after `finish`.
 #[allow(clippy::upper_case_acronyms)]
 pub struct IO {
+    general: Worker,
+    export: Worker,
+    next_id: u64,
+}
+
+struct Worker {
     jobs: Arc<Queue>,
     results: Receiver<Done>,
     local: VecDeque<Done>,
     pending: [Option<Pending>; 6],
     export_pending: Vec<Pending>,
-    next_id: u64,
     stopping: Arc<AtomicBool>,
     abandoned: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -496,11 +494,97 @@ const KINDS: [Kind; 6] = [
 ];
 
 impl IO {
-    /// Starts the worker. `home` expands `~` in Open paths without reading the environment.
+    /// Starts both workers. `home` expands `~` in Open paths without reading the environment.
     ///
     /// # Errors
-    /// Returns an error if the worker thread cannot be started.
+    /// Returns an error if either worker thread cannot be started.
     pub fn new(home: Option<PathBuf>) -> io::Result<Self> {
+        let mut general = Worker::new(home)?;
+        match Worker::new(None) {
+            Ok(export) => Ok(Self {
+                general,
+                export,
+                next_id: 0,
+            }),
+            Err(error) => {
+                general.stop();
+                general.join_until(Instant::now() + SHUTDOWN_WAIT);
+                Err(error)
+            }
+        }
+    }
+
+    /// Queues work without waiting. The result echoes `tag` so callers can tell who asked for it.
+    ///
+    /// Replaces queued work of the same kind. Export and Save replace only the same destination.
+    /// Open and Load do not supersede each other, so callers must match tags across both.
+    /// Superseded jobs have no result; already running work is not cancelled, but its result is
+    /// discarded if superseded. Update jobs must carry all unsaved changes.
+    pub fn submit(&mut self, job: Job, tag: u64) {
+        self.enqueue(job, tag);
+    }
+
+    // Returns the id, which increases across kinds.
+    fn enqueue(&mut self, mut job: Job, tag: u64) -> u64 {
+        if let Job::Open { protect, .. } = &mut job {
+            protect.extend(
+                self.export
+                    .export_pending
+                    .iter()
+                    .map(|pending| pending.path.clone()),
+            );
+        }
+        self.next_id += 1;
+        let worker = if job.kind() == Kind::Export {
+            &mut self.export
+        } else {
+            &mut self.general
+        };
+        worker.enqueue(self.next_id, job, tag);
+        self.next_id
+    }
+
+    /// Returns a newest result once, discarding completions replaced by later submissions.
+    pub fn poll(&mut self) -> Option<Done> {
+        self.general.poll().or_else(|| self.export.poll())
+    }
+
+    /// Whether either worker has a newest result outstanding.
+    pub fn busy(&self) -> bool {
+        self.general.busy() || self.export.busy()
+    }
+
+    /// Skips queued reads and updates and waits up to five seconds for queued exports and snapshots.
+    /// Returns available results and detaches a worker still running at the deadline.
+    ///
+    /// Queued jobs may be skipped at shutdown. Collect reads with [`Self::poll`] before
+    /// calling `finish`. A running operation may finish during the wait. Skipped jobs return
+    /// [`Cause::Stopped`]. Jobs still pending at the deadline return [`Cause::TimedOut`].
+    /// A timeout does not cancel an operation already running. Inspect matching Update results,
+    /// then synchronously save remaining unsaved changes with [`crate::atomic::update`].
+    /// Update jobs still require the caller to save unconfirmed configuration changes.
+    pub fn finish(self) -> Vec<Done> {
+        self.finish_timeout(SHUTDOWN_WAIT)
+    }
+
+    fn finish_timeout(mut self, timeout: Duration) -> Vec<Done> {
+        self.stop_timeout(timeout);
+        let mut done = self.general.drain();
+        done.extend(self.export.drain());
+        done
+    }
+
+    fn stop_timeout(&mut self, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        self.general.stop();
+        self.export.stop();
+        self.general.join_until(deadline);
+        self.export.join_until(deadline);
+    }
+}
+
+impl Worker {
+    fn new(home: Option<PathBuf>) -> io::Result<Self> {
         let jobs = Arc::new(Queue {
             queued: Mutex::new(Queued {
                 slots: [None, None, None, None, None, None],
@@ -527,7 +611,6 @@ impl IO {
             local: VecDeque::new(),
             pending: [None, None, None, None, None, None],
             export_pending: Vec::new(),
-            next_id: 0,
             stopping,
             abandoned,
             thread: Some(thread),
@@ -535,20 +618,7 @@ impl IO {
         })
     }
 
-    /// Queues work without waiting. The result echoes `tag` so callers can tell who asked for it.
-    ///
-    /// Replaces queued work of the same kind. Export and Save replace only the same destination.
-    /// Open and Load do not supersede each other, so callers must match tags across both.
-    /// Superseded jobs have no result; already running work is not cancelled, but its result is
-    /// discarded if superseded. Update jobs must carry all unsaved changes.
-    pub fn submit(&mut self, job: Job, tag: u64) {
-        self.enqueue(job, tag);
-    }
-
-    // Returns the id, which increases across kinds.
-    fn enqueue(&mut self, job: Job, tag: u64) -> u64 {
-        self.next_id += 1;
-        let id = self.next_id;
+    fn enqueue(&mut self, id: u64, job: Job, tag: u64) {
         let kind = job.kind();
         let (op, path) = job.context();
         let pending = Pending {
@@ -596,11 +666,10 @@ impl IO {
             }
             self.jobs.ready.notify_one();
         }
-        id
     }
 
     /// Returns a newest result once, discarding completions replaced by later submissions.
-    pub fn poll(&mut self) -> Option<Done> {
+    fn poll(&mut self) -> Option<Done> {
         loop {
             let done = if let Some(done) = self.local.pop_front() {
                 done
@@ -608,6 +677,11 @@ impl IO {
                 match self.results.try_recv() {
                     Ok(done) => done,
                     Err(mpsc::TryRecvError::Empty) => return None,
+                    Err(mpsc::TryRecvError::Disconnected)
+                        if self.abandoned.load(Ordering::SeqCst) =>
+                    {
+                        return None;
+                    }
                     Err(mpsc::TryRecvError::Disconnected) => {
                         let regular = KINDS.into_iter().find_map(|kind| {
                             self.pending[kind as usize]
@@ -646,25 +720,11 @@ impl IO {
     }
 
     /// Whether the newest id of any kind has not yet been polled.
-    pub fn busy(&self) -> bool {
+    fn busy(&self) -> bool {
         self.pending.iter().any(Option::is_some) || !self.export_pending.is_empty()
     }
 
-    /// Skips queued reads and updates and waits up to five seconds for queued exports and snapshots.
-    /// Returns available results and detaches a worker still running at the deadline.
-    ///
-    /// Queued jobs may be skipped at shutdown. Collect reads with [`Self::poll`] before
-    /// calling `finish`. A running operation may finish during the wait. Skipped jobs return
-    /// [`Cause::Stopped`]. Jobs still pending at the deadline return [`Cause::TimedOut`].
-    /// A timeout does not cancel an operation already running. Inspect matching Update results,
-    /// then synchronously save remaining unsaved changes with [`crate::atomic::update`].
-    /// Update jobs still require the caller to save unconfirmed configuration changes.
-    pub fn finish(self) -> Vec<Done> {
-        self.finish_timeout(SHUTDOWN_WAIT)
-    }
-
-    fn finish_timeout(mut self, timeout: Duration) -> Vec<Done> {
-        self.stop_timeout(timeout);
+    fn drain(&mut self) -> Vec<Done> {
         let mut done: Vec<_> = std::iter::from_fn(|| self.poll()).collect();
         for kind in KINDS {
             if let Some(pending) = self.pending[kind as usize].take() {
@@ -679,19 +739,27 @@ impl IO {
         done
     }
 
-    fn stop_timeout(&mut self, timeout: Duration) {
+    fn stop(&self) {
         self.stopping.store(true, Ordering::SeqCst);
         // Hold the mutex while notifying so an idle worker cannot miss shutdown.
         let slots = self.jobs.queued.lock().unwrap();
         self.jobs.ready.notify_one();
         drop(slots);
+    }
+
+    fn join_until(&mut self, deadline: Instant) {
         // A worker still running at the deadline is detached.
         if let Some(thread) = self.thread.take() {
-            match self.exited.recv_timeout(timeout) {
+            match self
+                .exited
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            {
                 Err(RecvTimeoutError::Disconnected) => {
                     let _ = thread.join();
                 }
-                Err(RecvTimeoutError::Timeout) => self.abandoned.store(true, Ordering::SeqCst),
+                Err(RecvTimeoutError::Timeout) => {
+                    self.abandoned.store(true, Ordering::SeqCst);
+                }
                 Ok(()) => {}
             }
         }
@@ -729,8 +797,6 @@ fn failure(
     }
 }
 
-// TODO: One thread runs every kind, so a listing or open waits behind a running export.
-//       Give each kind its own thread on the same slots, or at least split Export off.
 fn run(
     queued: Arc<Queue>,
     finished: Sender<Done>,
@@ -870,8 +936,6 @@ fn execute(
             })))
         }
         #[cfg(test)]
-        Job::Panic(_) => panic!("test job panicked"),
-        #[cfg(test)]
         Job::Pause(entered, resume) => {
             entered.send(()).unwrap();
             resume.recv().unwrap();
@@ -912,6 +976,25 @@ mod tests {
         resume
     }
 
+    fn pause_export(worker: &mut IO, path: PathBuf) -> Sender<()> {
+        let (entered, started) = mpsc::channel();
+        let (resume, paused) = mpsc::channel();
+        worker.submit(
+            Job::Export {
+                path,
+                overwrite: true,
+                write: Box::new(move |_| {
+                    entered.send(()).unwrap();
+                    paused.recv_timeout(Duration::from_secs(5)).unwrap();
+                    Ok(())
+                }),
+            },
+            0,
+        );
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        resume
+    }
+
     fn open(path: PathBuf) -> Job {
         Job::Open {
             path,
@@ -947,7 +1030,7 @@ mod tests {
             },
             13,
         );
-        assert_eq!(worker.jobs.queued.lock().unwrap().exports.len(), 2);
+        assert_eq!(worker.general.jobs.queued.lock().unwrap().exports.len(), 2);
         resume.send(()).unwrap();
         let results = worker.finish();
         assert!(
@@ -979,56 +1062,37 @@ mod tests {
     }
 
     #[test]
-    fn loads_keep_only_the_newest_value() {
-        let mut worker = IO::new(None).unwrap();
-        let resume = pause(&mut worker);
-        for value in 1..=3u64 {
-            worker.submit(
-                Job::load(PathBuf::from(format!("read-{value}")), move |_| Ok(value)),
-                value,
-            );
-        }
-        resume.send(()).unwrap();
-        assert_eq!(wait(&mut worker).kind(), Kind::List);
-        let done = wait(&mut worker);
-        assert_eq!(done.tag, 3);
-        assert_eq!(done.path(), Path::new("read-3"));
-        let Outcome::Loaded(Ok(output)) = done.outcome else {
-            panic!("expected reader output")
-        };
-        assert_eq!(
-            output.downcast::<u64>().unwrap(),
-            (PathBuf::from("read-3"), 3)
-        );
-        assert!(!worker.busy());
-    }
-
-    #[test]
-    fn running_load_results_are_discarded_when_superseded() {
+    fn loads_replace_queued_reads_and_discard_superseded_results() {
         let mut worker = IO::new(None).unwrap();
         let (entered, started) = mpsc::channel();
         let (resume, paused) = mpsc::channel();
         worker.submit(
-            Job::Load {
-                path: "old".into(),
-                read: Box::new(move |_| {
-                    entered.send(()).unwrap();
-                    paused.recv().unwrap();
-                    Ok(Box::new(1u64))
-                }),
-            },
+            Job::load("running".into(), move |_| {
+                entered.send(()).unwrap();
+                paused.recv().unwrap();
+                Ok(1u64)
+            }),
             1,
         );
         started.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (called, obsolete) = mpsc::channel();
         worker.submit(
-            Job::Load {
-                path: "new".into(),
-                read: Box::new(|_| Ok(Box::new(2u64))),
-            },
+            Job::load("queued".into(), move |_| {
+                called.send(()).unwrap();
+                Ok(2u64)
+            }),
             2,
         );
+        worker.submit(Job::load("latest".into(), |_| Ok(3u64)), 3);
         resume.send(()).unwrap();
-        assert_eq!(wait(&mut worker).tag, 2);
+
+        let done = wait(&mut worker);
+        assert_eq!(done.tag, 3);
+        let Outcome::Loaded(Ok(output)) = done.outcome else {
+            panic!("expected reader output")
+        };
+        assert_eq!(output.downcast::<u64>().unwrap(), ("latest".into(), 3));
+        assert_eq!(obsolete.try_recv(), Err(mpsc::TryRecvError::Disconnected));
         assert!(!worker.busy());
     }
 
@@ -1120,54 +1184,130 @@ mod tests {
     }
 
     #[test]
-    fn exports_to_the_same_path_coalesce() {
+    fn open_protects_an_outstanding_export_until_its_result_is_collected() {
         let dir = tempfile::tempdir().unwrap();
-        let mut worker = IO::new(None).unwrap();
-        let resume = pause(&mut worker);
-        let mut last = 0;
-        for n in 0..100 {
-            last = worker.enqueue(export(dir.path().join("preview.png"), n == 99), 0);
-        }
-        assert!(worker.busy());
-        assert_eq!(worker.jobs.queued.lock().unwrap().exports.len(), 1);
+        let path = dir.path().join("old.png");
+        RgbaImage::new(1, 1).save(&path).unwrap();
+        let mut io = IO::new(None).unwrap();
+        let resume = pause_export(&mut io, path.clone());
+        io.submit(
+            Job::Open {
+                path: "old.png".into(),
+                dir: Some(dir.path().into()),
+                protect: vec![dir.path().join("new.png")],
+            },
+            0,
+        );
+        assert!(
+            matches!(wait(&mut io).outcome, Outcome::Opened(Err(IoError {
+            cause: Cause::IsSource(source), ..
+        })) if source == path)
+        );
         resume.send(()).unwrap();
-        let paused = wait(&mut worker);
-        assert_eq!(paused.kind(), Kind::List);
-        let done = wait(&mut worker);
-        assert_eq!(done.id, last);
-        assert_eq!(done.kind(), Kind::Export);
-        assert_eq!(done.op().to_string(), "encode");
-        assert!(done.elapsed > Duration::ZERO);
-        let path = done.path().to_path_buf();
-        assert!(matches!(done.outcome, Outcome::Exported(Ok(_))));
-        assert_eq!(std::fs::read(path).unwrap(), [1]);
-        assert!(!worker.busy());
-        assert!(worker.poll().is_none());
-        assert!(worker.finish().is_empty());
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert!(matches!(wait(&mut io).outcome, Outcome::Exported(Ok(_))));
+        RgbaImage::new(1, 1).save(&path).unwrap();
+        io.submit(open(path), 0);
+        assert!(matches!(
+            wait(&mut io).outcome,
+            Outcome::Opened(Ok(Opened::Image { .. }))
+        ));
     }
 
     #[test]
-    fn exports_to_different_paths_both_complete() {
+    fn blocked_export_allows_list_open_and_update() {
         let dir = tempfile::tempdir().unwrap();
         let mut worker = IO::new(None).unwrap();
-        let resume = pause(&mut worker);
+        let resume = pause_export(&mut worker, dir.path().join("blocked"));
+        worker.submit(Job::List(dir.path().into()), 0);
+        worker.submit(open(dir.path().into()), 0);
+        worker.submit(
+            Job::Update {
+                path: dir.path().join("config"),
+                wait: Duration::ZERO,
+                edit: Box::new(Append("saved")),
+            },
+            0,
+        );
+        assert!(matches!(wait(&mut worker).outcome, Outcome::Listed(Ok(_))));
+        assert!(matches!(wait(&mut worker).outcome, Outcome::Opened(Ok(_))));
+        assert!(matches!(wait(&mut worker).outcome, Outcome::Updated(Ok(_))));
+        resume.send(()).unwrap();
+        assert!(matches!(
+            wait(&mut worker).outcome,
+            Outcome::Exported(Ok(_))
+        ));
+    }
+
+    #[test]
+    fn export_panic_reports_error_and_next_export_succeeds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("output");
+        let mut worker = IO::new(None).unwrap();
+        worker.submit(
+            Job::Export {
+                path: path.clone(),
+                overwrite: true,
+                write: Box::new(|_| panic!("encoder panic")),
+            },
+            0,
+        );
+        assert!(
+            matches!(wait(&mut worker).outcome, Outcome::Exported(Err(IoError {cause: Cause::Panicked(message), ..})) if message == "encoder panic")
+        );
+        worker.submit(export(path, true), 0);
+        assert!(matches!(
+            wait(&mut worker).outcome,
+            Outcome::Exported(Ok(_))
+        ));
+    }
+
+    #[test]
+    fn blocked_workers_share_one_shutdown_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut worker = IO::new(None).unwrap();
+        let general = pause(&mut worker);
+        let export = pause_export(&mut worker, dir.path().join("blocked"));
+        let started = Instant::now();
+        let done = worker.finish_timeout(Duration::from_millis(400));
+        assert!(started.elapsed() < Duration::from_millis(750));
+        assert_eq!(done.len(), 2);
+        general.send(()).unwrap();
+        export.send(()).unwrap();
+    }
+
+    #[test]
+    fn exports_replace_only_the_same_destination_and_run_in_submission_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut worker = IO::new(None).unwrap();
         let first = dir.path().join("preview.png");
         let second = dir.path().join("mass.svg");
-        worker.enqueue(export(first.clone(), false), 0);
-        worker.enqueue(export(second.clone(), true), 0);
+        worker.submit(export(first.clone(), false), 1);
+        let resume = pause_export(&mut worker, dir.path().join("blocked"));
+        let obsolete = dir.path().join("obsolete");
+        let marker = obsolete.clone();
+        worker.submit(
+            Job::Export {
+                path: first.clone(),
+                overwrite: true,
+                write: Box::new(move |_| std::fs::write(marker, [])),
+            },
+            2,
+        );
+        worker.submit(export(second.clone(), false), 3);
+        worker.submit(export(first.clone(), true), 4);
+
+        // Job 1 has finished. Job 2 was replaced while the export worker was blocked.
+        assert!(worker.poll().is_none());
         resume.send(()).unwrap();
-        assert_eq!(wait(&mut worker).kind(), Kind::List);
-        assert!(matches!(
-            wait(&mut worker).outcome,
-            Outcome::Exported(Ok(_))
-        ));
-        assert!(matches!(
-            wait(&mut worker).outcome,
-            Outcome::Exported(Ok(_))
-        ));
-        assert_eq!(std::fs::read(first).unwrap(), [0]);
-        assert_eq!(std::fs::read(second).unwrap(), [1]);
+        for tag in [0, 3, 4] {
+            let done = wait(&mut worker);
+            assert_eq!(done.tag, tag);
+            assert!(matches!(done.outcome, Outcome::Exported(Ok(_))));
+        }
+        assert!(!obsolete.exists(), "superseded encoder ran");
+        assert_eq!(std::fs::read(first).unwrap(), [1]);
+        assert_eq!(std::fs::read(second).unwrap(), [0]);
+        assert!(!worker.busy());
     }
 
     struct Append(&'static str);
@@ -1227,12 +1367,16 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let first = dir.path().join("first");
             let latest = if different_paths {
-                dir.path().join("latest")
+                dir.path().join("nested/latest")
             } else {
                 first.clone()
             };
             std::fs::write(&first, "base:").unwrap();
-            std::fs::write(&latest, "base:").unwrap();
+            let expected = if different_paths {
+                "first+second"
+            } else {
+                "base:first+second"
+            };
             let mut worker = IO::new(None).unwrap();
             let resume = pause(&mut worker);
             for (path, snapshot, tag) in [
@@ -1252,10 +1396,10 @@ mod tests {
             assert_eq!(wait(&mut worker).kind(), Kind::List);
             let done = wait(&mut worker);
             assert_eq!((done.tag, done.path()), (2, latest.as_path()));
-            assert_eq!(
-                std::fs::read_to_string(&latest).unwrap(),
-                "base:first+second"
+            assert!(
+                matches!(done.outcome, Outcome::Updated(Ok(updated)) if updated.text == expected)
             );
+            assert_eq!(std::fs::read_to_string(&latest).unwrap(), expected);
             if different_paths {
                 assert_eq!(std::fs::read_to_string(&first).unwrap(), "base:");
             }
@@ -1265,25 +1409,10 @@ mod tests {
     }
 
     #[test]
-    fn updates_coalesce_and_return_the_stored_text() {
+    fn rejected_update_preserves_stored_text() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("nested/config");
-        let update = |edit: &'static str| Job::Update {
-            path: path.clone(),
-            wait: Duration::from_secs(1),
-            edit: Box::new(Append(edit)),
-        };
+        let path = dir.path().join("config");
         let mut worker = IO::new(None).unwrap();
-        let resume = pause(&mut worker);
-        worker.enqueue(update("old"), 1);
-        let latest = worker.enqueue(update("new"), 2);
-        resume.send(()).unwrap();
-        assert_eq!(wait(&mut worker).kind(), Kind::List);
-        let done = wait(&mut worker);
-        assert_eq!((done.id, done.tag), (latest, 2));
-        assert_eq!((done.op(), done.path()), (Op::Save, path.as_path()));
-        assert!(matches!(&done.outcome, Outcome::Updated(Ok(updated)) if updated.text == "new"));
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
         std::fs::write(&path, "version = [").unwrap();
         worker.enqueue(
             Job::Update {
@@ -1355,40 +1484,27 @@ mod tests {
     }
 
     #[test]
-    fn panic_is_reported_and_the_thread_runs_the_next_job() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut worker = IO::new(None).unwrap();
-        let id = worker.enqueue(Job::Panic(dir.path().join("panic")), 0);
-        let done = wait(&mut worker);
-        assert_eq!(done.id, id);
-        assert!(matches!(done.outcome, Outcome::Opened(Err(IoError {
-            cause: Cause::Panicked(message), ..
-        })) if message == "test job panicked"));
-        let id = worker.enqueue(Job::List(dir.path().to_path_buf()), 0);
-        let done = wait(&mut worker);
-        assert_eq!(done.id, id);
-        assert!(matches!(done.outcome, Outcome::Listed(Ok(_))));
-    }
-
-    #[test]
     fn finish_skips_queued_reads_and_flushes_each_newest_export() {
         let dir = tempfile::tempdir().unwrap();
         let mut worker = IO::new(None).unwrap();
         let resume = pause(&mut worker);
+        let resume_export = pause_export(&mut worker, dir.path().join("final.png"));
         let opened = worker.enqueue(open(dir.path().to_path_buf()), 0);
         let listed = worker.enqueue(Job::List(dir.path().to_path_buf()), 0);
         let first = worker.enqueue(export(dir.path().join("old.png"), false), 0);
         let exported = worker.enqueue(export(dir.path().join("final.png"), true), 0);
-        let stopping = Arc::clone(&worker.stopping);
+        let stopping = Arc::clone(&worker.general.stopping);
         let release = thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(5);
             while !stopping.load(Ordering::SeqCst) {
                 assert!(Instant::now() < deadline, "finish did not stop reads");
                 thread::sleep(Duration::from_millis(2));
             }
+            resume_export.send(()).unwrap();
             resume.send(()).unwrap();
         });
-        let done = worker.finish();
+        let mut done = worker.finish();
+        done.sort_by_key(|d| d.id);
         release.join().unwrap();
         assert_eq!(
             done.iter().map(|done| done.id).collect::<Vec<_>>(),
@@ -1415,20 +1531,11 @@ mod tests {
     }
 
     #[test]
-    fn stale_results_are_discarded_and_a_stopped_thread_still_returns_ids() {
+    fn submissions_after_shutdown_return_stopped_with_their_ids() {
         let dir = tempfile::tempdir().unwrap();
         let mut worker = IO::new(None).unwrap();
-        let path = dir.path().join("preview.png");
-        worker.enqueue(export(path.clone(), false), 0);
-        let resume = pause(&mut worker);
-        let latest = worker.enqueue(export(path, true), 0);
-        // The earlier Export completed before Pause began and must still be discarded.
-        assert!(worker.poll().is_none());
-        resume.send(()).unwrap();
-        assert_eq!(wait(&mut worker).kind(), Kind::List);
-        assert_eq!(wait(&mut worker).id, latest);
         worker.stop_timeout(SHUTDOWN_WAIT);
-        assert!(!worker.abandoned.load(Ordering::SeqCst));
+        assert!(!worker.general.abandoned.load(Ordering::SeqCst));
         for _ in 0..2 {
             let id = worker.enqueue(open(dir.path().to_path_buf()), 3);
             assert!(worker.busy());
@@ -1446,27 +1553,30 @@ mod tests {
     }
 
     #[test]
-    fn failed_join_returns_stopped_for_outstanding_ids() {
+    fn general_worker_panic_recovers_pending_ids_while_exports_continue() {
         let mut worker = IO::new(None).unwrap();
-        worker.stop_timeout(SHUTDOWN_WAIT);
+        worker.general.stop();
+        worker.general.join_until(Instant::now() + SHUTDOWN_WAIT);
         let (finished, results) = mpsc::channel();
         let (release, paused) = mpsc::channel();
-        let (alive, exited) = mpsc::channel::<()>();
-        worker.results = results;
-        worker.exited = exited;
-        worker.thread = Some(thread::spawn(move || {
-            let _alive = alive;
+        worker.general.results = results;
+        worker.general.thread = Some(thread::spawn(move || {
+            let _finished = finished;
             paused.recv_timeout(Duration::from_secs(5)).unwrap();
-            drop(finished);
             panic!("worker failed outside a job");
         }));
         let id = worker.enqueue(Job::List("missing".into()), 5);
         release.send(()).unwrap();
-        let done = worker.finish();
-        assert_eq!(done.len(), 1);
-        assert_eq!((done[0].id, done[0].tag), (id, 5));
+        let done = wait(&mut worker);
+        let dir = tempfile::tempdir().unwrap();
+        worker.submit(export(dir.path().join("ok"), true), 0);
         assert!(matches!(
-            done[0].outcome,
+            wait(&mut worker).outcome,
+            Outcome::Exported(Ok(_))
+        ));
+        assert_eq!((done.id, done.tag), (id, 5));
+        assert!(matches!(
+            done.outcome,
             Outcome::Listed(Err(IoError {
                 cause: Cause::Stopped,
                 ..
@@ -1477,35 +1587,37 @@ mod tests {
     #[test]
     fn finish_detaches_a_blocked_worker_at_the_deadline() {
         let dir = tempfile::tempdir().unwrap();
-        let mut worker = IO::new(None).unwrap();
-        let opened = worker.enqueue(open(dir.path().to_path_buf()), 0);
-        let resume = pause(&mut worker);
-        let exported = worker.enqueue(export("unused.png".into(), false), 6);
-        let started = Instant::now();
-        let abandoned = Arc::clone(&worker.abandoned);
-        let done = worker.finish_timeout(Duration::from_millis(50));
-        assert!(abandoned.load(Ordering::SeqCst));
-        assert_eq!(done.len(), 3);
-        assert_eq!(done[0].id, opened);
-        assert!(matches!(done[0].outcome, Outcome::Opened(Ok(_))));
-        assert_eq!((done[2].id, done[2].tag), (exported, 6));
-        assert!(matches!(
-            done[2].outcome,
-            Outcome::Exported(Err(IoError {
-                cause: Cause::TimedOut,
-                ..
-            }))
-        ));
-        assert!(matches!(
-            done[1].outcome,
-            Outcome::Listed(Err(IoError {
-                cause: Cause::TimedOut,
-                ..
-            }))
-        ));
-        assert!(started.elapsed() < Duration::from_secs(1));
-        // Dropping the receiver makes the worker stop before the queued export.
-        resume.send(()).unwrap();
+        for blocked_export in [true, false] {
+            let mut worker = IO::new(None).unwrap();
+            let path = dir.path().join("blocked");
+            let resume = if blocked_export {
+                let resume = pause_export(&mut worker, path);
+                worker.submit(open(dir.path().into()), 1);
+                resume
+            } else {
+                let resume = pause(&mut worker);
+                worker.submit(export(path, true), 1);
+                resume
+            };
+            assert_eq!(wait(&mut worker).tag, 1);
+            let abandoned = worker.general.abandoned.clone();
+            let started = Instant::now();
+            let done = worker.finish_timeout(Duration::from_millis(50));
+            assert!(started.elapsed() < Duration::from_secs(1));
+            assert_eq!(abandoned.load(Ordering::SeqCst), !blocked_export);
+            assert_eq!(done.len(), 1);
+            assert!(matches!(
+                done[0].outcome,
+                Outcome::Listed(Err(IoError {
+                    cause: Cause::TimedOut,
+                    ..
+                })) | Outcome::Exported(Err(IoError {
+                    cause: Cause::TimedOut,
+                    ..
+                }))
+            ));
+            resume.send(()).unwrap();
+        }
     }
 
     #[test]

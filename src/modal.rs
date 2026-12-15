@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use crate::Format;
 use crate::cells::View;
 
+use crate::app::LoadedDocument;
+
 use crate::settings::{
     Dither, MAX_COLORS, MAX_NAME_CHARS, Palettes, Preset, Setting, Settings, Templates,
     build_palette, validate_name,
@@ -91,7 +93,7 @@ pub enum Effect {
     /// Continue an accepted source replacement.
     OpenConfirmed(PathBuf, Option<PathBuf>),
     /// Replace the document with a load accepted after intervening edits.
-    OpenLoaded(Box<rthid_io::io::Outcome>),
+    OpenLoaded(Box<LoadedDocument>),
     /// Write a session after any overwrite confirmation.
     SaveSession {
         /// Destination captured when the confirmation opened.
@@ -266,6 +268,8 @@ pub struct ModalLayout {
 
 /// Format and resolution edited alongside the destination picker.
 pub(crate) struct ExportDraft {
+    /// Directory being listed while the previous entries are still visible.
+    pub(crate) requested_dir: Option<PathBuf>,
     /// Current encoder.
     pub(crate) format: Format,
     /// Optional raster resolution.
@@ -305,21 +309,41 @@ pub struct FilePicker {
 }
 
 impl FilePicker {
-    /// Replaces the directory and resets the field, selection and scroll.
+    /// Updates the entries, retaining the export destination on a same-directory refresh.
     pub fn set_listing(&mut self, dir: PathBuf, entries: Vec<Entry>) {
-        if self.export.is_none() {
-            self.input = TextInput::new(dir.join("").to_string_lossy(), PATH_MAX_CHARS);
-        } else if !crate::same_path(&dir, &self.dir) {
-            self.input = TextInput::new("", PATH_MAX_CHARS);
-        }
-        self.list = ListPicker::new(usize::from(entries.len() > 1 && entries[0].name == ".."));
+        self.update_destination(&dir, &entries);
         self.sessions = entries
             .iter()
             .map(|entry| entry.dir && crate::session::is_session(&dir.join(&entry.file_name)))
             .collect();
         self.dir = dir;
         self.entries = entries;
+    }
+
+    fn update_destination(&mut self, dir: &Path, entries: &[Entry]) {
+        if let Some(export) = &mut self.export {
+            export.requested_dir = None;
+            if !crate::same_path(dir, &self.dir) {
+                self.input = TextInput::new("", PATH_MAX_CHARS);
+            } else if !self.typed
+                && let Some(index) = self.selected_index_in(entries)
+            {
+                self.list.select(index);
+                return;
+            }
+        } else {
+            self.input = TextInput::new(dir.join("").to_string_lossy(), PATH_MAX_CHARS);
+        }
+
+        let skip_parent = entries.len() > 1 && entries[0].name == "..";
+        self.list = ListPicker::new(usize::from(skip_parent));
         self.typed = self.export.is_some();
+    }
+
+    fn selected_index_in(&self, entries: &[Entry]) -> Option<usize> {
+        let selected = self.list.selected(self.entries.len())?;
+        let name = &self.entries[selected].file_name;
+        entries.iter().position(|entry| &entry.file_name == name)
     }
 
     /// Destination shown in place of editable text for a suggestion or a selected row.
@@ -982,6 +1006,7 @@ impl Modal {
             start,
             generation,
             Some(ExportDraft {
+                requested_dir: None,
                 format: Format::Png,
                 dpi: TextInput::new("", 32),
                 editing_dpi: false,
