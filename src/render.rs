@@ -55,7 +55,7 @@ pub(crate) fn run(args: RenderArgs) -> io::Result<()> {
                 input,
                 dir.as_deref(),
                 template.as_ref(),
-                &protected,
+                &mut protected,
                 &mut outputs,
             )
         });
@@ -104,10 +104,15 @@ fn render_one(
     input: &Path,
     dir: Option<&Path>,
     template: Option<&Template>,
-    protected: &HashSet<PathBuf>,
+    protected: &mut HashSet<PathBuf>,
     outputs: &mut HashSet<PathBuf>,
 ) -> io::Result<PathBuf> {
     let session = dir.map(session::read).transpose()?;
+    if let Some(original) = session.as_ref().and_then(|s| s.original_path.as_deref())
+        && let Ok(original) = atomic::destination(original)
+    {
+        protected.insert(original);
+    }
     let base = session
         .as_ref()
         .map(|s| s.settings.clone())
@@ -185,4 +190,73 @@ fn render_one(
     })?;
     outputs.insert(destination);
     Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        app::App,
+        session::{Session, ViewState},
+    };
+    use image::{Rgba, RgbaImage};
+
+    fn write_session(dir: &Path, original_path: Option<PathBuf>) {
+        let app = App::builtin(RgbaImage::from_pixel(8, 12, Rgba([40, 70, 100, 255])), None);
+        session::write(
+            dir,
+            Session {
+                source_path: PathBuf::new(),
+                original_path,
+                source: app.grid_cache.source.clone().unwrap(),
+                document: app.document.clone(),
+                settings: app.settings.clone(),
+                view: ViewState::capture(&app),
+            },
+        )
+        .unwrap();
+    }
+
+    fn render_args(out_dir: PathBuf) -> RenderArgs {
+        RenderArgs {
+            inputs: Vec::new(),
+            format: Format::Png,
+            template: None,
+            dpi: None,
+            out_dir,
+            config: None,
+        }
+    }
+
+    #[test]
+    fn freshly_read_session_original_is_protected() {
+        let temp = tempfile::tempdir().unwrap();
+        let original = temp.path().join("photo-image.png");
+        fs::write(&original, b"keep original").unwrap();
+        let dir = temp.path().join("photo.rthid");
+        write_session(&dir, Some(original.clone()));
+
+        let args = render_args(temp.path().to_path_buf());
+        let mut protected = HashSet::new();
+        let mut outputs = HashSet::new();
+        let error = render_one(&args, &dir, Some(&dir), None, &mut protected, &mut outputs)
+            .unwrap_err();
+        assert!(error.to_string().contains("overwrite an input"), "{error}");
+        assert_eq!(fs::read(&original).unwrap(), b"keep original");
+        assert!(protected.contains(&atomic::destination(&original).unwrap()));
+    }
+
+    #[test]
+    fn missing_external_original_parent_still_renders() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("photo.rthid");
+        write_session(&dir, Some(temp.path().join("missing/original.png")));
+
+        let args = render_args(temp.path().to_path_buf());
+        let mut protected = HashSet::new();
+        let mut outputs = HashSet::new();
+        let output =
+            render_one(&args, &dir, Some(&dir), None, &mut protected, &mut outputs).unwrap();
+        assert!(output.is_file());
+    }
 }
