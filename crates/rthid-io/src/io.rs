@@ -54,6 +54,9 @@ pub trait Edit: Send {
 /// [`IO::submit`] replaces queued work of the same variant. Export and Save coalesce per path.
 pub enum Job {
     /// Decode an image, or list it when the path is a directory.
+    ///
+    /// [`IO::submit`] also appends any uncollected `Job::Export` destinations to `protect` so
+    /// concurrent exports cannot be opened as a source image before their result is polled.
     Open {
         /// Entered path, with optional home expansion.
         path: PathBuf,
@@ -445,7 +448,7 @@ pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
 
 struct Queued {
     slots: [Option<(u64, u64, Job)>; 6],
-    exports: Vec<(PathBuf, (u64, u64, Job))>,
+    by_path: Vec<(PathBuf, (u64, u64, Job))>,
 }
 
 struct Queue {
@@ -476,7 +479,7 @@ struct Worker {
     results: Receiver<Done>,
     local: VecDeque<Done>,
     pending: [Option<Pending>; 6],
-    export_pending: Vec<Pending>,
+    by_path_pending: Vec<Pending>,
     stopping: Arc<AtomicBool>,
     abandoned: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -518,6 +521,8 @@ impl IO {
     ///
     /// Replaces queued work of the same kind. Export and Save replace only the same destination.
     /// Open and Load do not supersede each other, so callers must match tags across both.
+    /// Open jobs also inherit any uncollected Export destinations in their `protect` list until
+    /// those export results are polled, so concurrent exports fail with [`Cause::IsSource`].
     /// Superseded jobs have no result; already running work is not cancelled, but its result is
     /// discarded if superseded. Update jobs must carry all unsaved changes.
     pub fn submit(&mut self, job: Job, tag: u64) {
@@ -529,7 +534,7 @@ impl IO {
         if let Job::Open { protect, .. } = &mut job {
             protect.extend(
                 self.export
-                    .export_pending
+                    .by_path_pending
                     .iter()
                     .map(|pending| pending.path.clone()),
             );
@@ -588,7 +593,7 @@ impl Worker {
         let jobs = Arc::new(Queue {
             queued: Mutex::new(Queued {
                 slots: [None, None, None, None, None, None],
-                exports: Vec::new(),
+                by_path: Vec::new(),
             }),
             ready: Condvar::new(),
         });
@@ -610,7 +615,7 @@ impl Worker {
             results,
             local: VecDeque::new(),
             pending: [None, None, None, None, None, None],
-            export_pending: Vec::new(),
+            by_path_pending: Vec::new(),
             stopping,
             abandoned,
             thread: Some(thread),
@@ -636,13 +641,13 @@ impl Worker {
             .then(|| pending.fail(kind, Cause::Stopped));
         if matches!(kind, Kind::Export | Kind::Save) {
             if let Some(slot) = self
-                .export_pending
+                .by_path_pending
                 .iter_mut()
                 .find(|slot| slot.path == path && slot.kind == kind)
             {
                 *slot = pending;
             } else {
-                self.export_pending.push(pending);
+                self.by_path_pending.push(pending);
             }
         } else {
             self.pending[kind as usize] = Some(pending);
@@ -653,13 +658,13 @@ impl Worker {
             let mut queued = self.jobs.queued.lock().unwrap();
             if matches!(kind, Kind::Export | Kind::Save) {
                 if let Some(slot) = queued
-                    .exports
+                    .by_path
                     .iter_mut()
                     .find(|slot| slot.0 == path && slot.1.2.kind() == kind)
                 {
                     slot.1 = (id, tag, job);
                 } else {
-                    queued.exports.push((path, (id, tag, job)));
+                    queued.by_path.push((path, (id, tag, job)));
                 }
             } else {
                 queued.slots[kind as usize] = Some((id, tag, job));
@@ -689,8 +694,8 @@ impl Worker {
                                 .map(|pending| pending.fail(kind, Cause::Stopped))
                         });
                         return regular.or_else(|| {
-                            (!self.export_pending.is_empty()).then(|| {
-                                let pending = self.export_pending.remove(0);
+                            (!self.by_path_pending.is_empty()).then(|| {
+                                let pending = self.by_path_pending.remove(0);
                                 pending.fail(pending.kind, Cause::Stopped)
                             })
                         });
@@ -699,11 +704,11 @@ impl Worker {
             };
             if matches!(done.kind(), Kind::Export | Kind::Save) {
                 if let Some(index) = self
-                    .export_pending
+                    .by_path_pending
                     .iter()
                     .position(|pending| pending.id == done.id)
                 {
-                    self.export_pending.remove(index);
+                    self.by_path_pending.remove(index);
                     return Some(done);
                 }
                 continue;
@@ -721,7 +726,7 @@ impl Worker {
 
     /// Whether the newest id of any kind has not yet been polled.
     fn busy(&self) -> bool {
-        self.pending.iter().any(Option::is_some) || !self.export_pending.is_empty()
+        self.pending.iter().any(Option::is_some) || !self.by_path_pending.is_empty()
     }
 
     fn drain(&mut self) -> Vec<Done> {
@@ -732,7 +737,7 @@ impl Worker {
             }
         }
         done.extend(
-            self.export_pending
+            self.by_path_pending
                 .drain(..)
                 .map(|pending| pending.fail(pending.kind, Cause::TimedOut)),
         );
@@ -814,18 +819,18 @@ fn run(
                     .enumerate()
                     .filter_map(|(index, job)| job.as_ref().map(|(id, ..)| (index, *id)))
                     .min_by_key(|(_, id)| *id);
-                let export = queued_jobs
-                    .exports
+                let by_path = queued_jobs
+                    .by_path
                     .iter()
                     .enumerate()
                     .map(|(index, (_, (id, ..)))| (index, *id))
                     .min_by_key(|(_, id)| *id);
-                match (regular, export) {
-                    (Some((index, id)), Some((_, export_id))) if id <= export_id => {
+                match (regular, by_path) {
+                    (Some((index, id)), Some((_, by_path_id))) if id <= by_path_id => {
                         break queued_jobs.slots[index].take().unwrap();
                     }
                     (Some((index, _)), None) => break queued_jobs.slots[index].take().unwrap(),
-                    (_, Some((index, _))) => break queued_jobs.exports.remove(index).1,
+                    (_, Some((index, _))) => break queued_jobs.by_path.remove(index).1,
                     (None, None) => {}
                 }
                 if stop.load(Ordering::SeqCst) {
@@ -1030,7 +1035,7 @@ mod tests {
             },
             13,
         );
-        assert_eq!(worker.general.jobs.queued.lock().unwrap().exports.len(), 2);
+        assert_eq!(worker.general.jobs.queued.lock().unwrap().by_path.len(), 2);
         resume.send(()).unwrap();
         let results = worker.finish();
         assert!(
@@ -1186,15 +1191,15 @@ mod tests {
     #[test]
     fn open_protects_an_outstanding_export_until_its_result_is_collected() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("old.png");
-        RgbaImage::new(1, 1).save(&path).unwrap();
+        let path = dir.path().join("new.png");
         let mut io = IO::new(None).unwrap();
         let resume = pause_export(&mut io, path.clone());
+        // Protects even a brand-new export path that does not exist on disk yet.
         io.submit(
             Job::Open {
-                path: "old.png".into(),
+                path: "new.png".into(),
                 dir: Some(dir.path().into()),
-                protect: vec![dir.path().join("new.png")],
+                protect: vec![],
             },
             0,
         );
@@ -1582,6 +1587,58 @@ mod tests {
                 ..
             }))
         ));
+        // Re-submitting to the dead worker fails immediately while exports still succeed.
+        let retry = worker.enqueue(Job::List("again".into()), 6);
+        let done = wait(&mut worker);
+        assert_eq!((done.id, done.tag), (retry, 6));
+        assert!(matches!(
+            done.outcome,
+            Outcome::Listed(Err(IoError {
+                cause: Cause::Stopped,
+                ..
+            }))
+        ));
+    }
+
+    #[test]
+    fn export_worker_panic_recovers_pending_exports_while_general_continues() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut worker = IO::new(None).unwrap();
+        worker.export.stop();
+        worker.export.join_until(Instant::now() + SHUTDOWN_WAIT);
+        let (finished, results) = mpsc::channel();
+        let (release, paused) = mpsc::channel();
+        worker.export.results = results;
+        worker.export.thread = Some(thread::spawn(move || {
+            let _finished = finished;
+            paused.recv_timeout(Duration::from_secs(5)).unwrap();
+            panic!("export worker failed outside a job");
+        }));
+        let id = worker.enqueue(export(dir.path().join("dead.png"), true), 7);
+        release.send(()).unwrap();
+        let done = wait(&mut worker);
+        assert_eq!((done.id, done.tag), (id, 7));
+        assert!(matches!(
+            done.outcome,
+            Outcome::Exported(Err(IoError {
+                cause: Cause::Stopped,
+                ..
+            }))
+        ));
+        let retry = worker.enqueue(export(dir.path().join("again.png"), true), 8);
+        let done = wait(&mut worker);
+        assert_eq!((done.id, done.tag), (retry, 8));
+        assert!(matches!(
+            done.outcome,
+            Outcome::Exported(Err(IoError {
+                cause: Cause::Stopped,
+                ..
+            }))
+        ));
+        worker.submit(Job::List(dir.path().into()), 9);
+        let listed = wait(&mut worker);
+        assert_eq!(listed.tag, 9);
+        assert!(matches!(listed.outcome, Outcome::Listed(Ok(_))));
     }
 
     #[test]

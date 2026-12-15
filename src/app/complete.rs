@@ -10,7 +10,8 @@ use image::RgbaImage;
 use rthid_io::{
     dir::Listing,
     io::{
-        Cause as IoCause, Done, IoError, Op as IoOp, Opened, Outcome as IoOutcome, Output, Updated,
+        Cause as IoCause, Done, IoError, Job, Op as IoOp, Opened, Outcome as IoOutcome, Output,
+        Updated,
     },
 };
 use rthid_widgets::Confirm;
@@ -67,7 +68,10 @@ pub(super) enum Completion {
         tag: u64,
         result: Result<PathBuf, IoError>,
     },
-    InteractiveExport(Result<PathBuf, IoError>),
+    InteractiveExport {
+        tag: u64,
+        result: Result<PathBuf, IoError>,
+    },
     CompanionExport(Result<PathBuf, IoError>),
     Update {
         tag: u64,
@@ -108,7 +112,7 @@ impl From<Done> for Completion {
             IoOutcome::Exported(result) if tag == export::COMPANION_TAG => {
                 Self::CompanionExport(result)
             }
-            IoOutcome::Exported(result) => Self::InteractiveExport(result),
+            IoOutcome::Exported(result) => Self::InteractiveExport { tag, result },
             IoOutcome::Updated(result) => Self::Update { tag, result },
         }
     }
@@ -116,175 +120,194 @@ impl From<Done> for Completion {
 
 impl Completion {
     pub(super) fn apply(self, app: &mut App) -> bool {
-        if let Self::InteractiveExport(Ok(path)) | Self::CompanionExport(Ok(path)) = &self {
-            refresh_export_picker(app, path);
+        if let Self::InteractiveExport {
+            result: Ok(path), ..
+        }
+        | Self::CompanionExport(Ok(path)) = &self
+        {
+            app.refresh_export_picker(path);
         }
         match self {
-            Self::Open { tag, result } => apply_open(app, tag, result),
-            Self::List { tag, result } => apply_list(app, tag, result),
-            Self::Save { tag, result } => apply_save(app, tag, result),
-            Self::InteractiveExport(result) => apply_interactive_export(app, result),
-            Self::CompanionExport(result) => apply_companion_export(app, result),
-            Self::Update { tag, result } => apply_update(app, tag, result),
+            Self::Open { tag, result } => app.complete_open(tag, result),
+            Self::List { tag, result } => app.complete_list(tag, result),
+            Self::Save { tag, result } => app.complete_save(tag, result),
+            Self::InteractiveExport { tag, result } => app.complete_interactive_export(tag, result),
+            Self::CompanionExport(result) => app.complete_companion_export(result),
+            Self::Update { tag, result } => app.complete_update(tag, result),
         }
     }
 }
 
-fn apply_open(app: &mut App, tag: u64, result: OpenResult) -> bool {
-    let Some(request) = app.open_request.take_if(|request| request.token == tag) else {
-        return false;
-    };
-    match result {
-        OpenResult::Document(loaded) => {
-            if request.dialog.is_some() && request.dialog == app.dialog() {
-                app.modal = None;
+impl App {
+    fn complete_open(&mut self, tag: u64, result: OpenResult) -> bool {
+        let Some(request) = self.open_request.take_if(|request| request.token == tag) else {
+            return false;
+        };
+        match result {
+            OpenResult::Document(loaded) => {
+                if request.dialog.is_some() && request.dialog == self.dialog() {
+                    self.modal = None;
+                }
+                if request.state != self.current_state() {
+                    self.confirm(
+                        Confirm::new("Discard unsaved changes?")
+                            .detail("Edits made while loading will be lost.")
+                            .yes_label("discard changes"),
+                        Effect::OpenLoaded(Box::new(loaded)),
+                    );
+                } else {
+                    loaded.apply(self);
+                }
             }
-            if request.state != app.current_state() {
-                app.confirm(
-                    Confirm::new("Discard unsaved changes?")
-                        .detail("Edits made while loading will be lost.")
-                        .yes_label("discard changes"),
-                    Effect::OpenLoaded(Box::new(loaded)),
-                );
-            } else {
-                loaded.apply(app);
+            OpenResult::Dir(listing) => {
+                if request.dialog.is_none() && self.modal.is_none() {
+                    self.open_dialog(listing.dir.clone());
+                }
+                // Opens without a dialog fill whichever dialog is open.
+                let routed = self
+                    .dialog()
+                    .is_some_and(|current| request.dialog.is_none_or(|gen_id| gen_id == current));
+                if routed {
+                    self.route_listing(listing.dir, listing.entries);
+                }
+            }
+            OpenResult::Err(error) => {
+                self.set_notice(io_notice(&error));
             }
         }
-        OpenResult::Dir(listing) => {
-            if request.dialog.is_none() && app.modal.is_none() {
-                app.open_dialog(listing.dir.clone());
-            }
-            // Opens without a dialog fill whichever dialog is open.
-            let routed = app
-                .dialog()
-                .is_some_and(|current| request.dialog.is_none_or(|gen_id| gen_id == current));
-            if routed {
-                app.route_listing(listing.dir, listing.entries);
-            }
-        }
-        OpenResult::Err(error) => {
-            app.set_notice(io_notice(&error));
-        }
+        true
     }
-    true
-}
 
-fn apply_list(app: &mut App, tag: u64, result: Result<Listing, IoError>) -> bool {
-    if app.dialog() != Some(tag) {
-        return false;
-    }
-    match result {
-        Ok(listing) => {
-            app.set_listing(listing.dir, listing.entries);
-            true
+    fn complete_list(&mut self, tag: u64, result: Result<Listing, IoError>) -> bool {
+        if self.dialog() != Some(tag) {
+            return false;
         }
-        Err(error) => {
-            if let Some(draft) = app.export_draft_mut() {
-                draft.requested_dir = None;
+        match result {
+            Ok(listing) => {
+                let refreshing = self
+                    .export_draft_mut()
+                    .is_some_and(|draft| draft.is_refreshing());
+                if refreshing {
+                    self.route_listing(listing.dir, listing.entries);
+                } else {
+                    self.set_listing(listing.dir, listing.entries);
+                }
+                true
             }
-            app.set_notice(io_notice(&error))
-        }
-    }
-}
-
-fn apply_save(app: &mut App, tag: u64, result: Result<PathBuf, IoError>) -> bool {
-    let Some(index) = app.saving.iter().position(|save| save.token == tag) else {
-        return false;
-    };
-    let save = app.saving.remove(index);
-    match result {
-        Ok(dir) if app.document.id() == save.document && save.token > app.saved_token => {
-            app.saved_token = save.token;
-            app.save_uncertain = false;
-            app.session = Some(dir.clone());
-            app.saved = Some(save.state);
-            let name = dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy();
-            app.set_notice(format!("saved {name}"));
-            true
-        }
-        Ok(_) => false,
-        Err(error) => {
-            if save.superseded && app.document.id() == save.document {
-                app.save_uncertain = true;
+            Err(error) => {
+                if let Some(draft) = self.export_draft_mut() {
+                    draft.clear_pending_list();
+                }
+                self.set_notice(io_notice(&error))
             }
-            app.set_notice(io_notice(&error));
-            true
         }
     }
-}
 
-fn apply_interactive_export(app: &mut App, result: Result<PathBuf, IoError>) -> bool {
-    app.set_notice(match result {
-        Ok(path) => format!("exported {}", path.display()),
-        Err(error) => format!("export: {}: {}", error.cause, error.path.display()),
-    })
-}
-
-fn apply_companion_export(app: &mut App, result: Result<PathBuf, IoError>) -> bool {
-    let path = result
-        .as_ref()
-        .map_or_else(|error| &error.path, |path| path);
-    if app
-        .export
-        .as_ref()
-        .is_some_and(|png| png.path() != path && png.paths().contains(path))
-    {
-        return false;
+    fn complete_save(&mut self, tag: u64, result: Result<PathBuf, IoError>) -> bool {
+        let Some(index) = self.saving.iter().position(|save| save.token == tag) else {
+            return false;
+        };
+        let save = self.saving.remove(index);
+        match result {
+            Ok(dir) if self.document.id() == save.document && save.token > self.saved_token => {
+                self.saved_token = save.token;
+                self.save_uncertain = false;
+                self.session = Some(dir.clone());
+                self.saved = Some(save.state);
+                let name = dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy();
+                self.set_notice(format!("saved {name}"));
+                true
+            }
+            Ok(_) => false,
+            Err(error) => {
+                if save.superseded && self.document.id() == save.document {
+                    self.save_uncertain = true;
+                }
+                self.set_notice(io_notice(&error));
+                true
+            }
+        }
     }
-    let mut changed = false;
-    let mut export_error = None;
-    let png = app.export.as_mut().map(Export::state_mut);
-    let mass = app.mass_export.as_mut().map(MassExport::state_mut);
-    for state in png
-        .into_iter()
-        .chain(mass)
-        .filter(|state| state.path() == path)
-    {
-        if result.is_ok()
-            && app
-                .notice
-                .as_ref()
-                .is_some_and(|notice| notice.matches_export(path, state.status()))
+
+    fn complete_interactive_export(&mut self, tag: u64, result: Result<PathBuf, IoError>) -> bool {
+        self.pending_exports.retain(|(pending, _)| *pending != tag);
+        self.set_notice(match result {
+            Ok(path) => format!("exported {}", path.display()),
+            Err(error) => format!("export: {}: {}", error.cause, error.path.display()),
+        })
+    }
+
+    fn complete_companion_export(&mut self, result: Result<PathBuf, IoError>) -> bool {
+        let path = result
+            .as_ref()
+            .map_or_else(|error| &error.path, |path| path);
+        if self
+            .export
+            .as_ref()
+            .is_some_and(|png| png.path() != path && png.paths().contains(path))
         {
-            app.notice = None;
-            changed = true;
+            return false;
         }
-        changed |= state.complete(result.as_ref().map(|_| ()));
-        export_error = state.status().map(ToOwned::to_owned);
+        let mut changed = false;
+        let mut export_error = None;
+        let png = self.export.as_mut().map(Export::state_mut);
+        let mass = self.mass_export.as_mut().map(MassExport::state_mut);
+        for state in png
+            .into_iter()
+            .chain(mass)
+            .filter(|state| state.path() == path)
+        {
+            if result.is_ok()
+                && self
+                    .notice
+                    .as_ref()
+                    .is_some_and(|notice| notice.matches_export(path))
+            {
+                self.notice = None;
+                changed = true;
+            }
+            changed |= state.complete(result.as_ref().map(|_| ()));
+            export_error = state.status().map(ToOwned::to_owned);
+        }
+        if let Err(error) = result {
+            let text = export_error.unwrap_or_else(|| io_notice(&error));
+            changed |= self.report_notice(Notice {
+                source: Source::Export(error.path),
+                text,
+            });
+        }
+        changed
     }
-    if let Err(error) = result {
-        let text = export_error.unwrap_or_else(|| io_notice(&error));
-        changed |= app.report_notice(Notice {
-            source: Source::Export(error.path),
-            text,
-        });
-    }
-    changed
-}
 
-fn apply_update(app: &mut App, tag: u64, result: Result<Updated, IoError>) -> bool {
-    let Some(()) = app.library.complete(tag, result, Instant::now()) else {
-        return false;
-    };
-    // A failure or a newly blocked save shows through the persistent fallback.
-    if app.library.notice().is_some() {
-        app.notice = None;
+    fn complete_update(&mut self, tag: u64, result: Result<Updated, IoError>) -> bool {
+        let Some(()) = self.library.complete(tag, result, Instant::now()) else {
+            return false;
+        };
+        // A failure or a newly blocked save shows through the persistent fallback.
+        if self.library.notice().is_some() {
+            self.notice = None;
+        }
+        true
     }
-    true
-}
 
-fn refresh_export_picker(app: &mut App, path: &Path) {
-    let Some(Modal::OpenFile(picker)) = &app.modal else {
-        return;
-    };
-    let Some(draft) = &picker.export else { return };
-    let dir = draft.requested_dir.as_deref().unwrap_or(&picker.dir);
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    if crate::same_path(dir, parent) {
-        app.request_list(dir.to_owned());
+    fn refresh_export_picker(&mut self, path: &Path) {
+        let Some(Modal::OpenFile(picker)) = &self.modal else {
+            return;
+        };
+        let Some(draft) = &picker.export else { return };
+        let dir = draft.active_dir(&picker.dir);
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        if crate::same_path(dir, parent) {
+            let dir = dir.to_owned();
+            let tag = self.dialog().unwrap_or(0);
+            if let Some(draft) = self.export_draft_mut() {
+                draft.begin_refresh(dir.clone());
+            }
+            self.outbox.push((Job::ListExports(dir), tag));
+        }
     }
 }
 

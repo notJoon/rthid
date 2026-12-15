@@ -89,7 +89,10 @@ outstanding results. For a PNG writer, see [rthid-render](../rthid-render).
 | `Export` | Latest export per path, processed sequentially | Attempt to finish |
 
 A superseded job can still write to disk if it has started. Its result is
-discarded. Collect any required reads with `poll()` before shutdown.
+discarded. Collect any required reads with `poll()` before shutdown. While an
+export is outstanding (until its result is collected), `Job::Open` also appends
+that destination to its `protect` list so concurrent exports fail with
+`Cause::IsSource` rather than being opened as a source image.
 
 `finish()` gives both workers one shared five-second deadline. Skipped jobs
 return `Cause::Stopped`. Jobs still pending at the deadline return

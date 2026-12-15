@@ -579,6 +579,10 @@ fn completed_exports_refresh_only_the_requested_export_directory() {
     }
     let listing = rthid_io::dir::list_dir(dir.path()).unwrap();
     app.complete(done(&app, IoOutcome::Listed(Ok(listing))));
+    assert_eq!(
+        app.notice(),
+        Some(format!("exported {}", dir.path().join("image.png").display()).as_str())
+    );
     let Some(Modal::OpenFile(picker)) = &app.modal else {
         panic!("expected export picker")
     };
@@ -595,6 +599,68 @@ fn completed_exports_refresh_only_the_requested_export_directory() {
     assert!(jobs(&mut app).is_empty());
     app.complete(done(&app, IoOutcome::Exported(Ok(sub.join("new.png")))));
     assert!(matches!(jobs(&mut app).as_slice(), [Job::ListExports(path)] if path == &sub));
+
+    // User-initiated navigation still clears the status notice once its listing arrives.
+    app.request_list(sub.clone());
+    jobs(&mut app);
+    let sub_listing = rthid_io::dir::list_dir(&sub).unwrap();
+    app.complete(done(&app, IoOutcome::Listed(Ok(sub_listing))));
+    assert_eq!(app.notice(), None);
+}
+
+#[test]
+fn pending_interactive_export_is_protected_when_opening_a_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let session_dir = dir.path().join("work.rthid");
+    let saved = App::builtin(RgbaImage::new(2, 2), None);
+    crate::session::write(
+        &session_dir,
+        crate::session::Session {
+            source: std::sync::Arc::new(RgbaImage::new(2, 2)),
+            source_path: PathBuf::from("test.png"),
+            original_path: None,
+            document: saved.document.clone(),
+            settings: saved.settings.clone(),
+            view: crate::session::ViewState::capture(&saved),
+        },
+    )
+    .unwrap();
+    let mut app = App::builtin(RgbaImage::new(2, 2), None);
+    let dest = session_dir.join("out.png");
+    press(&mut app, KeyCode::Char('E'));
+    jobs(&mut app);
+    app.handle_paste(dest.to_str().unwrap());
+    press(&mut app, KeyCode::Enter);
+    let export_tag = match app.take_jobs().as_slice() {
+        [(Job::Export { path, .. }, tag)] if path == &dest => *tag,
+        other => panic!("expected interactive export job, got {}", other.len()),
+    };
+
+    app.request_open(session_dir.clone(), None);
+    let load_job = app.take_jobs().pop().expect("load job").0;
+    let Job::Load { path, read } = load_job else {
+        panic!("expected Job::Load");
+    };
+    let error = read(&path).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("export destination is inside the session directory"),
+        "{error}"
+    );
+
+    // Completing the interactive export releases protection so the session can be opened.
+    app.complete(Done::new(
+        export_tag,
+        std::time::Duration::ZERO,
+        IoOutcome::Exported(Ok(dest)),
+    ));
+    app.request_open(session_dir, None);
+    let load_job = app.take_jobs().pop().expect("load job").0;
+    let Job::Load { path, read } = load_job else {
+        panic!("expected Job::Load");
+    };
+    assert!(read(&path).is_ok());
 }
 
 #[test]

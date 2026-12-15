@@ -5,7 +5,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
 - Exports run on a dedicated worker so reads, listings and saves can proceed during encoding.
+- `Job::Open` automatically protects uncollected `Job::Export` destinations until their results are polled, and `image::check_not_source` resolves non-existent destinations through `atomic::destination`.
 
 ## [0.4.0] - 2026-12-15
 

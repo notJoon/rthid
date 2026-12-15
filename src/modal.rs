@@ -266,10 +266,15 @@ pub struct ModalLayout {
     pub list: Option<Rect>,
 }
 
+enum PendingList {
+    Browse(PathBuf),
+    Refresh(PathBuf),
+}
+
 /// Format and resolution edited alongside the destination picker.
 pub(crate) struct ExportDraft {
     /// Directory being listed while the previous entries are still visible.
-    pub(crate) requested_dir: Option<PathBuf>,
+    pending_list: Option<PendingList>,
     /// Current encoder.
     pub(crate) format: Format,
     /// Optional raster resolution.
@@ -285,6 +290,29 @@ impl ExportDraft {
     pub(crate) fn filename(&self) -> PathBuf {
         self.format
             .filename(Some(&self.source), self.card, self.dpi.text().parse().ok())
+    }
+
+    pub(crate) fn begin_list(&mut self, dir: PathBuf) {
+        self.pending_list = Some(PendingList::Browse(dir));
+    }
+
+    pub(crate) fn begin_refresh(&mut self, dir: PathBuf) {
+        self.pending_list = Some(PendingList::Refresh(dir));
+    }
+
+    pub(crate) fn clear_pending_list(&mut self) {
+        self.pending_list = None;
+    }
+
+    pub(crate) fn is_refreshing(&self) -> bool {
+        matches!(self.pending_list, Some(PendingList::Refresh(_)))
+    }
+
+    pub(crate) fn active_dir<'a>(&'a self, current: &'a Path) -> &'a Path {
+        match &self.pending_list {
+            Some(PendingList::Browse(dir) | PendingList::Refresh(dir)) => dir,
+            None => current,
+        }
     }
 }
 
@@ -322,7 +350,7 @@ impl FilePicker {
 
     fn update_destination(&mut self, dir: &Path, entries: &[Entry]) {
         if let Some(export) = &mut self.export {
-            export.requested_dir = None;
+            export.clear_pending_list();
             if !crate::same_path(dir, &self.dir) {
                 self.input = TextInput::new("", PATH_MAX_CHARS);
             } else if !self.typed
@@ -1006,7 +1034,7 @@ impl Modal {
             start,
             generation,
             Some(ExportDraft {
-                requested_dir: None,
+                pending_list: None,
                 format: Format::Png,
                 dpi: TextInput::new("", 32),
                 editing_dpi: false,

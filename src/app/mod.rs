@@ -131,9 +131,8 @@ struct Notice {
 }
 
 impl Notice {
-    fn matches_export(&self, path: &Path, status: Option<&str>) -> bool {
+    fn matches_export(&self, path: &Path) -> bool {
         matches!(&self.source, Source::Export(dest) if dest == path)
-            && status == Some(self.text.as_str())
     }
 }
 
@@ -151,6 +150,7 @@ pub struct App {
     saved_token: u64,
     save_uncertain: bool,
     saving: Vec<SessionSave>,
+    pending_exports: Vec<(u64, PathBuf)>,
     notice: Option<Notice>,
     outbox: Vec<(Job, u64)>,
     open_request: Option<OpenRequest>,
@@ -384,6 +384,7 @@ impl App {
             saved_token: 0,
             save_uncertain: false,
             saving: Vec::new(),
+            pending_exports: Vec::new(),
             glyphs: Glyphs::default(),
             viewport: Viewport::default(),
             cell_aspect: CELL_ASPECT,
@@ -795,7 +796,20 @@ impl App {
                     .as_ref()
                     .map(|export| export.path().to_path_buf()),
             )
+            .chain(self.pending_exports.iter().map(|(_, path)| path.clone()))
             .collect()
+    }
+
+    fn track_pending_export(&mut self, tag: u64, path: &Path) {
+        if let Some((slot, _)) = self
+            .pending_exports
+            .iter_mut()
+            .find(|(_, existing)| existing == path)
+        {
+            *slot = tag;
+        } else {
+            self.pending_exports.push((tag, path.to_path_buf()));
+        }
     }
 
     fn start_open(&mut self, path: PathBuf, dir: Option<PathBuf>) {
@@ -839,7 +853,7 @@ impl App {
     fn request_list(&mut self, path: PathBuf) {
         let tag = self.dialog().unwrap_or(0);
         let job = if let Some(draft) = self.export_draft_mut() {
-            draft.requested_dir = Some(path.clone());
+            draft.begin_list(path.clone());
             Job::ListExports(path)
         } else {
             Job::List(path)
@@ -1851,6 +1865,7 @@ impl App {
         }
         let write = self.build_export_writer(&path, format, dpi)?;
         let tag = self.next_token();
+        self.track_pending_export(tag, &path);
         self.outbox.push((
             Job::Export {
                 path,

@@ -24,14 +24,11 @@ pub fn check_not_source(
     source: &Path,
     protected: &[impl AsRef<Path>],
 ) -> Result<(), crate::io::Cause> {
-    let Ok(source_path) = source.canonicalize() else {
+    let Ok(source_path) = crate::atomic::destination(source) else {
         return Ok(());
     };
     if protected.iter().any(|destination| {
-        destination
-            .as_ref()
-            .canonicalize()
-            .is_ok_and(|d| d == source_path)
+        crate::atomic::destination(destination.as_ref()).is_ok_and(|d| d == source_path)
     }) {
         return Err(crate::io::Cause::IsSource(source.to_path_buf()));
     }
@@ -219,6 +216,12 @@ mod tests {
         assert!(matches!(
             check_not_source(&source, &[&aliased]),
             Err(crate::io::Cause::IsSource(path)) if path == source
+        ));
+        let missing = dir.path().join("pending.png");
+        let missing_alias = dir.path().join(".").join("pending.png");
+        assert!(matches!(
+            check_not_source(&missing, &[&missing_alias]),
+            Err(crate::io::Cause::IsSource(path)) if path == missing
         ));
         assert!(check_not_source(&source, &[&dir.path().join("dots.png")]).is_ok());
         assert!(check_not_source(&source, &[] as &[&Path]).is_ok());
