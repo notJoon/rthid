@@ -6,6 +6,12 @@ Terminal editor and batch renderer for image dithering and risograph print prep 
 - Paint dodge/burn exposure layers, save `.rthid` sessions, and reuse presets and templates.
 - Export composite PNGs, risograph ink-separation ZIPs, or vector mass-study SVGs interactively or from the CLI.
 
+![rthid editor showing an Atkinson-dithered Utah teapot with the parameter panel](docs/images/editor.png)
+
+| Source | Atkinson, black/white | Bayer 4x4, riso palette | Floyd-Steinberg, riso palette |
+| --- | --- | --- | --- |
+| ![Utah teapot render](docs/images/teapot.png) | ![Atkinson](docs/images/atkinson.png) | ![Bayer 4x4](docs/images/bayer4-riso.png) | ![Floyd-Steinberg](docs/images/floyd-steinberg-riso.png) |
+
 ## Install
 
 Download a prebuilt archive from [GitHub Releases](https://github.com/notJoon/rthid/releases) (macOS and Linux, `x86_64` / `aarch64`), or build from source:
