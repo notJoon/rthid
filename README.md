@@ -1,3 +1,5 @@
+<img src="docs/images/logo.png" alt="rthid logo" align="right" width="160">
+
 # rthid
 
 Terminal editor and batch renderer for image dithering and risograph print prep (macOS and Linux).
