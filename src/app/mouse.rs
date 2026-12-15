@@ -1,15 +1,15 @@
-//! Mouse input routing, preview and minimap drags, brush strokes, and layer reordering.
+//! Mouse input routing and mutually exclusive pointer gestures (preview drag, layer drag, brush stroke).
 
 use super::{App, Focus};
 use crate::{
-    brush::{BrushRow, Stroke},
-    document::ExposureMap,
+    brush::Stroke,
+    document::{Document, ExposureMap},
     modal::{Modal, Next},
     settings::{GROUP_LENS, Setting},
     viewport::PreviewGeometry,
 };
 use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
-use rthid_widgets::Outcome;
+use rthid_widgets::{ListPicker, Outcome};
 
 /// Active preview or minimap drag anchor.
 #[derive(Clone, Copy)]
@@ -35,10 +35,136 @@ pub(super) struct LayerDrag {
     pub(super) toggle: bool,
 }
 
+/// Mutually exclusive pointer interaction owned by [`Pointer`].
+enum Gesture {
+    Preview(Drag),
+    Layer(LayerDrag),
+    Stroke(Painting),
+}
+
+/// Manages the single active pointer gesture so drags and strokes can never coexist.
+#[derive(Default)]
+pub(super) struct Pointer {
+    gesture: Option<Gesture>,
+}
+
+impl Pointer {
+    /// Cancels any active gesture without committing it (used when replacing the document).
+    pub(super) fn clear(&mut self) {
+        self.gesture = None;
+    }
+
+    /// Clears a preview/minimap drag without disturbing layer drags or strokes.
+    pub(super) fn clear_preview(&mut self) {
+        if matches!(self.gesture, Some(Gesture::Preview(_))) {
+            self.gesture = None;
+        }
+    }
+
+    /// Whether a left mouse drag has panned the preview.
+    pub(super) fn is_dragging_preview(&self) -> bool {
+        matches!(self.gesture, Some(Gesture::Preview(drag)) if drag.moved)
+    }
+
+    fn is_minimap_drag(&self) -> bool {
+        matches!(self.gesture, Some(Gesture::Preview(drag)) if drag.minimap)
+    }
+
+    fn layer_drag(&self) -> Option<LayerDrag> {
+        match self.gesture {
+            Some(Gesture::Layer(drag)) => Some(drag),
+            _ => None,
+        }
+    }
+
+    fn take_preview(&mut self) -> Option<Drag> {
+        match self.gesture.take() {
+            Some(Gesture::Preview(drag)) => Some(drag),
+            other => {
+                self.gesture = other;
+                None
+            }
+        }
+    }
+
+    fn take_layer(&mut self) -> Option<LayerDrag> {
+        match self.gesture.take() {
+            Some(Gesture::Layer(drag)) => Some(drag),
+            other => {
+                self.gesture = other;
+                None
+            }
+        }
+    }
+
+    fn take_stroke(&mut self) -> Option<Painting> {
+        match self.gesture.take() {
+            Some(Gesture::Stroke(painting)) => Some(painting),
+            other => {
+                self.gesture = other;
+                None
+            }
+        }
+    }
+
+    pub(super) fn set_preview(&mut self, drag: Drag) {
+        self.gesture = Some(Gesture::Preview(drag));
+    }
+
+    pub(super) fn set_layer(&mut self, drag: LayerDrag) {
+        self.gesture = Some(Gesture::Layer(drag));
+    }
+
+    fn set_stroke(&mut self, painting: Painting) {
+        self.gesture = Some(Gesture::Stroke(painting));
+    }
+
+    /// Ends a layer reorder and invalidates list hit-testing if any row moved.
+    pub(super) fn end_layer_drag(&mut self, layers: &mut ListPicker) -> bool {
+        if !self.take_layer().is_some_and(|drag| drag.moved) {
+            return false;
+        }
+        // Drag hits follow row positions, so only later clicks see a stale layout.
+        layers.invalidate();
+        true
+    }
+
+    /// Commits an active brush stroke to document history.
+    pub(super) fn end_stroke(&mut self, document: &mut Document) {
+        if let Some(painting) = self.take_stroke() {
+            document.commit_stroke(painting.index, painting.before);
+        }
+    }
+
+    /// Ends any active stroke or layer reorder before unrelated input changes context.
+    pub(super) fn end_active(&mut self, document: &mut Document, layers: &mut ListPicker) -> bool {
+        self.end_stroke(document);
+        self.end_layer_drag(layers)
+    }
+
+    #[cfg(test)]
+    pub(super) fn preview_drag(&self) -> Option<&Drag> {
+        match &self.gesture {
+            Some(Gesture::Preview(drag)) => Some(drag),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_stroke(&self) -> bool {
+        matches!(self.gesture, Some(Gesture::Stroke(_)))
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_layer_drag(&self) -> bool {
+        matches!(self.gesture, Some(Gesture::Layer(_)))
+    }
+}
+
 impl App {
     /// Whether a left mouse drag has panned the preview.
     pub fn dragging(&self) -> bool {
-        self.last_drag.is_some_and(|drag| drag.moved)
+        self.pointer.is_dragging_preview()
     }
 
     /// Ends a layer reorder when an unrelated terminal event arrives.
@@ -46,19 +172,12 @@ impl App {
     /// Returns whether the drag moved a layer, which needs a redraw before the
     /// panel accepts clicks again.
     pub(crate) fn end_layer_drag(&mut self) -> bool {
-        if !self.layer_drag.take().is_some_and(|drag| drag.moved) {
-            return false;
-        }
-        // Drag hits follow row positions, so only later clicks see a stale layout.
-        self.layers.invalidate();
-        true
+        self.pointer.end_layer_drag(&mut self.layers)
     }
 
     /// Ends the current exposure stroke before unrelated input changes its context.
     pub(crate) fn end_stroke(&mut self) {
-        if let Some(painting) = self.stroke.take() {
-            self.document.commit_stroke(painting.index, painting.before);
-        }
+        self.pointer.end_stroke(&mut self.document);
     }
 
     pub(super) fn source_point(
@@ -89,14 +208,13 @@ impl App {
         }
         let index = self.document.target().expect("stroke target");
         let before = self.document.layers()[index].exposure.clone();
-        let brush = self.brush;
+        let brush = self.brush.controls;
         self.document.paint(index, |map| brush.dab(map, point));
-        self.stroke = Some(Painting {
+        self.pointer.set_stroke(Painting {
             stroke: Stroke::new(point, brush),
             index,
             before,
         });
-        self.last_drag = None;
         true
     }
 
@@ -110,15 +228,16 @@ impl App {
         let mut ended = false;
         if mouse.kind != MouseEventKind::Drag(MouseButton::Left) {
             if mouse.kind == MouseEventKind::Up(MouseButton::Left)
-                && let Some(drag) = self.layer_drag
+                && let Some(drag) = self.pointer.layer_drag()
                 && !drag.moved
                 && drag.toggle
             {
                 self.select_layer(drag.index, true);
                 ended = true;
             }
-            self.end_stroke();
-            let moved = self.end_layer_drag();
+            let moved = self
+                .pointer
+                .end_active(&mut self.document, &mut self.layers);
             if moved && mouse.kind != MouseEventKind::Up(MouseButton::Left) {
                 // A lost release: handle this event too, and redraw for the reorder.
                 self.handle_mouse(mouse, geometry, layout);
@@ -129,14 +248,14 @@ impl App {
         if ended {
             return true;
         }
-        let active_drag = self.layer_drag.take();
+        let active_drag = self.pointer.take_layer();
         let was_dragging = self.dragging();
-        if self.keys_open {
-            self.last_drag = None;
+        if self.keys.is_some() {
+            self.pointer.clear_preview();
             return was_dragging;
         }
         if let Some(mut modal) = self.modal.take() {
-            self.last_drag = None;
+            self.pointer.clear_preview();
             let ctx = self.modal_ctx();
             let before = modal.selection(&ctx);
             let step = modal.handle_mouse(mouse, ctx);
@@ -147,9 +266,9 @@ impl App {
             self.apply_step(step);
             return was_dragging || changed;
         }
-        if let Some(mut stroke) = self.stroke.take() {
+        if let Some(mut stroke) = self.pointer.take_stroke() {
             let point = self.source_point(geometry, mouse.column, mouse.row);
-            let brush = self.brush;
+            let brush = self.brush.controls;
             let mut centers = Vec::new();
             stroke
                 .stroke
@@ -162,7 +281,7 @@ impl App {
                     }
                 });
             }
-            self.stroke = Some(stroke);
+            self.pointer.set_stroke(stroke);
             return painted;
         }
         let position = (mouse.column, mouse.row).into();
@@ -176,10 +295,10 @@ impl App {
                 drag.index = to;
                 drag.moved = true;
                 self.select_layer_row(to);
-                self.layer_drag = Some(drag);
+                self.pointer.set_layer(drag);
                 return true;
             }
-            self.layer_drag = Some(drag);
+            self.pointer.set_layer(drag);
             return false;
         }
         if !geometry.area.contains(position) && !matches!(mouse.kind, MouseEventKind::Drag(_)) {
@@ -191,7 +310,7 @@ impl App {
                 if !area.contains(position) {
                     continue;
                 }
-                self.last_drag = None;
+                self.pointer.clear_preview();
                 let interacting = matches!(
                     mouse.kind,
                     MouseEventKind::Down(MouseButton::Left)
@@ -204,7 +323,7 @@ impl App {
                 }
                 let outcome = match focus {
                     Focus::Parameters => self.panel.handle_mouse(mouse, &GROUP_LENS),
-                    Focus::Brush => self.brush_picker.handle_mouse(mouse, BrushRow::ALL.len()),
+                    Focus::Brush => self.brush.handle_mouse(mouse),
                     Focus::Layers => {
                         let before = self.layers.selected(len);
                         let outcome = self.layers.handle_mouse(mouse, len);
@@ -220,7 +339,7 @@ impl App {
                                 if before != hit {
                                     self.select_layer(index, false);
                                 }
-                                self.layer_drag = Some(LayerDrag {
+                                self.pointer.set_layer(LayerDrag {
                                     index,
                                     moved: false,
                                     toggle: !changed_focus && before == hit,
@@ -246,10 +365,10 @@ impl App {
             }
         }
         if self.source_path().is_none() {
-            self.last_drag = None;
+            self.pointer.clear_preview();
             return was_dragging;
         }
-        if self.brush_on {
+        if self.brush.active {
             if mouse.kind == MouseEventKind::Down(MouseButton::Left)
                 && let Some(point) = self.source_point(geometry, mouse.column, mouse.row)
             {
@@ -262,21 +381,23 @@ impl App {
                 mouse.kind,
                 MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Drag(MouseButton::Left)
             ) && !minimap
-                && !self.last_drag.is_some_and(|drag| drag.minimap)
+                && !self.pointer.is_minimap_drag()
             {
-                self.last_drag = None;
+                self.pointer.clear_preview();
                 return false;
             }
         }
-        let before = (self.viewport.x, self.viewport.y);
-        let prev = self.last_drag.take();
+        let before = (self.view.viewport.x, self.view.viewport.y);
+        let prev = self.pointer.take_preview();
         let point = (mouse.column, mouse.row);
         if !geometry.overflows() || !geometry.area.contains(point.into()) {
-            self.last_drag = prev.filter(|drag| {
+            if let Some(drag) = prev.filter(|drag| {
                 drag.minimap
                     && geometry.overflows()
                     && matches!(mouse.kind, MouseEventKind::Drag(MouseButton::Left))
-            });
+            }) {
+                self.pointer.set_preview(drag);
+            }
             return was_dragging;
         }
         let (dx, dy) =
@@ -291,8 +412,8 @@ impl App {
                     && !(matches!(mouse.kind, MouseEventKind::Drag(_))
                         && prev.is_some_and(|drag| !drag.minimap))
                 {
-                    self.viewport.center_on_minimap(point, geometry);
-                    self.last_drag = Some(Drag {
+                    self.view.viewport.center_on_minimap(point, geometry);
+                    self.pointer.set_preview(Drag {
                         point,
                         origin: geometry.origin,
                         moved: false,
@@ -305,9 +426,9 @@ impl App {
                 {
                     return was_dragging;
                 } else if matches!(mouse.kind, MouseEventKind::Drag(_))
-                    && prev.is_some_and(|drag| drag.minimap)
+                    && let Some(drag) = prev.filter(|drag| drag.minimap)
                 {
-                    self.last_drag = prev;
+                    self.pointer.set_preview(drag);
                 } else {
                     let mut drag = Drag {
                         point,
@@ -324,25 +445,25 @@ impl App {
                             origin: drag.origin,
                             ..*geometry
                         };
-                        let before = (self.viewport.x, self.viewport.y);
-                        self.viewport.pan(
+                        let before = (self.view.viewport.x, self.view.viewport.y);
+                        self.view.viewport.pan(
                             (f64::from(i32::from(x) - i32::from(mouse.column)) * dx).round() as i64,
                             (f64::from(i32::from(y) - i32::from(mouse.row)) * dy).round() as i64,
                             &anchored,
                         );
-                        drag.moved |= before != (self.viewport.x, self.viewport.y);
+                        drag.moved |= before != (self.view.viewport.x, self.view.viewport.y);
                     }
-                    self.last_drag = Some(drag);
+                    self.pointer.set_preview(drag);
                 }
             }
-            MouseEventKind::ScrollUp => self.viewport.pan(0, -sy, geometry),
-            MouseEventKind::ScrollDown => self.viewport.pan(0, sy, geometry),
+            MouseEventKind::ScrollUp => self.view.viewport.pan(0, -sy, geometry),
+            MouseEventKind::ScrollDown => self.view.viewport.pan(0, sy, geometry),
             // Trackpads send horizontal swipes as sideways scrolls.
-            MouseEventKind::ScrollLeft => self.viewport.pan(-sx, 0, geometry),
-            MouseEventKind::ScrollRight => self.viewport.pan(sx, 0, geometry),
+            MouseEventKind::ScrollLeft => self.view.viewport.pan(-sx, 0, geometry),
+            MouseEventKind::ScrollRight => self.view.viewport.pan(sx, 0, geometry),
             _ => {}
         }
-        before != (self.viewport.x, self.viewport.y) || was_dragging != self.dragging()
+        before != (self.view.viewport.x, self.view.viewport.y) || was_dragging != self.dragging()
     }
 }
 

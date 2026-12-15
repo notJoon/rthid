@@ -892,8 +892,8 @@ mod tests {
         assert!(geometry.rings.get().is_some());
         assert!(app.grid_cache.mass.get().unwrap().get().is_none());
 
-        app.view = View::Mass;
-        app.mass_tones = Some(mass::WARM);
+        app.view.mode = View::Mass;
+        app.view.mass_tones = Some(mass::WARM);
         app.sync(layout.preview);
         assert!(Arc::ptr_eq(
             &geometry,

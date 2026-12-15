@@ -2,28 +2,117 @@
 
 use super::{App, Source};
 use crate::{
-    cells::{Pixels, View},
-    export,
+    cells::{Glyphs, Pixels, View},
     grid::GridCache,
-    life::Preview,
+    life::{Life, Preview},
     print::Placement,
-    viewport::{PreviewGeometry, Viewport},
+    viewport::{CELL_ASPECT, PreviewGeometry, Viewport},
 };
 use ratatui::layout::Rect;
-use rthid_dither::{dither::PaletteColor, mass};
+use rthid_dither::dither::PaletteColor;
 
 /// Composition placement that the stored viewport coordinates reference, absent without a source.
 pub(super) type ViewportBasis = Option<Placement>;
 
+/// Ephemeral terminal and layout runtime state for the preview pane (excluded from sessions).
+pub(crate) struct PreviewRuntime {
+    /// Glyph set for sampled Dithered cells and the minimap.
+    pub(crate) glyphs: Glyphs,
+    /// Terminal cell height divided by its width.
+    cell_aspect: f64,
+    /// Composition placement that the stored viewport coordinates reference.
+    basis: ViewportBasis,
+    /// Preview area used by settings edits between draws.
+    area: Rect,
+    /// Whether the last synced preview has a visible minimap.
+    minimap_visible: bool,
+    /// Easter egg Life animation on the dithered preview.
+    pub(crate) life: Life,
+}
+
+impl Default for PreviewRuntime {
+    fn default() -> Self {
+        Self {
+            glyphs: Glyphs::default(),
+            cell_aspect: CELL_ASPECT,
+            basis: None,
+            area: Rect::default(),
+            minimap_visible: false,
+            life: Life::default(),
+        }
+    }
+}
+
+impl PreviewRuntime {
+    pub(super) fn area(&self) -> Rect {
+        self.area
+    }
+
+    pub(super) fn minimap_visible(&self) -> bool {
+        self.minimap_visible
+    }
+
+    pub(super) fn set_basis(&mut self, basis: ViewportBasis) {
+        self.basis = basis;
+    }
+
+    pub(super) fn set_cell_aspect(&mut self, cell_aspect: f64) {
+        self.cell_aspect = cell_aspect;
+    }
+
+    pub(super) fn geometry(
+        &self,
+        viewport: &Viewport,
+        grid: (u32, u32),
+        area: Rect,
+    ) -> PreviewGeometry {
+        crate::viewport::geometry(viewport, grid, area, self.cell_aspect)
+    }
+
+    /// Updates the stored placement basis and remaps every live/snapshot viewport when the
+    /// grid dimensions, rotation, or flip changed. Returns whether the basis changed.
+    pub(super) fn remap_viewports<'a>(
+        &mut self,
+        new: ViewportBasis,
+        area: Rect,
+        source: (u32, u32),
+        viewports: impl Iterator<Item = &'a mut Viewport>,
+    ) -> bool {
+        let old = self.basis;
+        self.basis = new;
+
+        // Only grid size, rotation and flip move stored coordinates; composition pan and zoom do not.
+        let key = |basis: ViewportBasis| basis.map(|p| ((p.width, p.height), p.rotation, p.flip));
+        if key(old) == key(new) {
+            return false;
+        }
+
+        // An empty grid has no viewport position to carry over.
+        if let (Some(old), Some(new)) = (old, new) {
+            let aspect = self.cell_aspect;
+            for viewport in viewports {
+                viewport.resize_grid(
+                    (old.width, old.height),
+                    (new.width, new.height),
+                    area,
+                    aspect,
+                    |point| remap_center(point, old, new, source),
+                );
+            }
+        }
+        true
+    }
+}
+
 impl App {
     /// Whether the visible minimap uses mass study pixels.
     pub(crate) fn mass_inset_shown(&self, geometry: &PreviewGeometry) -> bool {
-        self.mass_minimap && self.mass_map_available(geometry)
+        self.view.mass_inset_shown(geometry)
     }
 
     /// Whether the current view can show a separate mass minimap.
     pub(crate) fn mass_map_available(&self, geometry: &PreviewGeometry) -> bool {
-        geometry.minimap.is_some() && self.view != View::Mass
+        self.view.mass_map_available(geometry)
     }
 
     /// Card grid dimensions, known before the next cache refresh.
@@ -46,25 +135,30 @@ impl App {
             )
         };
         let before = versions(&self.grid_cache);
-        self.preview_area = preview;
+        self.preview.area = preview;
         self.resize_viewports(preview);
-        let inset_mass = self.mass_minimap && self.geometry(preview).minimap.is_some();
+        let inset_mass = self.view.mass_minimap && self.geometry(preview).minimap.is_some();
         self.refresh(inset_mass);
         self.clamp_viewport(preview);
         let geometry = self.geometry(preview);
-        self.minimap_visible = geometry.minimap.is_some();
+        self.preview.minimap_visible = geometry.minimap.is_some();
         let version = self.grid_cache.dithered.version();
         let dither = self
             .grid_cache
             .dithered()
             .map(|dither| (dither.as_slice(), version));
-        self.life.sync(Preview {
-            dithered: self.view == View::Dithered,
-            painting: self.brush_on,
-            covered: self.overlay_open(),
+        let glyphs = self.preview.glyphs;
+        let mode = self.view.mode;
+        let painting = self.brush.active;
+        let covered = self.overlay_open();
+        let paper = (self.settings.palette.colors().len() - 1) as u8;
+        self.preview.life.sync(Preview {
+            dithered: mode == View::Dithered,
+            painting,
+            covered,
             dither,
-            paper: (self.settings.palette.colors().len() - 1) as u8,
-            glyphs: self.glyphs,
+            paper,
+            glyphs,
             geometry,
         });
         before != versions(&self.grid_cache)
@@ -72,12 +166,13 @@ impl App {
 
     /// Coordinates shared by preview input and rendering.
     pub fn geometry(&self, area: Rect) -> PreviewGeometry {
-        crate::viewport::geometry(&self.viewport, self.grid_size(), area, self.cell_aspect)
+        self.preview
+            .geometry(&self.view.viewport, self.grid_size(), area)
     }
 
     /// Uses the detected terminal font dimensions for preview geometry.
     pub(crate) fn set_cell_aspect(&mut self, cell_aspect: f64) {
-        self.cell_aspect = cell_aspect;
+        self.preview.set_cell_aspect(cell_aspect);
     }
 
     /// Keeps the viewport within the current grid and preview area.
@@ -85,10 +180,10 @@ impl App {
         if !self.grid_cache.has_source() {
             return;
         }
-        self.preview_area = area;
+        self.preview.area = area;
         let (w, h) = self.grid_size();
         self.resize_viewports(area);
-        let aspect = self.cell_aspect;
+        let aspect = self.preview.cell_aspect;
         // Snapshots share the live clamp so a resize (or a grid-shrinking edit) never dirties.
         for viewport in self.viewports_mut() {
             viewport.clamp(w, h, area, aspect);
@@ -98,18 +193,7 @@ impl App {
     /// Snapshots use live-grid coordinates so reverted edits compare clean. A save job
     /// has already captured its manifest, so disk keeps the integer viewport from save time.
     fn viewports_mut(&mut self) -> impl Iterator<Item = &mut Viewport> {
-        std::iter::once(&mut self.viewport)
-            .chain(self.saved.iter_mut().map(|saved| &mut saved.view.viewport))
-            .chain(
-                self.saving
-                    .iter_mut()
-                    .map(|save| &mut save.state.view.viewport),
-            )
-            .chain(
-                self.open_request
-                    .iter_mut()
-                    .map(|request| &mut request.state.view.viewport),
-            )
+        std::iter::once(&mut self.view.viewport).chain(self.sessions.viewports_mut())
     }
 
     pub(super) fn current_viewport_basis(&self) -> ViewportBasis {
@@ -117,85 +201,48 @@ impl App {
     }
 
     pub(super) fn resize_viewports(&mut self, area: Rect) {
-        let old = self.viewport_basis;
         let new = self.current_viewport_basis();
-        self.viewport_basis = new;
-        // Only grid size, rotation and flip move stored coordinates; composition pan and zoom do not.
-        let key = |basis: ViewportBasis| basis.map(|p| ((p.width, p.height), p.rotation, p.flip));
-        if key(old) == key(new) {
-            return;
-        }
-        self.last_drag = None;
-        // An empty grid has no viewport position to carry over.
-        let (Some(old), Some(new)) = (old, new) else {
-            return;
-        };
-        let aspect = self.cell_aspect;
         let source = self.source_size();
-        for viewport in self.viewports_mut() {
-            viewport.resize_grid(
-                (old.width, old.height),
-                (new.width, new.height),
-                area,
-                aspect,
-                |point| remap_center(point, old, new, source),
-            );
+        let viewports =
+            std::iter::once(&mut self.view.viewport).chain(self.sessions.viewports_mut());
+        if self.preview.remap_viewports(new, area, source, viewports) {
+            self.pointer.clear_preview();
         }
     }
 
     pub(super) fn mass_colors(&self) -> [PaletteColor; 4] {
-        self.mass_tones
-            .unwrap_or_else(|| mass::tones_from_palette(self.settings.palette.colors(), &self.mass))
+        self.view.mass_colors(self.settings.palette.colors())
     }
 
     /// Refreshes grid/dither/mass caches and queues updated companion exports.
     pub(super) fn refresh(&mut self, inset_mass: bool) {
-        let need_dither = self.view == View::Dithered || self.has_export();
-        let need_mass = self.view == View::Mass || inset_mass || self.mass_export.is_some();
+        let need_dither = self.view.mode == View::Dithered || self.exports.has_png();
+        let need_mass = self.view.mode == View::Mass || inset_mass || self.exports.has_mass();
         let tones = need_mass.then(|| self.mass_colors());
         self.grid_cache.refresh(
             &self.document,
             &self.settings,
             need_dither,
-            &self.mass,
+            &self.view.mass,
             tones.as_ref(),
         );
-        if let Some(export) = &mut self.export
-            && export.select_card(self.settings.card)
-            && self.notice.as_ref().is_some_and(|notice| matches!(&notice.source, Source::Export(path) if export.paths().contains(path)))
+        if let Some(paths) = self.exports.select_card(self.settings.card)
+            && self.notice.as_ref().is_some_and(
+                |notice| matches!(&notice.source, Source::Export(path) if paths.contains(path)),
+            )
         {
             self.notice = None;
         }
-        if let Some(placement) = self.grid_cache.placement(&self.settings)
-            && let Some(export) = &mut self.export
-            && let Some(job) = export.sync(
-                &self.grid_cache,
-                &self.document,
-                &self.settings,
-                placement,
-                self.original.clone(),
-            )
-        {
-            self.outbox.push((job, export::COMPANION_TAG));
-        }
-        if let (Some(export), Some(tones)) = (&mut self.mass_export, tones) {
-            let version = self.grid_cache.mass_version();
-            if let (Some(preview), Some(geometry)) =
-                (self.grid_cache.grid(), self.grid_cache.mass_geometry())
-            {
-                if let Some(job) = export.sync(
-                    version,
-                    preview,
-                    geometry,
-                    tones.map(|tone| tone.rgb),
-                    &self.mass,
-                ) {
-                    self.outbox.push((job, export::COMPANION_TAG));
-                }
-            } else if let Some((_, error)) = self.grid_cache.mass_error() {
-                export.fail(version, error);
-            }
-        }
+        let original = self.source.as_ref().and_then(|s| s.original()).cloned();
+        self.exports.sync_companion(
+            &self.grid_cache,
+            &self.document,
+            &self.settings,
+            original,
+            tones,
+            &self.view.mass,
+            &mut self.outbox,
+        );
     }
 
     /// Selected preview pixels after sync, or None without a source.
@@ -203,7 +250,7 @@ impl App {
     /// Panics if the selected processed view was never built.
     pub fn displayed(&self) -> Option<Pixels<'_>> {
         let grid = self.grid_cache.grid()?;
-        Some(match self.view {
+        Some(match self.view.mode {
             View::Original => Pixels::Rgb {
                 image: grid,
                 version: self.grid_cache.grid_version(),
@@ -227,7 +274,7 @@ impl App {
 
     /// Minimap pixels after sync, or None without a source.
     pub fn inset(&self) -> Option<Pixels<'_>> {
-        if self.mass_minimap
+        if self.view.mass_minimap
             && let Some(image) = self.grid_cache.mass()
         {
             return Some(Pixels::Rgb {

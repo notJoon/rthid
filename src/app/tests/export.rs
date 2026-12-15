@@ -172,7 +172,7 @@ fn image_export_updates_for_dot_size_and_rotation() {
         encoded_export(jobs(&mut app).pop().unwrap()).1.dimensions(),
         (60, 40)
     );
-    app.view = View::Mass;
+    app.view.mode = View::Mass;
     app.refresh(false);
     assert!(jobs(&mut app).is_empty());
     let before = versions(&app);
@@ -181,7 +181,7 @@ fn image_export_updates_for_dot_size_and_rotation() {
     app.refresh(false);
     assert_eq!(versions(&app), before);
     assert_eq!(app.grid_cache.mass_version(), mass_version);
-    assert_eq!(app.view, View::Mass);
+    assert_eq!(app.view.mode, View::Mass);
     assert_eq!(app.grid_size(), (30, 20));
     assert_eq!(
         encoded_export(jobs(&mut app).pop().unwrap()).1.dimensions(),
@@ -284,7 +284,7 @@ fn mass_svg_queues_once_and_writes_svg() {
 fn failed_mass_svg_app() -> (App, PathBuf) {
     let path = PathBuf::from("mass.svg");
     let mut app = App::new(None, None, Some(path.clone()), None, Loaded::default());
-    app.mass.sigma = -1.0;
+    app.view.mass.sigma = -1.0;
     app.open_image("test.png".into(), RgbaImage::new(8, 6), None);
     (app, path)
 }
@@ -303,7 +303,7 @@ fn mass_svg_reports_a_failed_mass_build() {
 #[test]
 fn mass_svg_recovers_after_a_failed_mass_build() {
     let (mut app, path) = failed_mass_svg_app();
-    app.mass = MassOptions::default();
+    app.view.mass = MassOptions::default();
     app.refresh(false);
     assert!(
         matches!(jobs(&mut app).as_slice(), [Job::Export { path: output, .. }] if output == &path)
@@ -427,14 +427,14 @@ fn open_image_resets_navigation_and_rewrites_companion() {
     app.settings.pan_x = 25;
     app.settings.pan_y = -40;
     app.settings.flip = true;
-    app.view = View::Dithered;
+    app.view.mode = View::Dithered;
     app.refresh(false);
     let settings = app.settings.clone();
     let before = versions(&app);
-    app.viewport.zoom = Zoom::In(2);
-    app.viewport.x = 1;
-    app.viewport.hide_minimap = true;
-    app.last_drag = Some(Drag {
+    app.view.viewport.zoom = Zoom::In(2);
+    app.view.viewport.x = 1;
+    app.view.viewport.hide_minimap = true;
+    app.pointer.set_preview(Drag {
         point: (3, 4),
         origin: (1, 0),
         moved: true,
@@ -443,10 +443,10 @@ fn open_image_resets_navigation_and_rewrites_companion() {
     let path = PathBuf::from("replacement.png");
     app.open_image(path.clone(), RgbaImage::new(3, 5), None);
     assert_eq!(app.source_path(), Some(path.as_path()));
-    assert_eq!(app.viewport.zoom, Zoom::Fit);
-    assert_eq!((app.viewport.x, app.viewport.y), (0, 0));
-    assert!(!app.viewport.hide_minimap);
-    assert!(app.last_drag.is_none() && app.view == View::Original);
+    assert_eq!(app.view.viewport.zoom, Zoom::Fit);
+    assert_eq!((app.view.viewport.x, app.view.viewport.y), (0, 0));
+    assert!(!app.view.viewport.hide_minimap);
+    assert!(app.pointer.preview_drag().is_none() && app.view.mode == View::Original);
     assert_eq!(app.settings.rotation, Rotation::R0);
     assert!(!app.settings.flip);
     assert_eq!(
@@ -621,7 +621,7 @@ fn pending_interactive_export_is_protected_when_opening_a_session() {
             original_path: None,
             document: saved.document.clone(),
             settings: saved.settings.clone(),
-            view: crate::session::ViewState::capture(&saved),
+            view: saved.view.clone(),
         },
     )
     .unwrap();
@@ -711,7 +711,7 @@ fn export_rejects_the_source_session_and_all_companion_destinations() {
     );
     let session = dir.path().join("photo.rthid");
     std::fs::create_dir(&session).unwrap();
-    app.session = Some(session.clone());
+    app.sessions.dir = Some(session.clone());
     jobs(&mut app);
     for path in [
         source,

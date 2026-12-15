@@ -1,8 +1,7 @@
-//! Document and session lifecycle, layer management, and paint history.
+//! Document and session lifecycle, loaded source identity, layers, and paint history.
 
 use super::App;
 use crate::{
-    cells::View,
     document::{Document, Revision},
     modal::{Effect, Modal},
     session::{self, Session, ViewState},
@@ -11,12 +10,54 @@ use crate::{
 };
 use image::RgbaImage;
 use ratatui::crossterm::event::KeyCode;
-use rthid_io::io::Job;
+use rthid_io::io::{IoError, Job};
 use rthid_widgets::Confirm;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+/// Loaded source image identity and optional full-resolution backup.
+pub(super) struct LoadedSource {
+    pub(super) path: PathBuf,
+    pub(super) original: Option<Arc<RgbaImage>>,
+    pub(super) original_path: Option<PathBuf>,
+}
+
+impl LoadedSource {
+    pub(super) fn from_image(path: PathBuf, original: Option<Arc<RgbaImage>>) -> Self {
+        let original_path = Some(path.clone());
+        Self {
+            path,
+            original,
+            original_path,
+        }
+    }
+
+    pub(super) fn from_session(
+        path: PathBuf,
+        original: Option<Arc<RgbaImage>>,
+        original_path: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            path,
+            original,
+            original_path,
+        }
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(super) fn original(&self) -> Option<&Arc<RgbaImage>> {
+        self.original.as_ref()
+    }
+
+    pub(super) fn original_path(&self) -> Option<&Path> {
+        self.original_path.as_deref()
+    }
+}
 
 /// Snapshot of user-editable state compared against live state to detect unsaved edits.
 #[derive(Clone, PartialEq)]
@@ -45,6 +86,148 @@ pub(super) struct OpenRequest {
     pub(super) dialog: Option<u64>,
     /// Status label shown until this request finishes.
     pub(super) label: String,
+}
+
+/// Result of reconciling a finished session save against [`SessionTracker`].
+pub(super) enum SaveCompletion {
+    /// Save was superseded or belongs to a stale token and should be ignored.
+    Ignored,
+    /// Save became the newest confirmed session state.
+    Saved(PathBuf),
+    /// Save failed and should be reported on the status line.
+    Failed(IoError),
+}
+
+/// Tracks session directory identity, unsaved-change snapshots, in-flight saves, and open requests.
+#[derive(Default)]
+pub(super) struct SessionTracker {
+    /// Directory used when saving the current editing session.
+    pub(super) dir: Option<PathBuf>,
+    pub(super) saved: Option<SavedState>,
+    saved_token: u64,
+    save_uncertain: bool,
+    pub(super) saving: Vec<SessionSave>,
+    pub(super) open_request: Option<OpenRequest>,
+}
+
+impl SessionTracker {
+    pub(super) fn dir(&self) -> Option<&Path> {
+        self.dir.as_deref()
+    }
+
+    pub(super) fn loading_label(&self) -> Option<&str> {
+        self.open_request.as_ref().map(|r| r.label.as_str())
+    }
+
+    pub(super) fn is_loading(&self) -> bool {
+        self.open_request.is_some()
+    }
+
+    /// Resets per-document persistence state while retaining in-flight saves for older documents.
+    pub(super) fn reset_for_new_document(&mut self) {
+        self.saved_token = 0;
+        self.save_uncertain = false;
+        self.dir = None;
+    }
+
+    pub(super) fn set_dir(&mut self, dir: PathBuf) {
+        self.dir = Some(dir);
+    }
+
+    pub(super) fn record_saved(&mut self, state: SavedState) {
+        self.saved = Some(state);
+    }
+
+    /// Whether live state differs from the last confirmed or in-flight save for `document_id`.
+    pub(super) fn modified(&self, document_id: u64, current: impl FnOnce() -> SavedState) -> bool {
+        let current = std::cell::LazyCell::new(current);
+        self.save_uncertain
+            || self
+                .saving
+                .iter()
+                .any(|save| save.document == document_id && save.state != *current)
+            || self.saved.as_ref().is_some_and(|saved| *saved != *current)
+    }
+
+    pub(super) fn has_pending_save(&self, dir: &Path, document_id: u64) -> bool {
+        self.saving
+            .iter()
+            .any(|save| save.dir == dir && save.document == document_id)
+    }
+
+    /// Records a new in-flight save, replacing any older save targeting the same directory.
+    pub(super) fn begin_save(
+        &mut self,
+        token: u64,
+        document: u64,
+        dir: PathBuf,
+        state: SavedState,
+    ) {
+        // IO reports only the newest save per directory, so older entries never complete.
+        let superseded = self.saving.iter().any(|save| save.dir == dir);
+        self.saving.retain(|save| save.dir != dir);
+        self.saving.push(SessionSave {
+            token,
+            document,
+            dir,
+            state,
+            superseded,
+        });
+    }
+
+    /// Reconciles a finished save job with monotonic token ordering and uncertainty tracking.
+    pub(super) fn complete_save(
+        &mut self,
+        tag: u64,
+        document_id: u64,
+        result: Result<PathBuf, IoError>,
+    ) -> SaveCompletion {
+        let Some(index) = self.saving.iter().position(|save| save.token == tag) else {
+            return SaveCompletion::Ignored;
+        };
+        let save = self.saving.remove(index);
+        match result {
+            Ok(dir) if document_id == save.document && save.token > self.saved_token => {
+                self.saved_token = save.token;
+                self.save_uncertain = false;
+                self.dir = Some(dir.clone());
+                self.saved = Some(save.state);
+                SaveCompletion::Saved(dir)
+            }
+            Ok(_) => SaveCompletion::Ignored,
+            Err(error) => {
+                if save.superseded && document_id == save.document {
+                    self.save_uncertain = true;
+                }
+                SaveCompletion::Failed(error)
+            }
+        }
+    }
+
+    pub(super) fn begin_open(&mut self, request: OpenRequest) {
+        self.open_request = Some(request);
+    }
+
+    pub(super) fn take_open(&mut self, tag: u64) -> Option<OpenRequest> {
+        self.open_request.take_if(|request| request.token == tag)
+    }
+
+    /// Mutable access to every retained snapshot viewport so resize clamping never dirties state.
+    pub(super) fn viewports_mut(&mut self) -> impl Iterator<Item = &mut Viewport> {
+        self.saved
+            .iter_mut()
+            .map(|saved| &mut saved.view.viewport)
+            .chain(
+                self.saving
+                    .iter_mut()
+                    .map(|save| &mut save.state.view.viewport),
+            )
+            .chain(
+                self.open_request
+                    .iter_mut()
+                    .map(|request| &mut request.state.view.viewport),
+            )
+    }
 }
 
 impl App {
@@ -159,18 +342,12 @@ impl App {
         image: RgbaImage,
         original: Option<Arc<RgbaImage>>,
     ) {
-        self.original_path = Some(path.clone());
-        self.set_image(path, image.into(), original);
+        self.set_image(LoadedSource::from_image(path, original), image.into());
         self.refresh(false);
         self.record_saved();
     }
 
-    fn set_image(
-        &mut self,
-        path: PathBuf,
-        image: Arc<RgbaImage>,
-        original: Option<Arc<RgbaImage>>,
-    ) {
+    fn set_image(&mut self, source: LoadedSource, image: Arc<RgbaImage>) {
         if let Some(original) = self.modal.as_ref().and_then(Modal::editor_original) {
             self.settings = original.clone();
         }
@@ -184,49 +361,39 @@ impl App {
             .layers
             .selected(self.document.layers().len())
             .unwrap_or(0);
-        self.layer_drag = None;
-        self.stroke = None;
-        self.saved_token = 0;
-        self.save_uncertain = false;
-        self.source_path = Some(path);
-        self.session = None;
+        self.pointer.clear();
+        self.sessions.reset_for_new_document();
+        self.source = Some(source);
         self.document = Document::new(image.width(), image.height());
         self.layers.invalidate();
         self.layers.select(row);
         self.grid_cache.set_source(image);
-        self.original = original;
-        self.viewport = Viewport::default();
-        self.last_drag = None;
+        self.view.reset_for_new_image();
         self.settings.reset_composition();
-        self.viewport_basis = self.current_viewport_basis();
-        self.view = View::Original;
-        self.mass_return = View::Original;
+        self.preview.set_basis(self.current_viewport_basis());
     }
 
     pub(super) fn current_state(&self) -> SavedState {
         SavedState {
             revision: self.document.revision(),
             settings: self.settings.clone(),
-            view: ViewState::capture(self),
+            view: self.view.clone(),
             selected: self.document.selected(),
         }
     }
 
     /// Records the current document as the initial saved state.
     pub(crate) fn record_saved(&mut self) {
-        self.saved = Some(self.current_state());
+        let state = self.current_state();
+        self.sessions.record_saved(state);
     }
 
     /// Whether document, processing or preview state differs from the last saved snapshot.
     pub(crate) fn modified(&self) -> bool {
-        let current = std::cell::LazyCell::new(|| self.current_state());
-        self.source_path.is_some()
-            && (self.save_uncertain
-                || self
-                    .saving
-                    .iter()
-                    .any(|save| save.document == self.document.id() && save.state != *current)
-                || self.saved.as_ref().is_some_and(|saved| *saved != *current))
+        self.source.is_some()
+            && self
+                .sessions
+                .modified(self.document.id(), || self.current_state())
     }
 
     /// Replaces source, settings and layers with a validated session and fresh history.
@@ -239,14 +406,16 @@ impl App {
             .layers
             .selected(self.document.layers().len())
             .unwrap_or(0);
-        self.set_image(session.source_path, session.source, original);
-        self.original_path = session.original_path;
+        self.set_image(
+            LoadedSource::from_session(session.source_path, original, session.original_path),
+            session.source,
+        );
         self.document = session.document;
         self.layers.select(row);
         self.settings = session.settings;
-        session.view.restore(self);
-        self.viewport_basis = self.current_viewport_basis();
-        self.session = Some(dir);
+        self.view = session.view;
+        self.preview.set_basis(self.current_viewport_basis());
+        self.sessions.set_dir(dir);
         self.refresh(false);
         self.record_saved();
     }
@@ -256,21 +425,19 @@ impl App {
             return;
         };
         let dir = self
-            .session
-            .clone()
+            .sessions
+            .dir()
+            .map(Path::to_path_buf)
             .unwrap_or_else(|| session::default_path(source));
         if session::nested(&dir) {
             self.set_notice("cannot save a session inside a session folder".into());
             return;
         }
-        let own_pending = self
-            .saving
-            .iter()
-            .any(|save| save.dir == dir && save.document == self.document.id());
+        let own_pending = self.sessions.has_pending_save(&dir, self.document.id());
         if !own_pending && dir.exists() && !session::is_saveable(&dir) {
             self.set_notice(format!("save: not a session directory: {}", dir.display()));
         } else if !own_pending
-            && self.session.is_none()
+            && self.sessions.dir().is_none()
             && dir.exists()
             && std::fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_some())
         {
@@ -294,34 +461,31 @@ impl App {
     }
 
     pub(super) fn save_session(&mut self, dir: PathBuf) {
-        let Some(source) = self.grid_cache.source.clone() else {
+        let (Some(source_pixels), Some(loaded)) =
+            (self.grid_cache.source.clone(), self.source.as_ref())
+        else {
             return;
         };
-        let token = self.next_token();
-        // IO reports only the newest save per directory, so older entries never complete.
-        let superseded = self.saving.iter().any(|save| save.dir == dir);
-        self.saving.retain(|save| save.dir != dir);
-        self.saving.push(SessionSave {
-            token,
-            document: self.document.id(),
-            dir: dir.clone(),
-            state: self.current_state(),
-            superseded,
-        });
+        let source_path = loaded.path.clone();
+        let original_path = loaded.original_path.clone();
+        let token = self.outbox.next_token();
+        let state = self.current_state();
+        self.sessions
+            .begin_save(token, self.document.id(), dir.clone(), state);
         self.set_notice(format!(
             "saving {}",
             dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy()
         ));
         let snapshot = Session {
-            source_path: self.source_path.clone().unwrap(),
-            original_path: self.original_path.clone(),
-            source,
+            source_path,
+            original_path,
+            source: source_pixels,
             document: self.document.clone(),
             settings: self.settings.clone(),
-            view: ViewState::capture(self),
+            view: self.view.clone(),
         };
-        let protect = self.protected_exports();
-        self.outbox.push((
+        let protect = self.exports.protected_paths();
+        self.outbox.push(
             Job::Save {
                 dir,
                 write: Box::new(move |dir| {
@@ -330,7 +494,7 @@ impl App {
                 }),
             },
             token,
-        ));
+        );
     }
 
     /// Queues an image load and shows its file name while loading.
@@ -352,11 +516,13 @@ impl App {
         let resolved = rthid_io::path::resolve_entered(&path, dir.as_deref());
         let routed = session::route(&resolved);
         let display = routed.as_ref().unwrap_or(&resolved);
-        let token = self.next_token();
-        self.open_request = Some(OpenRequest {
-            state: self.current_state(),
+        let token = self.outbox.next_token();
+        let state = self.current_state();
+        let dialog = self.dialog();
+        self.sessions.begin_open(OpenRequest {
+            state,
             token,
-            dialog: self.dialog(),
+            dialog,
             label: format!(
                 "Loading {}",
                 display
@@ -366,13 +532,13 @@ impl App {
             ),
         });
         self.notice = None;
-        let protect = self.protected_exports();
+        let protect = self.exports.protected_paths();
         let job = if let Some(resolved) = routed {
             Job::load(resolved, move |dir| session::load(dir, &protect))
         } else {
             Job::Open { path, dir, protect }
         };
-        self.outbox.push((job, token));
+        self.outbox.push(job, token);
     }
 
     /// Queues a directory listing for the active file or export picker.
@@ -384,13 +550,13 @@ impl App {
         } else {
             Job::List(path)
         };
-        self.outbox.push((job, tag));
+        self.outbox.push(job, tag);
     }
 
     /// Starting directory for opening files or exporting relative to the current document.
     pub(super) fn picker_start_dir(&self) -> PathBuf {
-        self.session
-            .as_deref()
+        self.sessions
+            .dir()
             .and_then(Path::parent)
             .or_else(|| self.source_path().and_then(Path::parent))
             .filter(|path| !path.as_os_str().is_empty())

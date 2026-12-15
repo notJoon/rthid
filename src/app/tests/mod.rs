@@ -1,15 +1,20 @@
-use super::{input::pan_delta, mouse::mouse_event, *};
+use super::{
+    input::pan_delta,
+    mouse::{Drag, LayerDrag, mouse_event},
+    *,
+};
 use crate::{
     Format,
+    brush::Brush,
     cells::Pixels,
     document::ExposureMap,
     modal::{Next, PATH_MAX_CHARS, Step},
-    session::{Session, ViewState},
+    session::Session,
     settings::{BUSINESS_CARD, Dither, Rotation, Template, Templates},
     store::Change,
     test_support::{click, drag, key, release, test_layout as standard_layout},
     ui::Layout,
-    viewport::Zoom,
+    viewport::{Viewport, Zoom},
 };
 use ratatui::{
     crossterm::event::{
@@ -17,8 +22,9 @@ use ratatui::{
     },
     layout::Rect,
 };
-use rthid_dither::dither::Mode;
+use rthid_dither::{dither::Mode, mass::MassOptions};
 use rthid_io::io::{Cause as IoCause, IoError, Op as IoOp, Opened, Outcome as IoOutcome};
+use std::sync::Arc;
 
 mod brush;
 mod documents;
@@ -51,11 +57,11 @@ fn opened_photo() -> IoOutcome {
 fn done(app: &App, outcome: IoOutcome) -> Done {
     let tag = match outcome {
         IoOutcome::Opened(_) | IoOutcome::Loaded(_) => {
-            app.open_request.as_ref().map_or(0, |r| r.token)
+            app.sessions.open_request.as_ref().map_or(0, |r| r.token)
         }
         IoOutcome::Listed(_) => app.dialog().unwrap_or(0),
         IoOutcome::Exported(_) => crate::export::COMPANION_TAG,
-        _ => app.last_token,
+        _ => app.outbox.last_token(),
     };
     Done::new(tag, std::time::Duration::ZERO, outcome)
 }
@@ -163,11 +169,11 @@ fn grid_resize_fixture() -> App {
 fn snapshot(app: &App) -> Session {
     Session {
         source: app.grid_cache.source.clone().unwrap(),
-        source_path: app.source_path.clone().unwrap(),
+        source_path: app.source_path().unwrap().to_path_buf(),
         original_path: None,
         document: app.document.clone(),
         settings: app.settings.clone(),
-        view: ViewState::capture(app),
+        view: app.view.clone(),
     }
 }
 

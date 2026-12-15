@@ -239,10 +239,7 @@ fn write_raster(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        app::App,
-        session::{Session, ViewState},
-    };
+    use crate::{app::App, session::Session};
     use image::{Rgba, RgbaImage};
 
     fn write_session(dir: &Path, original_path: Option<PathBuf>) {
@@ -255,7 +252,7 @@ mod tests {
                 source: app.grid_cache.source.clone().unwrap(),
                 document: app.document.clone(),
                 settings: app.settings.clone(),
-                view: ViewState::capture(&app),
+                view: app.view.clone(),
             },
         )
         .unwrap();

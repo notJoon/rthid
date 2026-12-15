@@ -112,7 +112,7 @@ fn results_for_a_closed_dialog_leave_a_reopened_dialog_alone() {
             image: RgbaImage::new(2, 3),
         })),
     )));
-    assert!(app.open_request.is_none());
+    assert!(app.sessions.open_request.is_none());
     assert_eq!(
         app.source_path(),
         Some(std::path::Path::new("/first/a.png"))
@@ -129,7 +129,7 @@ fn results_for_a_closed_dialog_leave_a_reopened_dialog_alone() {
 fn open_dialog_requests_listing_and_retains_failed_open() {
     for source in [None, Some(PathBuf::from("/images/photo.png"))] {
         let mut app = App::empty();
-        app.source_path = source.clone();
+        app.source = source.clone().map(|p| LoadedSource::from_image(p, None));
         press(&mut app, KeyCode::Char('o'));
         let dir = if source.is_some() { "/images" } else { "." };
         assert!(

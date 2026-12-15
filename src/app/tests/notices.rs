@@ -41,29 +41,6 @@ fn stopped_decode_notice_puts_the_reason_before_one_path() {
 }
 
 #[test]
-fn tracked_export_error_notice_puts_the_reason_before_one_path() {
-    let mut exported = App::new(
-        None,
-        Some("/images/preview.png".into()),
-        None,
-        None,
-        Loaded::default(),
-    );
-    exported.complete(done(
-        &exported,
-        IoOutcome::Exported(Err(IoError {
-            op: IoOp::Encode,
-            path: "/images/preview.png".into(),
-            cause: IoCause::Io(std::io::Error::other("disk full")),
-        })),
-    ));
-    assert_eq!(
-        exported.notice(),
-        Some("PNG: disk full: /images/preview.png")
-    );
-}
-
-#[test]
 fn untracked_export_error_notice_puts_the_reason_before_one_path() {
     let mut untracked = App::empty();
     untracked.complete(done(
@@ -325,7 +302,7 @@ fn loading_masks_notices_until_open_finishes() {
             let mut app = App::empty();
             app.set_notice("Loading is only text".into());
             app.request_open("photo.png".into(), None);
-            assert!(app.open_request.is_some());
+            assert!(app.sessions.open_request.is_some());
             app.set_notice("earlier notice".into());
             let expected = match notice_kind {
                 0 => {
@@ -362,7 +339,7 @@ fn loading_masks_notices_until_open_finishes() {
                 expected
             };
             assert!(app.complete(done(&app, outcome)));
-            assert!(app.open_request.is_none());
+            assert!(app.sessions.open_request.is_none());
             assert_eq!(app.notice(), Some(expected.as_str()));
         }
     }

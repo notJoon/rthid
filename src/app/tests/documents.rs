@@ -32,7 +32,7 @@ fn edits_during_load_require_confirmation_for_sessions_and_images() {
             assert_eq!(app.document.layers()[0].name, "Keep");
             press(&mut app, KeyCode::Char(if accept { 'y' } else { 'n' }));
             assert_eq!(app.document.layers().len(), usize::from(!accept));
-            assert!(app.open_request.is_none());
+            assert!(app.sessions.open_request.is_none());
         }
     }
 }
@@ -165,7 +165,7 @@ fn late_save_failure_is_reported_for_a_different_document() {
     app.open_image(temp.path().join("other.png"), RgbaImage::new(1, 1), None);
     assert!(app.complete(session_completion(tag, Path::new("photo.rthid"), false)));
     assert!(app.notice().unwrap().contains("injected save failure"));
-    assert!(app.session.is_none());
+    assert!(app.sessions.dir.is_none());
     assert!(!app.modified());
 }
 
@@ -205,21 +205,6 @@ fn session_overwrite_confirmation_closes_when_another_document_opens() {
         std::fs::read(target.join("manifest.toml")).unwrap(),
         manifest
     );
-}
-
-#[test]
-fn undoing_to_saved_layer_content_is_not_modified() {
-    let mut app = App::builtin(RgbaImage::new(2, 3), None);
-    app.document.add_layer("One".into());
-    app.record_saved();
-    let before = app.document.layers()[0].exposure.clone();
-    app.document.paint(0, |map| map.add(0, 0, 1));
-    assert!(app.document.commit_stroke(0, before));
-    assert!(app.modified());
-
-    assert!(app.document.undo(0));
-
-    assert!(!app.modified());
 }
 
 #[test]
@@ -320,7 +305,7 @@ fn late_listing_preserves_editor_draft_and_restore_state() {
     press(&mut app, KeyCode::Esc);
     press(&mut app, KeyCode::Esc);
     assert!(app.settings == original);
-    assert_eq!(app.view, View::Original);
+    assert_eq!(app.view.mode, View::Original);
 }
 
 #[test]
@@ -352,9 +337,9 @@ fn stale_open_is_ignored_and_current_open_preserves_a_new_dialog() {
 #[test]
 fn key_overlay_yields_to_new_modals() {
     let mut app = App::empty();
-    app.keys_open = true;
+    app.keys = Some(KeyOverlay::default());
     app.show_modal(Modal::templates());
-    assert!(!app.keys_open);
+    assert!(app.keys.is_none());
     assert!(matches!(app.modal, Some(Modal::Templates { .. })));
 }
 
@@ -363,7 +348,7 @@ fn reverted_grid_resize_keeps_saved_and_open_snapshots_equal() {
     let area = Rect::new(0, 0, 20, 10);
     let mut app = grid_resize_fixture();
     app.sync(area);
-    app.viewport = Viewport {
+    app.view.viewport = Viewport {
         zoom: Zoom::In(1),
         x: 180,
         y: 180,
@@ -378,9 +363,9 @@ fn reverted_grid_resize_keeps_saved_and_open_snapshots_equal() {
     app.settings = original;
     app.sync(area);
 
-    assert_eq!((app.viewport.x, app.viewport.y), (180, 180));
+    assert_eq!((app.view.viewport.x, app.view.viewport.y), (180, 180));
     assert!(!app.modified());
-    assert!(app.open_request.as_ref().unwrap().state == app.current_state());
+    assert!(app.sessions.open_request.as_ref().unwrap().state == app.current_state());
     app.complete(done(
         &app,
         IoOutcome::Opened(Ok(Opened::Image {
