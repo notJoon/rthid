@@ -1,11 +1,22 @@
-use super::*;
+use super::{input::pan_delta, mouse::mouse_event, *};
 use crate::{
-    modal::PATH_MAX_CHARS,
-    settings::{BUSINESS_CARD, Dither, Rotation, Templates},
+    Format,
+    cells::Pixels,
+    document::ExposureMap,
+    modal::{Next, PATH_MAX_CHARS, Step},
+    session::{Session, ViewState},
+    settings::{BUSINESS_CARD, Dither, Rotation, Template, Templates},
+    store::Change,
     test_support::{click, drag, key, release, test_layout as standard_layout},
     ui::Layout,
+    viewport::Zoom,
 };
-use ratatui::layout::Rect;
+use ratatui::{
+    crossterm::event::{
+        KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+    },
+    layout::Rect,
+};
 use rthid_dither::dither::Mode;
 use rthid_io::io::{Cause as IoCause, IoError, Op as IoOp, Opened, Outcome as IoOutcome};
 
