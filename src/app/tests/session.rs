@@ -40,11 +40,11 @@ fn overlapping_session_saves_keep_the_newest_successful_baseline() {
         app.settings.flip = false;
         ctrl(&mut app, 's');
         assert!(app.modal.is_none());
-        assert_eq!(app.saving.len(), 1);
+        assert_eq!(app.sessions.saving.len(), 1);
         let second = app.take_jobs().pop().unwrap().1;
         assert!(!app.complete(session_completion(first, &dir, true)));
         app.complete(session_completion(second, &dir, second_succeeds));
-        assert_eq!(app.session.as_ref(), second_succeeds.then_some(&dir));
+        assert_eq!(app.sessions.dir.as_ref(), second_succeeds.then_some(&dir));
         assert_eq!(app.modified(), !second_succeeds);
         if !second_succeeds {
             assert!(app.notice().unwrap().contains("injected save failure"));
@@ -59,10 +59,11 @@ fn pending_session_save_requires_quit_confirmation_after_reverting() {
     app.open_image(temp.path().join("photo.png"), RgbaImage::new(2, 3), None);
     app.settings.flip = true;
     ctrl(&mut app, 's');
-    assert_eq!(app.saving.len(), 1);
+    assert_eq!(app.sessions.saving.len(), 1);
     app.settings.flip = false;
     assert!(
-        app.saved
+        app.sessions
+            .saved
             .as_ref()
             .is_some_and(|saved| *saved == app.current_state())
     );
@@ -93,7 +94,7 @@ fn superseded_save_failure_stays_modified_until_success() {
     app.settings.flip = false;
     app.save_session(dir.clone());
     let latest = app.take_jobs().pop().unwrap().1;
-    assert_eq!(app.saving.len(), 1);
+    assert_eq!(app.sessions.saving.len(), 1);
     app.complete(session_completion(latest, &dir, false));
     assert!(app.modified());
     press(&mut app, KeyCode::Char('q'));
@@ -128,12 +129,12 @@ fn session_save_rejects_exports_inside_the_directory_without_changing_files() {
         let manifest = if existing {
             session::write(&dir, snapshot(&app)).unwrap();
             std::fs::write(&destination, b"keep export").unwrap();
-            app.session = Some(dir.clone());
+            app.sessions.dir = Some(dir.clone());
             Some(std::fs::read(dir.join("manifest.toml")).unwrap())
         } else {
             None
         };
-        let saved = app.saved.clone();
+        let saved = app.sessions.saved.clone();
         app.settings.flip = true;
         ctrl(&mut app, 's');
         run_session_job(&mut app);
@@ -147,7 +148,7 @@ fn session_save_rejects_exports_inside_the_directory_without_changing_files() {
                 .as_str()
             )
         );
-        assert!(app.saved == saved);
+        assert!(app.sessions.saved == saved);
         assert!(app.modified());
         if let Some(manifest) = manifest {
             assert_eq!(std::fs::read(&destination).unwrap(), b"keep export");
@@ -234,7 +235,7 @@ fn session_source_paths_route_to_sessions_and_match_shared_load_errors() {
     app.open_image("other.png".into(), RgbaImage::new(1, 1), None);
     app.request_open(source.clone(), None);
     run_session_job(&mut app);
-    assert_eq!(app.session.as_ref(), Some(&dir));
+    assert_eq!(app.sessions.dir.as_ref(), Some(&dir));
     assert_eq!(app.document.layers()[0].name, "Stored");
     app.open_dialog(dir.clone());
     app.request_open(
@@ -242,7 +243,7 @@ fn session_source_paths_route_to_sessions_and_match_shared_load_errors() {
         Some(dir.clone()),
     );
     run_session_job(&mut app);
-    assert_eq!(app.session.as_ref(), Some(&dir));
+    assert_eq!(app.sessions.dir.as_ref(), Some(&dir));
     let before = std::fs::read(dir.join("manifest.toml")).unwrap();
     let shared_error = session::load(&dir, &[&source]).err().unwrap().to_string();
     let mut protected = App::builtin(RgbaImage::new(1, 1), Some(source.clone()));
@@ -262,7 +263,7 @@ fn session_source_paths_route_to_sessions_and_match_shared_load_errors() {
             cause: rthid_io::io::Cause::Io(error),
         })),
     ));
-    assert!(protected.session.is_none());
+    assert!(protected.sessions.dir.is_none());
     assert_eq!(
         protected.notice(),
         Some(
@@ -291,7 +292,7 @@ fn open_dialog_after_session_starts_in_its_parent() {
         panic!("open dialog expected")
     };
     assert_eq!(picker.dir, temp.path());
-    assert!(matches!(&app.outbox[0].0, Job::List(path) if path == temp.path()));
+    assert!(matches!(&app.outbox.jobs()[0].0, Job::List(path) if path == temp.path()));
 }
 
 #[test]
@@ -308,9 +309,9 @@ fn session_exposure_paths_route_to_the_containing_session() {
     app.request_open(exposure, None);
 
     assert_eq!(app.notice(), Some("Loading photo.rthid"));
-    assert!(matches!(&app.outbox[0].0, Job::Load { path, .. } if path == &dir));
+    assert!(matches!(&app.outbox.jobs()[0].0, Job::Load { path, .. } if path == &dir));
     run_session_job(&mut app);
-    assert_eq!(app.session.as_ref(), Some(&dir));
+    assert_eq!(app.sessions.dir.as_ref(), Some(&dir));
     assert_eq!(app.document.layers()[0].name, "Stored");
 }
 
@@ -325,7 +326,7 @@ fn session_containing_does_not_route_directories() {
     app.request_open(dir.join(".."), None);
 
     assert!(app.modal.is_none());
-    assert!(matches!(&app.outbox[0].0, Job::Open { path, .. } if path == &dir.join("..")));
+    assert!(matches!(&app.outbox.jobs()[0].0, Job::Open { path, .. } if path == &dir.join("..")));
 }
 
 #[test]
@@ -340,7 +341,7 @@ fn nested_session_directories_open_as_themselves() {
 
     app.request_open(nested.clone(), None);
 
-    assert!(matches!(&app.outbox[0].0, Job::Load { path, .. } if path == &nested));
+    assert!(matches!(&app.outbox.jobs()[0].0, Job::Load { path, .. } if path == &nested));
 }
 
 #[cfg(unix)]
@@ -357,7 +358,7 @@ fn symlinks_to_session_files_route_to_the_session() {
 
     app.request_open(alias, None);
 
-    assert!(matches!(&app.outbox[0].0, Job::Load { path, .. } if path == &dir));
+    assert!(matches!(&app.outbox.jobs()[0].0, Job::Load { path, .. } if path == &dir));
 }
 
 fn assert_save_refused(app: &mut App, nested: &Path) {
@@ -437,7 +438,7 @@ fn session_save_default_path_tracks_submitted_snapshot_and_writes_back() {
     app.document.add_layer("Later".into());
     run_session_job(&mut app);
     let dir = temp.path().join("photo.rthid");
-    assert_eq!(app.session.as_ref(), Some(&dir));
+    assert_eq!(app.sessions.dir.as_ref(), Some(&dir));
     assert_eq!(app.notice(), Some("saved photo.rthid"));
     assert_eq!(session::read(&dir).unwrap().document.layers().len(), 1);
     assert!(app.modified());
@@ -447,11 +448,11 @@ fn session_save_default_path_tracks_submitted_snapshot_and_writes_back() {
     assert_eq!(std::fs::read(&source).unwrap(), original);
     let document = app.document.clone();
     app.open_image("other.png".into(), RgbaImage::new(1, 1), None);
-    assert!(app.session.is_none());
+    assert!(app.sessions.dir.is_none());
     assert!(!app.modified());
     app.request_open(dir.clone(), None);
     run_session_job(&mut app);
-    assert_eq!(app.session.as_ref(), Some(&dir));
+    assert_eq!(app.sessions.dir.as_ref(), Some(&dir));
     assert_eq!(
         app.source_path(),
         Some(session::read(&dir).unwrap().source_path.as_path())
@@ -465,7 +466,7 @@ fn session_save_default_path_tracks_submitted_snapshot_and_writes_back() {
     );
     assert!(!app.modified());
     ctrl(&mut app, 's');
-    assert!(matches!(&app.outbox[0].0, Job::Save { dir: target, .. } if target == &dir));
+    assert!(matches!(&app.outbox.jobs()[0].0, Job::Save { dir: target, .. } if target == &dir));
     run_session_job(&mut app);
 }
 
@@ -522,7 +523,7 @@ fn session_overwrite_confirmation_can_replace() {
     let (_temp, mut app, target) = existing_session_overwrite_fixture();
     press(&mut app, KeyCode::Char('y'));
     run_session_job(&mut app);
-    assert_eq!(app.session.as_ref(), Some(&target));
+    assert_eq!(app.sessions.dir.as_ref(), Some(&target));
 }
 
 #[test]
@@ -716,13 +717,13 @@ fn session_failed_save_and_late_completion_never_mark_new_document_saved() {
         })),
     ));
     assert!(app.modified());
-    assert!(app.session.is_none());
+    assert!(app.sessions.dir.is_none());
     assert!(app.notice().unwrap().contains("injected failure"));
     ctrl(&mut app, 's');
     app.open_image(source, RgbaImage::new(2, 3), None);
     app.settings.flip = true;
     run_session_job(&mut app);
-    assert!(app.session.is_none());
+    assert!(app.sessions.dir.is_none());
     assert!(app.modified());
 }
 
@@ -733,7 +734,7 @@ fn session_lock_failure_notice_has_one_specific_path() {
     let mut app = App::builtin(RgbaImage::new(2, 3), None);
     app.open_image(temp.path().join("photo.png"), RgbaImage::new(2, 3), None);
     session::write(&dir, snapshot(&app)).unwrap();
-    app.session = Some(dir.clone());
+    app.sessions.dir = Some(dir.clone());
     app.settings.flip = true;
     let lock_path = dir.join(".lock");
     let _lock = rthid_io::atomic::lock(&lock_path, std::time::Duration::ZERO).unwrap();
@@ -783,7 +784,7 @@ fn empty_session_directory_saves_without_confirmation() {
     ctrl(&mut app, 's');
 
     assert!(app.modal.is_none());
-    assert!(matches!(&app.outbox[0].0, Job::Save { dir: target, .. } if target == &dir));
+    assert!(matches!(&app.outbox.jobs()[0].0, Job::Save { dir: target, .. } if target == &dir));
 }
 
 #[test]
@@ -809,7 +810,10 @@ fn session_recovers_only_an_original_that_matches_its_saved_preview() {
         run_session_job(&mut app);
         assert!(app.take_jobs().is_empty());
         assert_eq!(
-            app.original.as_ref().map(|p| p.dimensions()),
+            app.source
+                .as_ref()
+                .and_then(|s| s.original.as_ref())
+                .map(|p| p.dimensions()),
             matches.then_some((2048, 8))
         );
         assert!(app.notice().is_none());

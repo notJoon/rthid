@@ -711,7 +711,7 @@ fn export_rejects_the_source_session_and_all_companion_destinations() {
     );
     let session = dir.path().join("photo.rthid");
     std::fs::create_dir(&session).unwrap();
-    app.session = Some(session.clone());
+    app.sessions.dir = Some(session.clone());
     jobs(&mut app);
     for path in [
         source,

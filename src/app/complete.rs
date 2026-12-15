@@ -1,8 +1,8 @@
 //! Typed IO completions decoded from `rthid_io::io::Done` and applied to `App`.
 
-use super::{App, Notice, Source};
+use super::{App, Notice, Source, document::SaveCompletion};
 use crate::{
-    export::{self, Export, MassExport},
+    export,
     modal::{Effect, Modal},
     session,
 };
@@ -140,7 +140,7 @@ impl Completion {
 
 impl App {
     fn complete_open(&mut self, tag: u64, result: OpenResult) -> bool {
-        let Some(request) = self.open_request.take_if(|request| request.token == tag) else {
+        let Some(request) = self.sessions.take_open(tag) else {
             return false;
         };
         match result {
@@ -204,25 +204,14 @@ impl App {
     }
 
     fn complete_save(&mut self, tag: u64, result: Result<PathBuf, IoError>) -> bool {
-        let Some(index) = self.saving.iter().position(|save| save.token == tag) else {
-            return false;
-        };
-        let save = self.saving.remove(index);
-        match result {
-            Ok(dir) if self.document.id() == save.document && save.token > self.saved_token => {
-                self.saved_token = save.token;
-                self.save_uncertain = false;
-                self.session = Some(dir.clone());
-                self.saved = Some(save.state);
+        match self.sessions.complete_save(tag, self.document.id(), result) {
+            SaveCompletion::Ignored => false,
+            SaveCompletion::Saved(dir) => {
                 let name = dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy();
                 self.set_notice(format!("saved {name}"));
                 true
             }
-            Ok(_) => false,
-            Err(error) => {
-                if save.superseded && self.document.id() == save.document {
-                    self.save_uncertain = true;
-                }
+            SaveCompletion::Failed(error) => {
                 self.set_notice(io_notice(&error));
                 true
             }
@@ -230,7 +219,7 @@ impl App {
     }
 
     fn complete_interactive_export(&mut self, tag: u64, result: Result<PathBuf, IoError>) -> bool {
-        self.pending_exports.retain(|(pending, _)| *pending != tag);
+        self.exports.finish_interactive(tag);
         self.set_notice(match result {
             Ok(path) => format!("exported {}", path.display()),
             Err(error) => format!("export: {}: {}", error.cause, error.path.display()),
@@ -238,41 +227,24 @@ impl App {
     }
 
     fn complete_companion_export(&mut self, result: Result<PathBuf, IoError>) -> bool {
-        let path = result
-            .as_ref()
-            .map_or_else(|error| &error.path, |path| path);
-        if self
-            .export
-            .as_ref()
-            .is_some_and(|png| png.path() != path && png.paths().contains(path))
-        {
+        let fallback_error = result.as_ref().err().map(io_notice);
+        let Some(update) = self.exports.complete_companion(result) else {
             return false;
-        }
-        let mut changed = false;
-        let mut export_error = None;
-        let png = self.export.as_mut().map(Export::state_mut);
-        let mass = self.mass_export.as_mut().map(MassExport::state_mut);
-        for state in png
-            .into_iter()
-            .chain(mass)
-            .filter(|state| state.path() == path)
+        };
+        let mut changed = update.changed;
+        if let Some(path) = update.clear_notice
+            && self
+                .notice
+                .as_ref()
+                .is_some_and(|notice| notice.matches_export(&path))
         {
-            if result.is_ok()
-                && self
-                    .notice
-                    .as_ref()
-                    .is_some_and(|notice| notice.matches_export(path))
-            {
-                self.notice = None;
-                changed = true;
-            }
-            changed |= state.complete(result.as_ref().map(|_| ()));
-            export_error = state.status().map(ToOwned::to_owned);
+            self.notice = None;
+            changed = true;
         }
-        if let Err(error) = result {
-            let text = export_error.unwrap_or_else(|| io_notice(&error));
+        if let Some((path, status)) = update.error {
+            let text = status.or(fallback_error).unwrap_or_default();
             changed |= self.report_notice(Notice {
-                source: Source::Export(error.path),
+                source: Source::Export(path),
                 text,
             });
         }
@@ -306,7 +278,7 @@ impl App {
             if let Some(draft) = self.export_draft_mut() {
                 draft.begin_refresh(dir.clone());
             }
-            self.outbox.push((Job::ListExports(dir), tag));
+            self.outbox.push(Job::ListExports(dir), tag);
         }
     }
 }

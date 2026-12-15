@@ -1,7 +1,7 @@
 //! Interactive application state organized by domain submodules:
 //! - `complete`: typed IO worker completion decoding and application
-//! - `document`: image/session lifecycle, layers, and paint history
-//! - `export`: interactive and companion export validation and submission
+//! - `document`: loaded source identity, session persistence, layers, and paint history
+//! - `export`: interactive and companion export state, protection, and submission
 //! - `input`: keyboard/paste routing, modal effects, and setting edits
 //! - `mouse`: pointer navigation, brush strokes, and layer reordering
 //! - `view`: cache synchronization, viewport clamping, and displayed pixels
@@ -21,7 +21,7 @@ use crate::{
     brush::{Brush, BrushRow},
     cells::{Glyphs, View},
     document::Document,
-    export::{Export, MassExport},
+    export::Export,
     grid::GridCache,
     life::Life,
     modal::{Ctx, Effect, ExportDraft, Modal},
@@ -29,7 +29,9 @@ use crate::{
     store::{Library, Loaded},
     viewport::{CELL_ASPECT, Viewport},
 };
-use document::{OpenRequest, SavedState, SessionSave};
+use document::{LoadedSource, SessionTracker};
+use export::Exports;
+#[cfg(test)]
 use image::RgbaImage;
 use mouse::{Drag, LayerDrag, Painting};
 use ratatui::layout::Rect;
@@ -41,10 +43,42 @@ use rthid_io::{
 use rthid_widgets::{Confirm, ListPicker, Outline, Row};
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
     time::Instant,
 };
 use view::ViewportBasis;
+
+/// Tagged background IO job queue with monotonic request tokens.
+#[derive(Default)]
+pub(super) struct Outbox {
+    jobs: Vec<(Job, u64)>,
+    last_token: u64,
+}
+
+impl Outbox {
+    /// Allocates the next non-zero request or dialog generation token.
+    pub(super) fn next_token(&mut self) -> u64 {
+        self.last_token += 1;
+        self.last_token
+    }
+
+    pub(super) fn push(&mut self, job: Job, tag: u64) {
+        self.jobs.push((job, tag));
+    }
+
+    pub(super) fn take(&mut self) -> Vec<(Job, u64)> {
+        std::mem::take(&mut self.jobs)
+    }
+
+    #[cfg(test)]
+    pub(super) fn jobs(&self) -> &[(Job, u64)] {
+        &self.jobs
+    }
+
+    #[cfg(test)]
+    pub(super) fn last_token(&self) -> u64 {
+        self.last_token
+    }
+}
 
 /// Region receiving navigation and editing keys.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,27 +120,13 @@ impl Notice {
     }
 }
 
-/// All interactive state: settings, focus, preview viewport, grid caches and
-/// optional companion exports.
+/// All interactive state: document, persistence, exports, preview viewport, and UI state.
 pub struct App {
-    export: Option<Export>,
-    mass_export: Option<MassExport>,
-    source_path: Option<PathBuf>,
-    original: Option<Arc<RgbaImage>>,
-    original_path: Option<PathBuf>,
-    /// Directory used when saving the current editing session.
-    pub(crate) session: Option<PathBuf>,
-    saved: Option<SavedState>,
-    saved_token: u64,
-    save_uncertain: bool,
-    saving: Vec<SessionSave>,
-    pending_exports: Vec<(u64, PathBuf)>,
+    source: Option<LoadedSource>,
+    sessions: SessionTracker,
+    exports: Exports,
     notice: Option<Notice>,
-    outbox: Vec<(Job, u64)>,
-    open_request: Option<OpenRequest>,
-    // Last value handed out as a dialog generation or job token.
-    // Zero tags requests without a dialog.
-    last_token: u64,
+    outbox: Outbox,
     /// Active dialog, which receives input before global bindings.
     pub modal: Option<Modal>,
     /// Whether the key reference is capturing input.
@@ -170,17 +190,9 @@ impl App {
     /// Starts the editor with the validated companion destinations.
     pub fn with_exports(export: Option<Export>, mass_svg: Option<PathBuf>, loaded: Loaded) -> Self {
         Self {
-            export,
-            mass_export: mass_svg.map(MassExport::new),
-            source_path: None,
-            original: None,
-            original_path: None,
-            session: None,
-            saved: None,
-            saved_token: 0,
-            save_uncertain: false,
-            saving: Vec::new(),
-            pending_exports: Vec::new(),
+            source: None,
+            sessions: SessionTracker::default(),
+            exports: Exports::new(export, mass_svg),
             glyphs: Glyphs::default(),
             viewport: Viewport::default(),
             cell_aspect: CELL_ASPECT,
@@ -197,9 +209,7 @@ impl App {
             document: Document::new(0, 0),
             library: Library::new(loaded),
             notice: None,
-            outbox: Vec::new(),
-            open_request: None,
-            last_token: 0,
+            outbox: Outbox::default(),
             modal: None,
             keys_open: false,
             keys_all: false,
@@ -260,7 +270,7 @@ impl App {
 
     /// Path of the loaded source, if any.
     pub fn source_path(&self) -> Option<&Path> {
-        self.source_path.as_deref()
+        self.source.as_ref().map(LoadedSource::path)
     }
 
     /// Loaded source size or a single pixel placeholder.
@@ -286,9 +296,8 @@ impl App {
     /// Status text with loading and the current notice before persistent diagnostics.
     /// Fallbacks are card limits, visible mass errors, library diagnostics and export status.
     pub fn notice(&self) -> Option<&str> {
-        self.open_request
-            .as_ref()
-            .map(|request| request.label.as_str())
+        self.sessions
+            .loading_label()
             .or_else(|| self.notice.as_ref().map(|notice| notice.text.as_str()))
             .or_else(|| self.settings.dimensions(self.source_size()).err())
             .or_else(|| {
@@ -309,22 +318,22 @@ impl App {
     }
 
     fn report_notice(&mut self, notice: Notice) -> bool {
-        let changed = self.open_request.is_none() && self.notice() != Some(notice.text.as_str());
+        let changed = !self.sessions.is_loading() && self.notice() != Some(notice.text.as_str());
         self.notice = Some(notice);
         changed
     }
 
     /// Queues a save when edits arrived or the retry deadline passed.
     pub fn queue_save(&mut self, path: &Path, now: Instant) {
-        let token = self.next_token();
-        if let Some(job) = self.library.save_job(path, now, token) {
-            self.outbox.push(job);
+        let token = self.outbox.next_token();
+        if let Some((job, tag)) = self.library.save_job(path, now, token) {
+            self.outbox.push(job, tag);
         }
     }
 
     /// Drains filesystem jobs for submission after sync, each with the tag its result echoes.
     pub fn take_jobs(&mut self) -> Vec<(Job, u64)> {
-        std::mem::take(&mut self.outbox)
+        self.outbox.take()
     }
 
     /// Applies a finished job and reports whether the display changed.
@@ -347,11 +356,6 @@ impl App {
         }
     }
 
-    fn next_token(&mut self) -> u64 {
-        self.last_token += 1;
-        self.last_token
-    }
-
     // Generation of the open file dialog, if one is open.
     fn dialog(&self) -> Option<u64> {
         match &self.modal {
@@ -361,7 +365,7 @@ impl App {
     }
 
     fn open_dialog(&mut self, start: PathBuf) {
-        let generation = self.next_token();
+        let generation = self.outbox.next_token();
         self.show_modal(Modal::open_file(start, generation));
     }
 

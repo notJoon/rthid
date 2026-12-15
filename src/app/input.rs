@@ -129,12 +129,16 @@ impl App {
         if matches!(key.code, KeyCode::Char('o' | 'E')) {
             let start = self.picker_start_dir();
             if key.code == KeyCode::Char('E') {
-                let Some(source) = self.session.as_ref().or(self.source_path.as_ref()).cloned()
+                let Some(source) = self
+                    .sessions
+                    .dir()
+                    .or_else(|| self.source_path())
+                    .map(std::path::Path::to_path_buf)
                 else {
                     self.set_notice("open an image to export".into());
                     return;
                 };
-                let generation = self.next_token();
+                let generation = self.outbox.next_token();
                 self.show_modal(Modal::export_file(
                     start.clone(),
                     generation,

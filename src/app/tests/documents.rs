@@ -32,7 +32,7 @@ fn edits_during_load_require_confirmation_for_sessions_and_images() {
             assert_eq!(app.document.layers()[0].name, "Keep");
             press(&mut app, KeyCode::Char(if accept { 'y' } else { 'n' }));
             assert_eq!(app.document.layers().len(), usize::from(!accept));
-            assert!(app.open_request.is_none());
+            assert!(app.sessions.open_request.is_none());
         }
     }
 }
@@ -165,7 +165,7 @@ fn late_save_failure_is_reported_for_a_different_document() {
     app.open_image(temp.path().join("other.png"), RgbaImage::new(1, 1), None);
     assert!(app.complete(session_completion(tag, Path::new("photo.rthid"), false)));
     assert!(app.notice().unwrap().contains("injected save failure"));
-    assert!(app.session.is_none());
+    assert!(app.sessions.dir.is_none());
     assert!(!app.modified());
 }
 
@@ -380,7 +380,7 @@ fn reverted_grid_resize_keeps_saved_and_open_snapshots_equal() {
 
     assert_eq!((app.viewport.x, app.viewport.y), (180, 180));
     assert!(!app.modified());
-    assert!(app.open_request.as_ref().unwrap().state == app.current_state());
+    assert!(app.sessions.open_request.as_ref().unwrap().state == app.current_state());
     app.complete(done(
         &app,
         IoOutcome::Opened(Ok(Opened::Image {

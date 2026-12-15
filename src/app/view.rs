@@ -3,7 +3,6 @@
 use super::{App, Source};
 use crate::{
     cells::{Pixels, View},
-    export,
     grid::GridCache,
     life::Preview,
     print::Placement,
@@ -98,18 +97,7 @@ impl App {
     /// Snapshots use live-grid coordinates so reverted edits compare clean. A save job
     /// has already captured its manifest, so disk keeps the integer viewport from save time.
     fn viewports_mut(&mut self) -> impl Iterator<Item = &mut Viewport> {
-        std::iter::once(&mut self.viewport)
-            .chain(self.saved.iter_mut().map(|saved| &mut saved.view.viewport))
-            .chain(
-                self.saving
-                    .iter_mut()
-                    .map(|save| &mut save.state.view.viewport),
-            )
-            .chain(
-                self.open_request
-                    .iter_mut()
-                    .map(|request| &mut request.state.view.viewport),
-            )
+        std::iter::once(&mut self.viewport).chain(self.sessions.viewports_mut())
     }
 
     pub(super) fn current_viewport_basis(&self) -> ViewportBasis {
@@ -150,8 +138,8 @@ impl App {
 
     /// Refreshes grid/dither/mass caches and queues updated companion exports.
     pub(super) fn refresh(&mut self, inset_mass: bool) {
-        let need_dither = self.view == View::Dithered || self.has_export();
-        let need_mass = self.view == View::Mass || inset_mass || self.mass_export.is_some();
+        let need_dither = self.view == View::Dithered || self.exports.has_png();
+        let need_mass = self.view == View::Mass || inset_mass || self.exports.has_mass();
         let tones = need_mass.then(|| self.mass_colors());
         self.grid_cache.refresh(
             &self.document,
@@ -160,42 +148,23 @@ impl App {
             &self.mass,
             tones.as_ref(),
         );
-        if let Some(export) = &mut self.export
-            && export.select_card(self.settings.card)
-            && self.notice.as_ref().is_some_and(|notice| matches!(&notice.source, Source::Export(path) if export.paths().contains(path)))
+        if let Some(paths) = self.exports.select_card(self.settings.card)
+            && self.notice.as_ref().is_some_and(
+                |notice| matches!(&notice.source, Source::Export(path) if paths.contains(path)),
+            )
         {
             self.notice = None;
         }
-        if let Some(placement) = self.grid_cache.placement(&self.settings)
-            && let Some(export) = &mut self.export
-            && let Some(job) = export.sync(
-                &self.grid_cache,
-                &self.document,
-                &self.settings,
-                placement,
-                self.original.clone(),
-            )
-        {
-            self.outbox.push((job, export::COMPANION_TAG));
-        }
-        if let (Some(export), Some(tones)) = (&mut self.mass_export, tones) {
-            let version = self.grid_cache.mass_version();
-            if let (Some(preview), Some(geometry)) =
-                (self.grid_cache.grid(), self.grid_cache.mass_geometry())
-            {
-                if let Some(job) = export.sync(
-                    version,
-                    preview,
-                    geometry,
-                    tones.map(|tone| tone.rgb),
-                    &self.mass,
-                ) {
-                    self.outbox.push((job, export::COMPANION_TAG));
-                }
-            } else if let Some((_, error)) = self.grid_cache.mass_error() {
-                export.fail(version, error);
-            }
-        }
+        let original = self.source.as_ref().and_then(|s| s.original()).cloned();
+        self.exports.sync_companion(
+            &self.grid_cache,
+            &self.document,
+            &self.settings,
+            original,
+            tones,
+            &self.mass,
+            &mut self.outbox,
+        );
     }
 
     /// Selected preview pixels after sync, or None without a source.

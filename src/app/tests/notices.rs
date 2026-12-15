@@ -325,7 +325,7 @@ fn loading_masks_notices_until_open_finishes() {
             let mut app = App::empty();
             app.set_notice("Loading is only text".into());
             app.request_open("photo.png".into(), None);
-            assert!(app.open_request.is_some());
+            assert!(app.sessions.open_request.is_some());
             app.set_notice("earlier notice".into());
             let expected = match notice_kind {
                 0 => {
@@ -362,7 +362,7 @@ fn loading_masks_notices_until_open_finishes() {
                 expected
             };
             assert!(app.complete(done(&app, outcome)));
-            assert!(app.open_request.is_none());
+            assert!(app.sessions.open_request.is_none());
             assert_eq!(app.notice(), Some(expected.as_str()));
         }
     }
