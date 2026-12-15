@@ -345,7 +345,7 @@ fn layer_mouse_selects_marks_and_drag_does_not_undo() {
     assert_eq!(app.document.selected(), None);
     assert_ne!(app.document.revision(), revision);
     let toggled = app.document.revision();
-    assert!(app.layer_drag.is_none());
+    assert!(!app.pointer.has_layer_drag());
     drag(&mut app, x, top + 2, &geometry, screen);
     assert_eq!(app.document.layers()[1].name, "Layer 2");
     assert_eq!(app.document.revision(), toggled);
@@ -359,7 +359,7 @@ fn layer_mouse_selects_marks_and_drag_does_not_undo() {
     app.mouse_at(drag, x, top + 2, &geometry, screen);
     // The release after a moved drag redraws so the panel accepts clicks again.
     assert!(release(&mut app, x, top + 2, &geometry, screen));
-    assert!(app.layer_drag.is_none());
+    assert!(!app.pointer.has_layer_drag());
     assert_ne!(app.document.revision(), revision);
     assert_eq!(
         app.document
@@ -419,7 +419,7 @@ fn layer_drag_back_to_start_keeps_visibility() {
 fn event_ending_a_moved_layer_drag_is_still_handled() {
     let mut app = App::drag_fixture();
     let area = Rect::new(2, 3, 48, 18);
-    app.layer_drag = Some(LayerDrag {
+    app.pointer.set_layer(LayerDrag {
         index: 0,
         moved: true,
         toggle: false,
@@ -431,6 +431,6 @@ fn event_ending_a_moved_layer_drag_is_still_handled() {
         &app.geometry(area),
         &layout,
     ));
-    assert!(app.layer_drag.is_none());
+    assert!(!app.pointer.has_layer_drag());
     assert_ne!(app.viewport.y, y);
 }

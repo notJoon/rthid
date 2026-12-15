@@ -362,8 +362,7 @@ impl App {
             .layers
             .selected(self.document.layers().len())
             .unwrap_or(0);
-        self.layer_drag = None;
-        self.stroke = None;
+        self.pointer.clear();
         self.sessions.reset_for_new_document();
         self.source = Some(source);
         self.document = Document::new(image.width(), image.height());
@@ -371,7 +370,6 @@ impl App {
         self.layers.select(row);
         self.grid_cache.set_source(image);
         self.viewport = Viewport::default();
-        self.last_drag = None;
         self.settings.reset_composition();
         self.viewport_basis = self.current_viewport_basis();
         self.view = View::Original;

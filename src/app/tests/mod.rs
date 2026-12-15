@@ -1,6 +1,11 @@
-use super::{input::pan_delta, mouse::mouse_event, *};
+use super::{
+    input::pan_delta,
+    mouse::{Drag, LayerDrag, mouse_event},
+    *,
+};
 use crate::{
     Format,
+    brush::Brush,
     cells::Pixels,
     document::ExposureMap,
     modal::{Next, PATH_MAX_CHARS, Step},

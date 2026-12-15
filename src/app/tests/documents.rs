@@ -352,9 +352,9 @@ fn stale_open_is_ignored_and_current_open_preserves_a_new_dialog() {
 #[test]
 fn key_overlay_yields_to_new_modals() {
     let mut app = App::empty();
-    app.keys_open = true;
+    app.keys = Some(KeyOverlay::default());
     app.show_modal(Modal::templates());
-    assert!(!app.keys_open);
+    assert!(app.keys.is_none());
     assert!(matches!(app.modal, Some(Modal::Templates { .. })));
 }
 

@@ -59,7 +59,7 @@ impl App {
             .map(|dither| (dither.as_slice(), version));
         self.life.sync(Preview {
             dithered: self.view == View::Dithered,
-            painting: self.brush_on,
+            painting: self.brush.active,
             covered: self.overlay_open(),
             dither,
             paper: (self.settings.palette.colors().len() - 1) as u8,
@@ -113,7 +113,7 @@ impl App {
         if key(old) == key(new) {
             return;
         }
-        self.last_drag = None;
+        self.pointer.clear_preview();
         // An empty grid has no viewport position to carry over.
         let (Some(old), Some(new)) = (old, new) else {
             return;

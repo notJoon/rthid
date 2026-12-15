@@ -2,8 +2,8 @@
 //! - `complete`: typed IO worker completion decoding and application
 //! - `document`: loaded source identity, session persistence, layers, and paint history
 //! - `export`: interactive and companion export state, protection, and submission
-//! - `input`: keyboard/paste routing, modal effects, and setting edits
-//! - `mouse`: pointer navigation, brush strokes, and layer reordering
+//! - `input`: keyboard/paste routing, key overlay, brush controls, modal effects, and setting edits
+//! - `mouse`: mutually exclusive pointer gestures and mouse routing
 //! - `view`: cache synchronization, viewport clamping, and displayed pixels
 
 mod complete;
@@ -16,9 +16,10 @@ mod tests;
 mod view;
 
 pub(crate) use complete::LoadedDocument;
+pub(crate) use input::KeyOverlay;
 
 use crate::{
-    brush::{Brush, BrushRow},
+    brush::BrushRow,
     cells::{Glyphs, View},
     document::Document,
     export::Export,
@@ -33,7 +34,8 @@ use document::{LoadedSource, SessionTracker};
 use export::Exports;
 #[cfg(test)]
 use image::RgbaImage;
-use mouse::{Drag, LayerDrag, Painting};
+use input::BrushState;
+use mouse::Pointer;
 use ratatui::layout::Rect;
 use rthid_dither::{dither::PaletteColor, mass::MassOptions};
 use rthid_io::{
@@ -129,12 +131,8 @@ pub struct App {
     outbox: Outbox,
     /// Active dialog, which receives input before global bindings.
     pub modal: Option<Modal>,
-    /// Whether the key reference is capturing input.
-    pub(crate) keys_open: bool,
-    /// Whether the key reference includes every region.
-    pub(crate) keys_all: bool,
-    /// Retained row offset in the current key reference.
-    pub(crate) keys_scroll: u16,
+    /// Open keyboard/mouse reference overlay, if active.
+    pub(crate) keys: Option<KeyOverlay>,
     /// Glyph set for sampled Dithered cells and the minimap.
     pub glyphs: Glyphs,
     /// Preview zoom, minimap and dot origin.
@@ -147,13 +145,9 @@ pub struct App {
     preview_area: Rect,
     /// Region receiving local keys.
     pub focus: Focus,
-    last_drag: Option<Drag>,
-    layer_drag: Option<LayerDrag>,
-    stroke: Option<Painting>,
-    /// Current source pixel brush controls, independent of history.
-    pub(crate) brush: Brush,
-    /// Whether left preview drags paint exposure.
-    pub(crate) brush_on: bool,
+    pointer: Pointer,
+    /// Source-pixel brush controls, active toggle, and sidebar cursor.
+    pub(crate) brush: BrushState,
     /// Whether the last synced preview has a visible minimap.
     minimap_visible: bool,
     /// Image processing caches.
@@ -166,8 +160,6 @@ pub struct App {
     pub settings: Settings,
     /// Collapsible parameter groups and their cursor.
     pub(crate) panel: Outline,
-    /// Brush control selection.
-    pub(crate) brush_picker: ListPicker,
     /// Document layer list selection.
     pub(crate) layers: ListPicker,
     /// Visible image layer.
@@ -199,11 +191,8 @@ impl App {
             viewport_basis: None,
             preview_area: Rect::default(),
             focus: Focus::Parameters,
-            last_drag: None,
-            layer_drag: None,
-            stroke: None,
-            brush: Brush::default(),
-            brush_on: false,
+            pointer: Pointer::default(),
+            brush: BrushState::default(),
             minimap_visible: false,
             grid_cache: GridCache::default(),
             document: Document::new(0, 0),
@@ -211,12 +200,9 @@ impl App {
             notice: None,
             outbox: Outbox::default(),
             modal: None,
-            keys_open: false,
-            keys_all: false,
-            keys_scroll: 0,
+            keys: None,
             settings: Settings::default(),
             panel: Outline::new(&GROUP_LENS),
-            brush_picker: ListPicker::new(0),
             layers: ListPicker::new(0),
             view: View::Original,
             life: Life::default(),
@@ -238,9 +224,7 @@ impl App {
 
     /// Returns the control under the Brush cursor.
     pub(crate) fn selected_brush_row(&self) -> Option<BrushRow> {
-        self.brush_picker
-            .selected(BrushRow::ALL.len())
-            .map(|index| BrushRow::ALL[index])
+        self.brush.selected_row()
     }
 
     /// Returns the layer under the Layers cursor while that block is focused.
@@ -253,12 +237,12 @@ impl App {
 
     /// Whether G may start or stop the Life animation.
     pub(crate) fn can_toggle_life(&self) -> bool {
-        self.view == View::Dithered && !self.brush_on
+        self.view == View::Dithered && !self.brush.active
     }
 
     /// Whether a dialog or the key overlay covers the main screen.
     pub(crate) fn overlay_open(&self) -> bool {
-        self.modal.is_some() || self.keys_open
+        self.modal.is_some() || self.keys.is_some()
     }
 
     /// Whether paint and paint history may change the target layer.
@@ -370,9 +354,9 @@ impl App {
     }
 
     fn show_modal(&mut self, modal: Modal) {
-        self.keys_open = false;
+        self.keys = None;
         self.modal = Some(modal);
-        self.last_drag = None;
+        self.pointer.clear_preview();
     }
 
     fn confirm(&mut self, question: Confirm, effect: Effect) {

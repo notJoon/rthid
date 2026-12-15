@@ -568,8 +568,8 @@ fn session_unsaved_quit_open_and_cancel_restore_the_dialog() {
 #[test]
 fn session_modified_tracks_view_and_selection_but_excludes_brush_controls() {
     let mut app = App::builtin(RgbaImage::new(2, 3), None);
-    app.brush_on = true;
-    app.brush.radius += 1;
+    app.brush.active = true;
+    app.brush.controls.radius += 1;
     assert!(!app.modified());
     app.mass_minimap = !app.mass_minimap;
     assert!(app.modified());
@@ -683,10 +683,10 @@ fn session_save_ignores_modal_overlay_and_absent_source() {
     ctrl(&mut app, 's');
     assert!(app.take_jobs().is_empty());
     app.open_image("photo.png".into(), RgbaImage::new(2, 3), None);
-    app.keys_open = true;
+    app.keys = Some(KeyOverlay::default());
     ctrl(&mut app, 's');
     assert!(app.take_jobs().is_empty());
-    app.keys_open = false;
+    app.keys = None;
     app.open_dialog(".".into());
     ctrl(&mut app, 's');
     assert!(app.take_jobs().is_empty());

@@ -1,17 +1,108 @@
-//! Keyboard routing, paste handling, modal effect application, and setting edits.
+//! Keyboard routing, paste handling, key reference overlay, brush controls, and setting edits.
 
 use super::{App, Focus};
 use crate::{
-    brush::BrushRow,
+    brush::{Brush, BrushRow},
     cells::View,
     modal::{Effect, Modal, Next, Step},
     settings::{GROUP_LENS, Setting, Settings, Template},
     store::Change,
     viewport::{PreviewGeometry, Zoom},
 };
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use rthid_widgets::{Confirm, Outcome, Row};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent};
+use rthid_widgets::{Confirm, ListPicker, Outcome, Row};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Open keyboard/mouse reference overlay state. Absent when closed.
+#[derive(Default)]
+pub(crate) struct KeyOverlay {
+    /// Whether the overlay shows every region instead of only the focused one.
+    pub(crate) all: bool,
+    /// Current vertical scroll offset within the overlay.
+    pub(crate) scroll: u16,
+}
+
+impl KeyOverlay {
+    /// Handles overlay navigation and toggle keys; returns `false` when Esc closes it.
+    fn handle_key(&mut self, key: KeyEvent, max: u16) -> bool {
+        self.scroll = self.scroll.min(max);
+        if key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            return true;
+        }
+        match key.code {
+            KeyCode::Esc => return false,
+            KeyCode::Char('?') => {
+                self.all = !self.all;
+                self.scroll = 0;
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.scroll = self.scroll.saturating_sub(1);
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.scroll = self.scroll.saturating_add(1).min(max);
+            }
+            _ => {}
+        }
+        true
+    }
+}
+
+/// Source-pixel exposure brush controls, toggle state, and sidebar cursor.
+pub(crate) struct BrushState {
+    /// Current brush parameters, independent of undo history.
+    pub(crate) controls: Brush,
+    /// Whether left preview drags paint exposure.
+    pub(crate) active: bool,
+    /// Cursor over the brush sidebar rows.
+    pub(crate) picker: ListPicker,
+}
+
+impl Default for BrushState {
+    fn default() -> Self {
+        Self {
+            controls: Brush::default(),
+            active: false,
+            picker: ListPicker::new(0),
+        }
+    }
+}
+
+impl BrushState {
+    /// Returns the control under the Brush cursor.
+    pub(crate) fn selected_row(&self) -> Option<BrushRow> {
+        self.picker
+            .selected(BrushRow::ALL.len())
+            .map(|index| BrushRow::ALL[index])
+    }
+
+    /// Handles brush sidebar navigation and control adjustment keys.
+    fn handle_key(&mut self, key: KeyEvent) -> bool {
+        if self.picker.handle_key(key, BrushRow::ALL.len()) != Outcome::Ignored {
+            return true;
+        }
+        let Some(row) = self.selected_row() else {
+            return false;
+        };
+        let direction = match key.code {
+            KeyCode::Char('d') => Some(0),
+            KeyCode::Left | KeyCode::Char('h') => Some(-1),
+            KeyCode::Right | KeyCode::Char('l') => Some(1),
+            _ => None,
+        };
+        let Some(direction) = direction else {
+            return false;
+        };
+        row.adjust(&mut self.controls, direction);
+        true
+    }
+
+    pub(super) fn handle_mouse(&mut self, mouse: MouseEvent) -> Outcome<usize> {
+        self.picker.handle_mouse(mouse, BrushRow::ALL.len())
+    }
+}
 
 /// Preview navigation and view-toggle actions resolved from keys.
 enum PreviewKey {
@@ -27,9 +118,9 @@ enum PreviewKey {
 impl App {
     /// Inserts pasted text into the active field or requests a dropped image.
     pub fn handle_paste(&mut self, text: &str) {
-        self.end_layer_drag();
-        self.end_stroke();
-        self.keys_open = false;
+        self.pointer
+            .end_active(&mut self.document, &mut self.layers);
+        self.keys = None;
         if let Some(modal) = &mut self.modal {
             modal.paste(text);
         } else if let Some(path) = rthid_io::paste::dropped_path(text) {
@@ -61,8 +152,8 @@ impl App {
 
     /// Handles global zoom and focus keys, then preview panning or parameter edits.
     pub fn handle_key(&mut self, key: KeyEvent, geometry: &PreviewGeometry) {
-        self.end_layer_drag();
-        self.end_stroke();
+        self.pointer
+            .end_active(&mut self.document, &mut self.layers);
         if key.kind == KeyEventKind::Release {
             return;
         }
@@ -71,27 +162,10 @@ impl App {
             return;
         }
         self.notice = None;
-        if self.keys_open {
+        if self.keys.is_some() {
             let max = crate::ui::key_help_scroll_max(self, geometry.area.height);
-            self.keys_scroll = self.keys_scroll.min(max);
-            if !key
-                .modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-            {
-                match key.code {
-                    KeyCode::Esc => self.keys_open = false,
-                    KeyCode::Char('?') => {
-                        self.keys_all = !self.keys_all;
-                        self.keys_scroll = 0;
-                    }
-                    KeyCode::Up | KeyCode::Char('k') => {
-                        self.keys_scroll = self.keys_scroll.saturating_sub(1);
-                    }
-                    KeyCode::Down | KeyCode::Char('j') => {
-                        self.keys_scroll = self.keys_scroll.saturating_add(1).min(max);
-                    }
-                    _ => {}
-                }
+            if !self.keys.as_mut().unwrap().handle_key(key, max) {
+                self.keys = None;
             }
             return;
         }
@@ -120,10 +194,8 @@ impl App {
             return;
         }
         if key.code == KeyCode::Char('?') {
-            self.keys_open = true;
-            self.keys_all = false;
-            self.keys_scroll = 0;
-            self.last_drag = None;
+            self.keys = Some(KeyOverlay::default());
+            self.pointer.clear_preview();
             return;
         }
         if matches!(key.code, KeyCode::Char('o' | 'E')) {
@@ -165,14 +237,14 @@ impl App {
         }
         if key.code == KeyCode::Char('b') {
             if self.source_path().is_some() {
-                self.brush_on = !self.brush_on;
-                self.last_drag = None;
+                self.brush.active = !self.brush.active;
+                self.pointer.clear_preview();
             }
             return;
         }
         if key.code == KeyCode::Char('B') {
             if self.source_path().is_some() {
-                BrushRow::Mode.adjust(&mut self.brush, 1);
+                BrushRow::Mode.adjust(&mut self.brush.controls, 1);
             }
             return;
         }
@@ -216,28 +288,14 @@ impl App {
                 }
                 PreviewKey::Zoom(zoom) => {
                     self.viewport.set_zoom(zoom, geometry);
-                    self.last_drag = None;
+                    self.pointer.clear_preview();
                 }
                 PreviewKey::Pan(dx, dy) => self.viewport.pan(dx, dy, geometry),
             }
             return;
         }
-        if self.focus == Focus::Brush {
-            if self.brush_picker.handle_key(key, BrushRow::ALL.len()) != Outcome::Ignored {
-                return;
-            }
-            if let Some(row) = self.selected_brush_row() {
-                let direction = match key.code {
-                    KeyCode::Char('d') => Some(0),
-                    KeyCode::Left | KeyCode::Char('h') => Some(-1),
-                    KeyCode::Right | KeyCode::Char('l') => Some(1),
-                    _ => None,
-                };
-                if let Some(direction) = direction {
-                    row.adjust(&mut self.brush, direction);
-                    return;
-                }
-            }
+        if self.focus == Focus::Brush && self.brush.handle_key(key) {
+            return;
         }
         if self.focus == Focus::Layers
             && self.layers.handle_key(key, self.document.layers().len()) != Outcome::Ignored

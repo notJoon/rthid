@@ -75,8 +75,8 @@ fn mouse_click_and_wheel_focus_each_block_and_keep_other_cursors() {
     let screen = layout.screen;
     render_panel(&app, layout.parameters);
     render_layers(&mut app, screen);
-    app.brush_picker.render(
-        BrushRow::ALL.map(|row| ratatui::text::Line::raw(row.label(app.brush))),
+    app.brush.picker.render(
+        BrushRow::ALL.map(|row| ratatui::text::Line::raw(row.label(app.brush.controls))),
         Some(ratatui::widgets::Block::bordered()),
         ratatui::style::Style::default(),
         layout.brush,
@@ -99,7 +99,7 @@ fn mouse_click_and_wheel_focus_each_block_and_keep_other_cursors() {
         assert_eq!(app.focus, focus);
     }
     assert_eq!(app.panel.selected(&GROUP_LENS), Some(Row::Item(1)));
-    assert_eq!(app.brush_picker.selected(3), Some(1));
+    assert_eq!(app.brush.picker.selected(3), Some(1));
     app.focus = Focus::Layers;
     for _ in 0..11 {
         press(&mut app, KeyCode::Down);
@@ -115,7 +115,7 @@ fn mouse_click_and_wheel_focus_each_block_and_keep_other_cursors() {
         screen,
     );
     assert!(!app.document.layers()[11 - visible].visible);
-    assert_eq!(app.brush_picker.selected(3), Some(1));
+    assert_eq!(app.brush.picker.selected(3), Some(1));
 }
 
 #[test]

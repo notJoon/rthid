@@ -434,7 +434,7 @@ fn open_image_resets_navigation_and_rewrites_companion() {
     app.viewport.zoom = Zoom::In(2);
     app.viewport.x = 1;
     app.viewport.hide_minimap = true;
-    app.last_drag = Some(Drag {
+    app.pointer.set_preview(Drag {
         point: (3, 4),
         origin: (1, 0),
         moved: true,
@@ -446,7 +446,7 @@ fn open_image_resets_navigation_and_rewrites_companion() {
     assert_eq!(app.viewport.zoom, Zoom::Fit);
     assert_eq!((app.viewport.x, app.viewport.y), (0, 0));
     assert!(!app.viewport.hide_minimap);
-    assert!(app.last_drag.is_none() && app.view == View::Original);
+    assert!(app.pointer.preview_drag().is_none() && app.view == View::Original);
     assert_eq!(app.settings.rotation, Rotation::R0);
     assert!(!app.settings.flip);
     assert_eq!(

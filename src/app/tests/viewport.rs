@@ -377,7 +377,7 @@ fn minimap_drag_centers_after_leaving_map() {
             &geometry,
             test_layout().screen
         ));
-        assert!(app.last_drag.is_none());
+        assert!(app.pointer.preview_drag().is_none());
     }
 }
 
@@ -400,14 +400,14 @@ fn minimap_drag_pauses_over_panel_and_resumes_outside_the_map() {
         &geometry,
         screen,
     );
-    assert!(app.last_drag.is_some_and(|drag| drag.minimap));
+    assert!(app.pointer.preview_drag().is_some_and(|drag| drag.minimap));
     let back = (minimap.frame.x, minimap.frame.bottom());
     assert!(layout.preview.contains(back.into()));
     assert!(!minimap.frame.contains(back.into()));
     let geometry = app.geometry(layout.preview);
     drag(&mut app, back.0, back.1, &geometry, screen);
     assert_eq!((app.viewport.x, app.viewport.y), centered);
-    assert!(app.last_drag.is_some_and(|drag| drag.minimap));
+    assert!(app.pointer.preview_drag().is_some_and(|drag| drag.minimap));
 }
 
 #[test]
@@ -434,7 +434,7 @@ fn preview_drag_continues_over_minimap() {
             test_layout().screen
         ));
         assert_eq!((app.viewport.x, app.viewport.y), expected);
-        let anchor = app.last_drag.as_ref().unwrap();
+        let anchor = app.pointer.preview_drag().unwrap();
         assert_eq!(anchor.point, start);
         assert_eq!(anchor.origin, geometry.origin);
         assert!(app.dragging());
@@ -470,7 +470,7 @@ fn minimap_press_updates_viewport_and_replaces_preview_drag() {
             &geometry,
             test_layout().screen,
         );
-        assert!(app.last_drag.is_some(), "{name}");
+        assert!(app.pointer.preview_drag().is_some(), "{name}");
         assert_eq!(
             click(&mut app, point.0, point.1, &geometry, test_layout().screen),
             expected_return,
@@ -482,7 +482,7 @@ fn minimap_press_updates_viewport_and_replaces_preview_drag() {
             "{name}",
         );
         assert_eq!(
-            app.last_drag.as_ref().map(|drag| drag.minimap),
+            app.pointer.preview_drag().map(|drag| drag.minimap),
             expected_last_drag,
             "{name}",
         );

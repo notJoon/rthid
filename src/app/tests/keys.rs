@@ -67,7 +67,7 @@ fn local_keys_only_change_the_focused_block() {
         press(&mut app, KeyCode::Char('n'));
         app.focus = focus;
         let settings = app.settings.clone();
-        let brush = app.brush;
+        let brush = app.brush.controls;
         let settings_row = app.panel.selected(&GROUP_LENS);
         press(&mut app, KeyCode::Right);
         assert_eq!(
@@ -75,7 +75,11 @@ fn local_keys_only_change_the_focused_block() {
             focus == Focus::Parameters,
             "{focus:?}"
         );
-        assert_eq!(app.brush != brush, focus == Focus::Brush, "{focus:?}");
+        assert_eq!(
+            app.brush.controls != brush,
+            focus == Focus::Brush,
+            "{focus:?}"
+        );
         if focus != Focus::Parameters {
             assert_eq!(app.panel.selected(&GROUP_LENS), settings_row);
         }
@@ -83,7 +87,7 @@ fn local_keys_only_change_the_focused_block() {
     let mut app = app_at(Setting::Brightness);
     app.focus = Focus::Brush;
     press(&mut app, KeyCode::Down);
-    assert_eq!(app.brush_picker.selected(BrushRow::ALL.len()), Some(1));
+    assert_eq!(app.brush.picker.selected(BrushRow::ALL.len()), Some(1));
 
     let mut app = app_at(Setting::Brightness);
     press(&mut app, KeyCode::Char('n'));
@@ -191,7 +195,7 @@ fn empty_preview_ignores_navigation_but_keeps_panel_edits() {
         assert_eq!(app.viewport.zoom, Zoom::Fit);
         assert_eq!((app.viewport.x, app.viewport.y), (0, 0));
         assert!(!app.viewport.hide_minimap);
-        assert!(app.last_drag.is_none());
+        assert!(app.pointer.preview_drag().is_none());
         assert_eq!(app.view, View::Original);
         assert_eq!(versions(&app), (0, 0));
     }
