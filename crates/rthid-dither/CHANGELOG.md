@@ -3,6 +3,16 @@
 All notable changes to rthid-dither are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- `PaletteColor::luma` exposes the Rec. 601 luma used for palette ordering.
+
+### Changed
+
+- Sped up tone lookup, binary Bayer tone dithering, diffusion traversal, contour rasterization, and mass analysis with unchanged output.
+
 ## [0.2.1] - 2026-11-29
 
 ### Changed

@@ -3,6 +3,13 @@
 All notable changes to rthid-render are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- `write_separations` writes a stored ZIP archive with one black ink plate per used non-paper color, a composite PNG, and a `README.txt` plate guide.
+- `write_rgb_png` encodes pre-composited RGBA dots with nearest-neighbor scaling and optional DPI metadata.
+
 ## [0.1.0] - 2026-11-28
 
 ### Added

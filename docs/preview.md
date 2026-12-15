@@ -4,6 +4,7 @@
 
 ```text
 rthid [image] [--preview-png path] [--mass-svg path] [--dpi N] [--glyphs sextant|quadrant] [--mass-tones palette|mono|warm] [--mass-invert] [--graphics auto|off] [--config path]
+rthid render <inputs>... [--template NAME] [--format png|zip|svg] [--dpi N] [--out-dir DIR] [--config path]
 ```
 
 Use `rthid --help` for option details and `rthid --version` for the version.
@@ -116,6 +117,7 @@ start at the panel edge; an item's two-column indent becomes `> ` when selected.
 | Context | Key | Action |
 | --- | --- | --- |
 | Any, outside modals | `o` | Open an image |
+| Any, outside modals | `E` | Export PNG, riso ZIP, or mass SVG |
 | Any, outside modals | `Ctrl+S` | Save the editing session |
 | Any, outside modals | `P` / `T` | Manage palette presets / settings templates |
 | Any, outside modals | `?` | Show all keys |
@@ -261,6 +263,23 @@ zoom regardless of keyboard focus.
 | Left drag on the main preview | Paint while the brush is on; otherwise move the image with the pointer, including over the minimap |
 | Wheel or horizontal trackpad scroll | Pan six cells worth of dots per step in the scroll direction |
 
+## Exporting
+
+Press `E` with an image loaded to open the export dialog. `Tab` / `Shift+Tab`
+cycles `PNG`, `ZIP` (risograph ink plates), and `SVG` (mass study sheet). `F2`
+toggles the optional DPI field for PNG and ZIP. `Enter` writes to the typed
+path, suggested filename, or selected directory and asks before overwriting an
+existing file; source images and companion export paths are protected.
+
+ZIP exports store one black ink plate per used non-paper color (lightest palette
+color is paper), a composite PNG, and `README.txt`. RGB blur applies to PNG
+output; ink plates keep the raw dithered dots.
+
+Use `rthid render <inputs>...` to batch-export images or `.rthid` sessions
+without opening the editor (`--format png|zip|svg`, `--template NAME`,
+`--dpi N`, `--out-dir DIR`, `--config PATH`). Output collisions keep the first
+export, continue the remaining inputs, and exit with status 1.
+
 ## Options
 
 `--graphics auto|off`: detect Kitty, iTerm2, or Sixel on startup (`auto`, the default).
@@ -283,10 +302,12 @@ on dark backgrounds. With `palette` tones the darkest palette color becomes the
 background. Fixed tone sets keep their order.
 
 `--preview-png path`: save a PNG on startup and after each re-dither, replacing
-any existing file at `path`. The destination directory must exist; the path
-must differ from the source image. Write errors appear in the status line and
-another re-dither retries. Quit waits for the final export and reports failures
-with a nonzero exit status. No viewer is opened.
+any existing file at `path`. Passing an existing directory writes
+`<source>-<current-card>[-<N>dpi].png`. Sized cards sample the full-resolution
+source when needed; the destination directory must exist and must differ from
+the source image. Write errors appear in the status line and another re-dither
+retries. Quit waits for the final export and reports failures with a nonzero
+exit status. No viewer is opened.
 
 `--mass-svg path`: save a self-contained mass-study analysis sheet on startup
 and after each mass rebuild. It embeds the original preview, vector tone layers,

@@ -354,14 +354,11 @@ themselves establish image quality or results on every platform.
 
 ## Out of scope and planned later
 
-The algorithm engine and its app, settings and cache wiring are done.
-`rthid-render` owns rasterization and PNG encoding. The app passes an owned
-encoder closure to `rthid-io` for atomic replacement. These are later steps:
+The algorithm engine, print cards/DPI sizing, riso separation ZIPs, and app/cache
+wiring are done. `rthid-render` owns rasterization, PNG/ZIP encoding, and mass
+SVG output, and the app passes owned encoders to `rthid-io` for atomic
+replacement. Remaining future work:
 
-- Cards, bleed, margins, dot size, composition and exact print sizes from DPI.
-- A ZIP export with one plate per ink, a composite PNG and a description file,
-  all built from the same indices.
 - Captions composited into the indices.
-
-Guidance on choosing algorithms by speed or quality waits for real measurements
-and image comparisons.
+- Guidance on choosing algorithms by speed or quality based on measurements and
+  image comparisons.

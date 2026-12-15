@@ -1,8 +1,10 @@
 # rthid-render
 
-Rasterization and PNG encoding of palette index grids, independent of file paths
-and terminal state. Uses palette colors from rthid-dither. A dot is one grid
-cell. A pixel is one output image pixel.
+Rasterization and export encoding of palette index grids, independent of file
+paths and terminal state: PNG (`write_png`, `write_rgb_png`), risograph
+ink-separation ZIP archives (`write_separations`), and mass-study SVG sheets
+(`MassSheet`, `write_mass_svg`). Uses palette colors from rthid-dither. A dot is
+one grid cell. A pixel is one output image pixel.
 
 ## Quick start
 

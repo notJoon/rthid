@@ -1,37 +1,48 @@
 # rthid
 
-rthid previews dithering of an image in the terminal.
+Terminal editor and batch renderer for image dithering and risograph print prep (macOS and Linux).
+
+- Preview 9 dithering algorithms, custom palettes, physical print cards, RGB screen blur, and 4-tone mass studies in the terminal.
+- Paint dodge/burn exposure layers, save `.rthid` sessions, and reuse presets and templates.
+- Export composite PNGs, risograph ink-separation ZIPs, or vector mass-study SVGs interactively or from the CLI.
+
+## Install
+
+Download a prebuilt archive from [GitHub Releases](https://github.com/notJoon/rthid/releases) (macOS and Linux, `x86_64` / `aarch64`), or build from source:
 
 ```sh
-cargo run -- [image]
+cargo build --release
 ```
 
-Omit the image path to start with an empty preview. Press `o` to browse directories
-or type an image path, including `~/` paths. Use `Up` / `Down` to select,
-`Enter` to open, and `Esc` to close. In dialog lists, click to select and click
-again to open, apply, or edit. The wheel moves the selection. You can also drop an image into a terminal
-that supports bracketed paste. Open errors appear in the status line and keep
-the current image and dialog available.
+## Examples
 
-Use `render` to export images or saved sessions without opening the editor:
+Open an image in the terminal editor (or omit the path and press `o` / drop an image):
 
 ```sh
-rthid render photos/*.png cover.rthid --format zip --dpi 300 --out-dir prints
+rthid photo.png
 ```
 
-The default output is PNG in the current directory. If two inputs produce the
-same output path, the first successful export keeps the path. The batch reports
-the collision, processes the remaining inputs, and exits with status 1.
-Use `--template NAME` to apply saved settings or `--format svg` for a mass
-study sheet. To open an image literally named `render` in the editor, pass
-`./render`.
+In the editor: `Space` toggles original/dithered, `a` toggles the mass study, `b` toggles the dodge/burn brush, `Ctrl+S` saves a `.rthid` session, `E` opens the export dialog, `P` / `T` manage palettes and templates, and `?` lists all keys.
 
-See [docs/preview.md](docs/preview.md) for keys and options.
+Write a live companion PNG while editing (passing a directory names files `<source>-<card>[-<N>dpi].png`):
 
-Press `P` to manage palette presets and `T` to save or apply settings templates.
-Configuration uses `--config path`, then `RTHID_CONFIG`, then an absolute
-`XDG_CONFIG_HOME/rthid/config.toml`, then `$HOME/.config/rthid/config.toml`.
-For example:
+```sh
+rthid photo.png --preview-png prints/ --dpi 300
+```
+
+Batch-render images or saved sessions without opening the editor:
+
+```sh
+rthid render photos/*.png cover.rthid --template Zine --format zip --dpi 300 --out-dir prints
+```
+
+`render` outputs PNG to the current directory by default, or `--format zip` for riso ink plates and `--format svg` for mass study sheets. On output path collisions, the first successful export is kept, remaining inputs still run, and the command exits with status 1. Pass `./render` to open a file literally named `render` in the editor.
+
+See [docs/preview.md](docs/preview.md) for all keys, options, and export details.
+
+## Configuration
+
+Presets (`P`) and templates (`T`) are stored in TOML, resolved in order: `--config path`, `RTHID_CONFIG`, absolute `XDG_CONFIG_HOME/rthid/config.toml`, `$HOME/.config/rthid/config.toml`.
 
 ```toml
 version = 1
@@ -51,11 +62,8 @@ seed = 0
 strength = 0.8
 ```
 
-Algorithm names: `atkinson`, `floyd-steinberg`, `jarvis-judice-ninke`,
-`stucki`, `sierra-lite`, `bayer2`, `bayer4`, `bayer8`, `noise`.
+Algorithm names: `atkinson`, `floyd-steinberg`, `jarvis-judice-ninke`, `stucki`, `sierra-lite`, `bayer2`, `bayer4`, `bayer8`, `noise`.
 
 ## Benchmarks and profiling
 
-Run the CPU benchmarks with `mise run bench`; CodSpeed also runs them in CI.
-For profiling, install samply with `cargo install samply`, build with
-`cargo build --profile profiling` and run `samply record target/profiling/rthid`.
+Run CPU benchmarks with `mise run bench` (also run on CodSpeed in CI). For profiling, build with `cargo build --profile profiling` and record with `samply record target/profiling/rthid`.

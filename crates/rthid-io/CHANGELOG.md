@@ -7,11 +7,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- `image::load_with_original` returns the preview and optional shared original.
+- `image::load_with_original` returns the preview and optional shared original; `image::MAX_SOURCE_SIDE` exposes the 1024 px preview cap.
+- `Job::ListExports` lists directories alongside images, ZIPs, and SVGs for export pickers.
+- `atomic::destination` resolves symlinked write targets and `path::resolve_entered` resolves user-entered paths with `~` expansion.
 
 ### Breaking
 
-- `Opened::Image` includes an `original` field when the preview was shrunk. Update exhaustive field patterns.
+- `Opened::Image` includes an `original` field when the preview was shrunk.
+- `Job::Export` includes an `overwrite` flag to reject clobbering existing files unless confirmed.
 
 ## [0.3.0] - 2026-11-29
 

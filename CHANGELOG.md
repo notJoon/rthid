@@ -7,8 +7,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Interactive export dialog (`E`) for PNG, risograph ink-separation ZIP (black ink plates, composite, `README.txt`), and mass-study SVG, with optional DPI and overwrite confirmation.
+- Headless batch renderer (`rthid render`) for images and saved `.rthid` sessions with `--template`, `--format png|zip|svg`, `--dpi`, and `--out-dir`.
+- Adjustable RGB screen blur (`RGB blur`, 0–16 px) in dithered previews, PNG exports, templates, and sessions.
 - Live PNG exports sample the full-resolution source when a sized card needs more detail.
 - Passing an existing directory to `--preview-png` names the output from the startup source stem, current card and optional DPI.
+- Built-in `Riso duo`, `Blue riso`, and `Game Boy` palettes.
+- Conway's Game of Life animation (`G`) on the dithered preview.
+
+### Changed
+
+- Extracted terminal graphics (Kitty, iTerm2, Sixel) into `rthid-graphics`, reusing encoded previews on moves and re-encoding only changed Sixel bands.
+- Sped up dithering, contour rasterization, mass analysis, and RGB blur compositing, and deferred preview and mass rendering until needed.
 
 ## [0.3.0] - 2026-11-29
 
