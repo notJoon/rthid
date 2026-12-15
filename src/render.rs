@@ -38,11 +38,7 @@ pub(crate) fn run(args: RenderArgs) -> io::Result<()> {
                 return Ok(None);
             };
             protected.insert(atomic::destination(&dir)?);
-            if let Some(original) = session::external_original(&dir)?
-                && let Ok(path) = atomic::destination(&original)
-            {
-                protected.insert(path);
-            }
+            protect_original(&mut protected, session::external_original(&dir)?.as_deref());
             Ok(Some(dir))
         })
         .collect();
@@ -99,6 +95,14 @@ fn load_template(config: Option<&Path>, name: &str) -> io::Result<Template> {
     Err(io::Error::other(message))
 }
 
+fn protect_original(protected: &mut HashSet<PathBuf>, original: Option<&Path>) {
+    if let Some(original) = original
+        && let Ok(path) = atomic::destination(original)
+    {
+        protected.insert(path);
+    }
+}
+
 fn render_one(
     args: &RenderArgs,
     input: &Path,
@@ -108,11 +112,10 @@ fn render_one(
     outputs: &mut HashSet<PathBuf>,
 ) -> io::Result<PathBuf> {
     let session = dir.map(session::read).transpose()?;
-    if let Some(original) = session.as_ref().and_then(|s| s.original_path.as_deref())
-        && let Ok(original) = atomic::destination(original)
-    {
-        protected.insert(original);
-    }
+    protect_original(
+        protected,
+        session.as_ref().and_then(|s| s.original_path.as_deref()),
+    );
     let base = session
         .as_ref()
         .map(|s| s.settings.clone())
@@ -157,39 +160,80 @@ fn render_one(
         .collect();
     atomic::replace(&destination, |file| {
         if args.format == Format::Svg {
-            let mass = session
-                .as_ref()
-                .map(|s| s.view.mass.clone())
-                .unwrap_or_default();
-            let grid = grid::placed_grid(&preview, placement, &maps);
-            let study = mass::mass_study(
-                grid.as_raw(),
-                grid.width() as usize,
-                grid.height() as usize,
-                &mass,
+            write_svg(
+                file,
+                &preview,
+                placement,
+                &maps,
+                &settings,
+                session.as_ref(),
             )
-            .map_err(io::Error::other)?;
-            let tones = session
-                .as_ref()
-                .and_then(|s| s.view.mass_tones)
-                .unwrap_or_else(|| mass::tones_from_palette(settings.palette.colors(), &mass));
-            let rings = study.rounded_rings();
-            return export::write_mass(file, &grid, &study, &rings, tones.map(|t| t.rgb), &mass);
-        }
-        let size = export::output_size(&settings, dimensions, placement, args.dpi)?;
-        let original = if export::uses_original(&settings, placement, dimensions) {
-            original.or_else(|| session.as_ref()?.recover_original())
         } else {
-            None
-        };
-        let source = original.as_deref().unwrap_or(&preview);
-        let grid = export::render_grid(source, placement, &maps, settings.options())?;
-        let rgb_blur = settings.rgb_blur as u32;
-        args.format
-            .raster_writer(&path, size, args.dpi, placement, rgb_blur)(file, &grid)
+            write_raster(
+                file,
+                args,
+                &path,
+                &preview,
+                original,
+                placement,
+                &maps,
+                &settings,
+                session.as_ref(),
+            )
+        }
     })?;
     outputs.insert(destination);
     Ok(path)
+}
+
+fn write_svg(
+    file: &mut fs::File,
+    preview: &image::RgbaImage,
+    placement: Placement,
+    maps: &[crate::document::ExposureMap],
+    settings: &crate::settings::Settings,
+    session: Option<&session::Session>,
+) -> io::Result<()> {
+    let mass = session.map(|s| s.view.mass.clone()).unwrap_or_default();
+    let grid = grid::placed_grid(preview, placement, maps);
+    let study = mass::mass_study(
+        grid.as_raw(),
+        grid.width() as usize,
+        grid.height() as usize,
+        &mass,
+    )
+    .map_err(io::Error::other)?;
+    let tones = session
+        .and_then(|s| s.view.mass_tones)
+        .unwrap_or_else(|| mass::tones_from_palette(settings.palette.colors(), &mass));
+    let rings = study.rounded_rings();
+    export::write_mass(file, &grid, &study, &rings, tones.map(|t| t.rgb), &mass)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_raster(
+    file: &mut fs::File,
+    args: &RenderArgs,
+    path: &Path,
+    preview: &image::RgbaImage,
+    original: Option<std::sync::Arc<image::RgbaImage>>,
+    placement: Placement,
+    maps: &[crate::document::ExposureMap],
+    settings: &crate::settings::Settings,
+    session: Option<&session::Session>,
+) -> io::Result<()> {
+    let dimensions = preview.dimensions();
+    let size = export::output_size(settings, dimensions, placement, args.dpi)?;
+    let original = if export::uses_original(settings, placement, dimensions) {
+        original.or_else(|| session?.recover_original())
+    } else {
+        None
+    };
+    let source = original.as_deref().unwrap_or(preview);
+    let grid = export::render_grid(source, placement, maps, settings.options())?;
+    let rgb_blur = settings.rgb_blur as u32;
+    args.format
+        .raster_writer(path, size, args.dpi, placement, rgb_blur)(file, &grid)
 }
 
 #[cfg(test)]
@@ -239,8 +283,8 @@ mod tests {
         let args = render_args(temp.path().to_path_buf());
         let mut protected = HashSet::new();
         let mut outputs = HashSet::new();
-        let error = render_one(&args, &dir, Some(&dir), None, &mut protected, &mut outputs)
-            .unwrap_err();
+        let error =
+            render_one(&args, &dir, Some(&dir), None, &mut protected, &mut outputs).unwrap_err();
         assert!(error.to_string().contains("overwrite an input"), "{error}");
         assert_eq!(fs::read(&original).unwrap(), b"keep original");
         assert!(protected.contains(&atomic::destination(&original).unwrap()));

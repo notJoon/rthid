@@ -525,7 +525,7 @@ impl App {
             self.settings = original.clone();
         }
         if matches!(&self.modal, Some(Modal::Editor(_) | Modal::Confirm { .. }))
-            || matches!(&self.modal, Some(Modal::OpenFile(picker)) if picker.export.is_some())
+            || self.is_export_picker()
         {
             self.modal = None;
             self.set_notice("dialog closed: another document was opened".into());
@@ -988,10 +988,13 @@ impl App {
         self.outbox.push((job, token));
     }
 
+    fn is_export_picker(&self) -> bool {
+        matches!(&self.modal, Some(Modal::OpenFile(picker)) if picker.export.is_some())
+    }
+
     fn request_list(&mut self, path: PathBuf) {
         let tag = self.dialog().unwrap_or(0);
-        let job = if matches!(&self.modal, Some(Modal::OpenFile(picker)) if picker.export.is_some())
-        {
+        let job = if self.is_export_picker() {
             Job::ListExports(path)
         } else {
             Job::List(path)
@@ -1883,13 +1886,13 @@ impl App {
         }
     }
 
-    fn write_export(
-        &mut self,
+    fn resolve_export_path(
+        &self,
         mut path: PathBuf,
         format: Format,
         dpi: Option<u32>,
         overwrite: bool,
-    ) -> Result<(), String> {
+    ) -> Result<PathBuf, String> {
         let source = self.source_path().ok_or("open an image to export")?;
         if path.is_dir() && !overwrite {
             if self
@@ -1923,20 +1926,20 @@ impl App {
         {
             return Err(format!("companion export destination: {}", path.display()));
         }
-        if !overwrite && path.try_exists().map_err(|e| e.to_string())? {
-            self.confirm(
-                Confirm::new("Overwrite export?")
-                    .detail(path.display().to_string())
-                    .yes_label("overwrite"),
-                Effect::OverwriteExport(path, format, dpi),
-            );
-            return Ok(());
-        }
+        Ok(path)
+    }
+
+    fn build_export_writer(
+        &mut self,
+        path: &Path,
+        format: Format,
+        dpi: Option<u32>,
+    ) -> Result<export::Encoder, String> {
         let placement = self
             .grid_cache
             .placement(&self.settings)
             .ok_or("export dimensions unavailable")?;
-        let write = match format {
+        match format {
             Format::Svg => {
                 let tones = self.mass_colors();
                 self.grid_cache.refresh(
@@ -1951,12 +1954,12 @@ impl App {
                         .mass_error()
                         .map_or("mass study unavailable", |(_, msg)| msg)
                 })?;
-                export::mass_writer(
+                Ok(export::mass_writer(
                     self.grid_cache.grid().unwrap(),
                     geometry,
                     tones.map(|tone| tone.rgb),
                     &self.mass,
-                )
+                ))
             }
             Format::Png | Format::Zip => {
                 let source = self.source_size();
@@ -1977,17 +1980,31 @@ impl App {
                     &self.settings,
                     placement,
                     original,
-                    format.raster_writer(
-                        &path,
-                        size,
-                        dpi,
-                        placement,
-                        self.settings.rgb_blur as u32,
-                    ),
+                    format.raster_writer(path, size, dpi, placement, self.settings.rgb_blur as u32),
                 )
-                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())
             }
-        };
+        }
+    }
+
+    fn write_export(
+        &mut self,
+        path: PathBuf,
+        format: Format,
+        dpi: Option<u32>,
+        overwrite: bool,
+    ) -> Result<(), String> {
+        let path = self.resolve_export_path(path, format, dpi, overwrite)?;
+        if !overwrite && path.try_exists().map_err(|e| e.to_string())? {
+            self.confirm(
+                Confirm::new("Overwrite export?")
+                    .detail(path.display().to_string())
+                    .yes_label("overwrite"),
+                Effect::OverwriteExport(path, format, dpi),
+            );
+            return Ok(());
+        }
+        let write = self.build_export_writer(&path, format, dpi)?;
         let tag = self.next_token();
         self.outbox.push((
             Job::Export {

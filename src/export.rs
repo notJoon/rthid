@@ -22,7 +22,7 @@ use std::{
 /// IO tag reserved for automatically refreshed companion exports.
 pub(crate) const COMPANION_TAG: u64 = 0;
 
-type Encoder = Box<dyn FnOnce(&mut File) -> io::Result<()> + Send>;
+pub(crate) type Encoder = Box<dyn FnOnce(&mut File) -> io::Result<()> + Send>;
 
 impl Format {
     /// Captures the archive name only when the raster writer needs it.
@@ -184,7 +184,7 @@ pub(crate) fn grid_writer(
     settings: &Settings,
     placement: Placement,
     original: Option<Arc<RgbaImage>>,
-    write: impl FnOnce(&mut std::fs::File, &Grid) -> io::Result<()> + Send + 'static,
+    write: impl FnOnce(&mut File, &Grid) -> io::Result<()> + Send + 'static,
 ) -> io::Result<Encoder> {
     if let Some(original) = original {
         let maps: Vec<_> = document.visible_exposures().cloned().collect();
@@ -386,7 +386,7 @@ impl MassExport {
     pub fn sync(
         &mut self,
         version: u64,
-        preview: &image::RgbaImage,
+        preview: &RgbaImage,
         geometry: &Arc<MassGeometry>,
         tones: [[u8; 3]; 4],
         options: &MassOptions,
@@ -450,7 +450,7 @@ pub(crate) fn mass_writer(
 
 /// Writes the placed image and its rounded mass contours on one sheet.
 pub(crate) fn write_mass(
-    file: &mut std::fs::File,
+    file: &mut File,
     preview: &RgbaImage,
     study: &MassStudy,
     rings: &[Vec<RoundedRing>; 3],
