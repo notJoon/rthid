@@ -1,13 +1,14 @@
 # rthid-io
 
-The filesystem side of rthid, used by the binary to keep App and dialogs free of
-I/O. Use synchronous functions for individual operations, or `io::IO` to keep
-only the latest requested work of each kind in the background.
+Filesystem I/O for rthid. Use `atomic::update` for synchronous configuration
+edits and `io::IO` to open, list, save, or export files from an event loop.
+Exports run on a dedicated worker so a long encode leaves the other worker
+available for reads and saves.
 
-## Quick start
+## Quick start: update a configuration file
 
-This crate is not published to crates.io. Add it to your app's `Cargo.toml`,
-adjusting the path to your checkout. The examples use `tempfile` for scratch files:
+Add the local crate to your app’s `Cargo.toml`. Adjust the path to your checkout.
+The examples use `tempfile` for scratch directories.
 
 ```toml
 [dependencies]
@@ -15,137 +16,106 @@ rthid-io = { path = "../rthid/crates/rthid-io" }
 tempfile = "3.27.0"
 ```
 
-Put this in `src/main.rs` and run `cargo run`. It updates text under an advisory
-lock and replaces the file only after the write succeeds:
+Put this in `src/main.rs` and run `cargo run`. The call creates the missing
+`config` directory and appends a setting under an advisory lock.
 
 ```rust
-use std::{fs, io, time::Duration};
 use rthid_io::atomic;
+use std::{fs, io, time::Duration};
 
 fn main() -> io::Result<()> {
     let scratch = tempfile::tempdir()?;
     let path = scratch.path().join("config/settings.txt");
-    let lines = atomic::update(&path, Duration::from_secs(1), |current| {
+    atomic::update(&path, Duration::from_secs(1), |current| {
         let mut text = current.unwrap_or_default();
         text.push_str("theme=dark\n");
-        let lines = text.lines().count();
-        Ok((text, lines))
+        Ok((text, ()))
     })?;
-    assert_eq!(lines, 1);
     assert_eq!(fs::read_to_string(path)?, "theme=dark\n");
     Ok(())
 }
 ```
 
-`atomic::update` creates missing parent directories and reads the latest text
-while holding a sibling `.lock` file. A failed transform or write preserves the
-previous file. For binary output, `atomic::replace` accepts a file-writing closure;
-its parent directory must already exist.
+## Export a file in the background
 
-## Modules
-
-| Module | Purpose |
-| --- | --- |
-| `atomic` | File replacement through a temporary file beside the destination |
-| `dir` | Visible directories and supported image files for the open dialog |
-| `image` | Preview decoding, shrinking and protection from overwriting the source |
-| `io` | Latest-only background jobs, typed results, and bounded shutdown |
-| `paste` | Paths carried by terminal paste events |
-| `path` | Home directory expansion for entered paths |
-
-## Background export
-
-Submit an owned encoder, then inspect its result when shutting down:
+Submit a writer with `Job::Export`. Choose `overwrite: false` to preserve any
+file that exists when the export commits, even if it appeared during encoding.
+Choose `true` to replace the destination after a successful write.
 
 ```rust
-use std::io::Write;
 use rthid_io::io::{IO, Job, Outcome};
+use std::io::Write;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let scratch = tempfile::tempdir()?;
-    let path = scratch.path().join("preview.png");
-    let bytes = b"exported bytes".to_vec();
-    let mut worker = IO::new(None)?;
-    worker.submit(Job::Export {
+    let path = scratch.path().join("output.txt");
+    let mut io = IO::new(None)?;
+    io.submit(Job::Export {
         path: path.clone(),
         overwrite: false,
-        write: Box::new(move |file| file.write_all(&bytes)),
+        write: Box::new(|file| file.write_all(b"exported bytes")),
     }, 7);
-    let results = worker.finish();
-    assert_eq!(results.len(), 1);
-    let done = results.into_iter().next().unwrap();
+
+    let done = io.finish().pop().expect("one export submitted");
     assert_eq!(done.tag, 7);
     match done.outcome {
         Outcome::Exported(result) => assert_eq!(result?, path),
         _ => unreachable!("only an export was submitted"),
     }
-    assert!(path.is_file());
     Ok(())
 }
 ```
 
-During an app's event loop, use `poll` to retrieve available results without
-waiting. `busy` means a latest result has not yet been polled, rather than that
-the worker is necessarily still executing it. Results retain the caller's `tag`,
-operation, path, elapsed time, and typed errors.
+In an event loop, call `poll()` for available results and use the returned
+`tag` to match each request. `busy()` stays true until you collect the latest
+outstanding results. For a PNG writer, see [rthid-render](../rthid-render).
 
-## Latest-only jobs and shutdown
+## Save pending configuration changes on exit
 
-`IO` is not a queue that guarantees every submitted write will run. It has one
-queued slot for each of Open, List, Export and Update. A newer submission replaces
-queued work of the same kind **even when the destination paths differ**. Already
-running work may still change the filesystem, but superseded results are discarded.
-Different kinds do not replace each other, although they share one worker thread.
+1. Include all unconfirmed changes for the destination in each `Job::Update`.
+   A newer update can replace an earlier edit before it runs.
+2. Keep those changes until you receive a matching successful update.
+   On exit, call `finish()` and check the update results it returns.
+3. If changes remain, save them synchronously with `atomic::update`. Merge them
+   into the current text supplied to the closure.
 
-This suits one current source, companion PNG and configuration file. Use the
-synchronous functions when every operation must run, such as saving independent
-files. An Update edit must contain all changes not yet confirmed saved; submitting
-individual incremental edits can lose earlier ones that were replaced in the queue.
+## Queue and shutdown reference
 
-Collect reads with `poll` before calling `finish`. Stopped jobs are reported as
-skipped because the IO worker shut down, rather than as file failures.
+| Job | Queued work kept | At shutdown |
+| --- | --- | --- |
+| `Open`, `Load`, `Update` | Latest per kind, across all paths | Skip |
+| `List`, `ListExports` | Latest listing across both variants | Skip |
+| `Save` | Latest snapshot per directory | Attempt to finish |
+| `Export` | Latest export per path, processed sequentially | Attempt to finish |
 
-`finish` skips queued reads and updates and waits up to five seconds for running
-work and the latest queued export. It returns results, including stopped or timed
-out jobs, and detaches a worker still running at the deadline. It does not cancel
-an operation already running. Dropping `IO` uses the same bounded wait and discards
-the results.
+A superseded job can still write to disk if it has started. Its result is
+discarded. Collect any required reads with `poll()` before shutdown.
 
-Keep unsaved configuration changes until the matching Update succeeds. On exit,
-call `finish`, apply its matching successful Update results, then synchronously
-save any remaining changes with `atomic::update`. Merge those changes into the
-fresh text passed to the transform, as during normal saves. An `Edit` that has
-already started running may still finish; a shutdown timeout is not cancellation.
+`finish()` gives both workers one shared five-second deadline. Skipped jobs
+return `Cause::Stopped`. Jobs still pending at the deadline return
+`Cause::TimedOut`, and a detached worker may finish an operation later.
+Dropping `IO` uses the same deadline and discards the results.
 
-## File and preview policies
+## Filesystem and image reference
 
-- `atomic::replace` and Export jobs overwrite the resolved destination while
-  keeping symlinks intact. Saving splits hard links and may replace read-only
-  files when the parent allows it. The `.rthid-*.tmp` namespace is reserved: on
-  first use of a resolved parent per process, stale matching regular files older
-  than one hour are removed when possible. Do not store other files under those names.
-- Atomic replacement does not by itself guarantee crash durability. `replace`
-  does not sync files or directories. `update` syncs the replacement file and,
-  on Unix, attempts to sync the parent directory after committing it.
-- `image::load_image` returns preview pixels: images larger than 1024 pixels on
-  their longest side are resized with the Triangle filter, preserving aspect
-  ratio. Decoding rejects sides above 16384 pixels and requests a 256 MiB decoder
-  allocation limit. Use `image::load_with_original` to retain both sizes when the
-  preview is shrunk.
-- `dir::list_dir` is an image-picker listing: it hides dotfiles and unsupported
-  file extensions, sorts directories first, and adds `..` when there is a parent.
-  `Job::ListExports` also includes ZIP and SVG files for the export picker.
+| API | Behavior |
+| --- | --- |
+| `atomic::replace` | Writes beside the destination and replaces it on success. The parent directory must exist. |
+| `atomic::update` | Reads fresh text under a sibling lock. Lock timeouts return `WouldBlock` and non-regular files return `InvalidInput`. |
+| `image::load_image` | Returns an aspect-preserving preview up to 1024 px on its longest side. Decoding limits are 16384 px per side and a requested 256 MiB allocation cap. |
+| `image::load_with_original` | Also returns full-resolution pixels when the preview was shrunk. |
+| `dir::list_dir` | Lists visible directories first, then supported images. Includes `..` when a parent exists. `Job::ListExports` also includes ZIP and SVG files. |
 
-See the crate docs (`cargo doc -p rthid-io --open`) for the API.
+Atomic replacement follows symlinks and splits hard links. A writable parent
+can allow replacement of a read-only file. Reserve `.rthid-*.tmp` names for
+the crate. On first use of a destination directory per process, it attempts to
+remove matching regular files older than one hour.
 
-For PNG output, build a grid with [rthid-render](../rthid-render) and pass an
-encoder closure to `Job::Export`. With `overwrite: false`, the commit fails if
-the destination already exists. With `overwrite: true`, a successful encode replaces it.
-`atomic::read_regular` and `atomic::update` report paths with generic file wording.
-Lock timeouts retain `WouldBlock`, and file type failures retain `InvalidInput`.
+`replace` performs no file or directory sync. `update` syncs the replacement
+file and attempts to sync the parent directory on Unix.
 
-Open jobs report filesystem failures as `Cause::Io`, including errors from the
-image decoder, so callers can use `kind()` just as for export failures. Real
-decode errors remain `Cause::Decode`. `Cause::IsSource(path)` carries the protected
-source path and has no CLI flag wording. `WORKER_NAME` and `panic_message` are
-intended for process panic hooks that need to recognize and report IO worker panics.
+Open jobs preserve filesystem errors in `Cause::Io`, report invalid image data
+as `Cause::Decode`, and identify protected source paths with `Cause::IsSource`.
+
+Run `cargo doc -p rthid-io --open` for the full API, including path resolution,
+terminal paste handling, and worker panic hooks.
