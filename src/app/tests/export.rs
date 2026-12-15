@@ -553,6 +553,51 @@ fn export_picker_cycles_formats_validates_dpi_and_uses_the_directory() {
 }
 
 #[test]
+fn completed_exports_refresh_only_the_requested_export_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let sub = dir.path().join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    let mut app = App::builtin(RgbaImage::new(1, 1), None);
+    press(&mut app, KeyCode::Char('E'));
+    let tag = app.dialog().unwrap();
+    std::fs::write(dir.path().join("selected.png"), []).unwrap();
+    let listing = rthid_io::dir::list_dir(dir.path()).unwrap();
+    app.complete(done(&app, IoOutcome::Listed(Ok(listing))));
+    press(&mut app, KeyCode::Down);
+    jobs(&mut app);
+    std::fs::write(dir.path().join("image.png"), []).unwrap();
+    for export_tag in [crate::export::COMPANION_TAG, tag] {
+        app.complete(Done::new(
+            export_tag,
+            std::time::Duration::ZERO,
+            IoOutcome::Exported(Ok(dir.path().join("image.png"))),
+        ));
+        assert!(
+            matches!(app.take_jobs().as_slice(), [(Job::ListExports(path), requester)]
+            if crate::same_path(path, dir.path()) && *requester == tag)
+        );
+    }
+    let listing = rthid_io::dir::list_dir(dir.path()).unwrap();
+    app.complete(done(&app, IoOutcome::Listed(Ok(listing))));
+    let Some(Modal::OpenFile(picker)) = &app.modal else {
+        panic!("expected export picker")
+    };
+    let index = picker.list.selected(picker.entries.len()).unwrap();
+    assert!(!picker.typed);
+    assert_eq!(picker.entries[index].name, "selected.png");
+
+    app.request_list(sub.clone());
+    jobs(&mut app);
+    app.complete(done(
+        &app,
+        IoOutcome::Exported(Ok(dir.path().join("old.png"))),
+    ));
+    assert!(jobs(&mut app).is_empty());
+    app.complete(done(&app, IoOutcome::Exported(Ok(sub.join("new.png")))));
+    assert!(matches!(jobs(&mut app).as_slice(), [Job::ListExports(path)] if path == &sub));
+}
+
+#[test]
 fn export_requires_overwrite_confirmation_and_reports_the_worker_result() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("plates.zip");

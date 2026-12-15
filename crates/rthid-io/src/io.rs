@@ -525,7 +525,15 @@ impl IO {
     }
 
     // Returns the id, which increases across kinds.
-    fn enqueue(&mut self, job: Job, tag: u64) -> u64 {
+    fn enqueue(&mut self, mut job: Job, tag: u64) -> u64 {
+        if let Job::Open { protect, .. } = &mut job {
+            protect.extend(
+                self.export
+                    .export_pending
+                    .iter()
+                    .map(|pending| pending.path.clone()),
+            );
+        }
         self.next_id += 1;
         let worker = if job.kind() == Kind::Export {
             &mut self.export
@@ -1173,6 +1181,36 @@ mod tests {
             Outcome::Exported(Err(IoError { cause: Cause::Io(error), .. }))
                 if error.kind() == io::ErrorKind::AlreadyExists));
         assert_eq!(std::fs::read(path).unwrap(), b"another writer");
+    }
+
+    #[test]
+    fn open_protects_an_outstanding_export_until_its_result_is_collected() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.png");
+        RgbaImage::new(1, 1).save(&path).unwrap();
+        let mut io = IO::new(None).unwrap();
+        let resume = pause_export(&mut io, path.clone());
+        io.submit(
+            Job::Open {
+                path: "old.png".into(),
+                dir: Some(dir.path().into()),
+                protect: vec![dir.path().join("new.png")],
+            },
+            0,
+        );
+        assert!(
+            matches!(wait(&mut io).outcome, Outcome::Opened(Err(IoError {
+            cause: Cause::IsSource(source), ..
+        })) if source == path)
+        );
+        resume.send(()).unwrap();
+        assert!(matches!(wait(&mut io).outcome, Outcome::Exported(Ok(_))));
+        RgbaImage::new(1, 1).save(&path).unwrap();
+        io.submit(open(path), 0);
+        assert!(matches!(
+            wait(&mut io).outcome,
+            Outcome::Opened(Ok(Opened::Image { .. }))
+        ));
     }
 
     #[test]
