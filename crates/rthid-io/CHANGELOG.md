@@ -3,6 +3,10 @@
 All notable changes to rthid-io are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+- Exports run on a dedicated worker so reads, listings and saves can proceed during encoding.
+
 ## [0.4.0] - 2026-12-15
 
 ### Added
