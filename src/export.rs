@@ -3,13 +3,13 @@
 use crate::{
     Format,
     document::{Document, ExposureMap},
-    grid::{GridCache, dither_grid, placed_grid},
+    grid::{GridCache, MassGeometry, dither_grid, placed_grid, screen_dots},
     print::Placement,
     settings::{CARDS, Card, Settings},
 };
 use image::RgbaImage;
 use rthid_dither::dither::Options;
-use rthid_dither::mass::{MassOptions, MassStudy};
+use rthid_dither::mass::{MassOptions, MassStudy, RoundedRing};
 use rthid_io::io::{Cause, IoError, Job, Op};
 use rthid_render::{Grid, MassSheet, check_output_size, preview_size};
 use std::{
@@ -26,11 +26,14 @@ type Encoder = Box<dyn FnOnce(&mut File) -> io::Result<()> + Send>;
 
 impl Format {
     /// Captures the archive name only when the raster writer needs it.
+    /// PNG output applies the RGB screen offset, separations keep the raw inks.
     pub(crate) fn raster_writer(
         self,
         path: &Path,
         size: (u32, u32),
         dpi: Option<u32>,
+        placement: Placement,
+        rgb_blur: u32,
     ) -> impl FnOnce(&mut File, &Grid) -> io::Result<()> + use<> {
         let base = match self {
             Self::Png => None,
@@ -44,6 +47,10 @@ impl Format {
         };
         move |file, grid| match base {
             Some(base) => rthid_render::write_separations(file, grid, size, dpi, &base),
+            None if rgb_blur > 0 => {
+                let image = screen_dots(&grid.indices, placement, &grid.palette, rgb_blur);
+                rthid_render::write_rgb_png(file, &image, size, dpi)
+            }
             None => rthid_render::write_png(file, grid, size, dpi),
         }
     }
@@ -84,7 +91,7 @@ pub struct Export {
     card_paths: Option<[PathBuf; CARDS.len()]>,
     state: ExportState,
     dpi: Option<u32>,
-    /// Grid version and raster size captured by the last submitted job.
+    /// Screen version and raster size captured by the last submitted job.
     last_grid: Option<(u64, (u32, u32))>,
     /// Worker exposure snapshot, which can change even when preview pixels stay identical.
     original_exposure_ids: Option<Vec<u64>>,
@@ -293,22 +300,35 @@ impl Export {
         let source = cache.source.as_ref()?.dimensions();
         let original = original.filter(|_| uses_original(settings, placement, source));
         let result = self.size(placement, settings, source).and_then(|size| {
-            let exposure_ids = original.as_ref().map(|_| document.visible_exposure_ids());
-            let grid = (cache.dithered.version(), size);
-            if self.last_grid == Some(grid) && self.original_exposure_ids == exposure_ids {
+            let exposure_ids = original.as_ref().map(|_| cache.exposure_ids());
+            let grid = (cache.screen.version(), size);
+            if self.last_grid == Some(grid) && self.original_exposure_ids.as_deref() == exposure_ids
+            {
                 return Ok(None);
             }
-            let write = grid_writer(
-                cache,
-                document,
-                settings,
-                placement,
-                original,
-                Format::Png.raster_writer(&self.state.path, size, self.dpi),
-            )
-            .map_err(|error| self.invalid(error))?;
+            let dpi = self.dpi;
+            let write: Encoder = match cache.blurred_png().filter(|_| original.is_none()) {
+                Some(image) => {
+                    Box::new(move |file| rthid_render::write_rgb_png(file, &image, size, dpi))
+                }
+                None => grid_writer(
+                    cache,
+                    document,
+                    settings,
+                    placement,
+                    original,
+                    Format::Png.raster_writer(
+                        &self.state.path,
+                        size,
+                        dpi,
+                        placement,
+                        settings.rgb_blur as u32,
+                    ),
+                )
+                .map_err(|error| self.invalid(error))?,
+            };
             self.last_grid = Some(grid);
-            self.original_exposure_ids = exposure_ids;
+            self.original_exposure_ids = exposure_ids.map(<[_]>::to_vec);
             Ok(Some(Job::Export {
                 path: self.state.path.clone(),
                 overwrite: true,
@@ -367,7 +387,7 @@ impl MassExport {
         &mut self,
         version: u64,
         preview: &image::RgbaImage,
-        study: &MassStudy,
+        geometry: &Arc<MassGeometry>,
         tones: [[u8; 3]; 4],
         options: &MassOptions,
     ) -> Option<Job> {
@@ -378,7 +398,7 @@ impl MassExport {
         Some(Job::Export {
             path: self.state.path.clone(),
             overwrite: true,
-            write: mass_writer(preview, study, tones, options),
+            write: mass_writer(preview, geometry, tones, options),
         })
     }
 
@@ -406,17 +426,26 @@ impl MassExport {
     }
 }
 
-/// Captures the mass study and preview for the SVG writer.
+/// Captures the shared mass geometry and preview for the SVG writer.
 pub(crate) fn mass_writer(
     preview: &RgbaImage,
-    study: &MassStudy,
+    geometry: &Arc<MassGeometry>,
     tones: [[u8; 3]; 4],
     options: &MassOptions,
 ) -> Encoder {
     let preview = preview.clone();
-    let study = study.clone();
+    let geometry = Arc::clone(geometry);
     let options = options.clone();
-    Box::new(move |file| write_mass(file, &preview, &study, tones, &options))
+    Box::new(move |file| {
+        write_mass(
+            file,
+            &preview,
+            &geometry.study,
+            geometry.rings(),
+            tones,
+            &options,
+        )
+    })
 }
 
 /// Writes the placed image and its rounded mass contours on one sheet.
@@ -424,6 +453,7 @@ pub(crate) fn write_mass(
     file: &mut std::fs::File,
     preview: &RgbaImage,
     study: &MassStudy,
+    rings: &[Vec<RoundedRing>; 3],
     tones: [[u8; 3]; 4],
     options: &MassOptions,
 ) -> io::Result<()> {
@@ -434,7 +464,7 @@ pub(crate) fn write_mass(
             preview_w: preview.width(),
             preview_h: preview.height(),
             study,
-            rings: &study.rounded_rings(),
+            rings,
             tones,
             options,
         },

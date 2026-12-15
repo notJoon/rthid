@@ -1,6 +1,6 @@
 //! Individual ink plates and their composite for risograph printing.
 
-use super::{Grid, check_output_size, encode_png};
+use super::{Grid, check_output_size, encode_grid_png};
 use std::io::{self, Write};
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
@@ -51,7 +51,7 @@ pub fn write_separations(
         let color = hex(grid.palette[index].rgb);
         guide.push_str(&format!("{ink}: #{color}\n"));
         archive.start_file(format!("{base}-{ink}-{color}.png"), options)?;
-        encode_png(&mut archive, grid, size, dpi, |i| {
+        encode_grid_png(&mut archive, grid, size, dpi, |i| {
             if usize::from(i) == index {
                 [0; 3]
             } else {
@@ -60,7 +60,7 @@ pub fn write_separations(
         })?;
     }
     archive.start_file(format!("{base}-composite.png"), options)?;
-    encode_png(&mut archive, grid, size, dpi, |i| {
+    encode_grid_png(&mut archive, grid, size, dpi, |i| {
         grid.palette[usize::from(i)].rgb
     })?;
     archive.start_file("README.txt", options)?;

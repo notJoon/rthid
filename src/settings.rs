@@ -109,14 +109,14 @@ pub struct Preset {
 /// Built-in palettes followed by validated user presets.
 #[derive(Debug, PartialEq)]
 pub struct Palettes {
-    presets: Vec<Preset>,
+    presets: Cow<'static, [Preset]>,
 }
 
 impl Palettes {
     /// Original presets in selection order, with the default first.
     pub fn builtin() -> Self {
-        Self {
-            presets: [
+        static PRESETS: std::sync::LazyLock<Vec<Preset>> = std::sync::LazyLock::new(|| {
+            [
                 ("Black/white", vec!["#000", "#fff"], None),
                 ("4-gray", vec!["#000", "#555", "#aaa", "#fff"], None),
                 (
@@ -145,7 +145,10 @@ impl Palettes {
                 mode,
                 builtin: true,
             })
-            .collect(),
+            .collect()
+        });
+        Self {
+            presets: Cow::Borrowed(&PRESETS),
         }
     }
 
@@ -185,10 +188,10 @@ impl Palettes {
         build_palette(&preset.colors)?;
         preset.builtin = false;
         if let Some(i) = existing {
-            self.presets[i] = preset;
+            self.presets.to_mut()[i] = preset;
             Ok(i)
         } else {
-            self.presets.push(preset);
+            self.presets.to_mut().push(preset);
             Ok(self.len() - 1)
         }
     }
@@ -199,7 +202,7 @@ impl Palettes {
             None => Err("preset does not exist".into()),
             Some(preset) if preset.builtin => Err("built-in presets cannot be removed".into()),
             Some(_) => {
-                self.presets.remove(i);
+                self.presets.to_mut().remove(i);
                 Ok(())
             }
         }
@@ -419,6 +422,8 @@ pub struct Template {
     pub dither: Dither,
     /// Seed retained for noise patterns, saved even when another algorithm is selected.
     pub seed: u32,
+    /// Horizontal RGB channel displacement in dots, zero when disabled.
+    pub rgb_blur: i32,
     /// Fraction of error diffused, saved even when a threshold algorithm is selected.
     pub strength: f64,
     /// Whether alternate rows run in reverse, saved like strength.
@@ -445,6 +450,7 @@ impl Template {
             mode: settings.mode,
             dither: settings.dither,
             seed: settings.seed,
+            rgb_blur: settings.rgb_blur,
             strength: settings.strength,
             serpentine: settings.serpentine,
             card: settings.card,
@@ -462,6 +468,7 @@ impl Template {
             strength: self.strength,
             serpentine: self.serpentine,
             seed: self.seed,
+            rgb_blur: self.rgb_blur,
             card: self.card,
             dot: self.dot,
             margin: self.margin,
@@ -512,12 +519,13 @@ impl Templates {
     pub fn upsert(&mut self, mut template: Template) -> Result<usize, String> {
         validate_name(&template.name, "template")?;
         // TODO: Templates and presets are separate lists, so decide whether this clash rule is
-        // needed at all. It also builds the built-in list on every call.
+        // needed at all.
         if Palettes::builtin().find(&template.name).is_some() {
             return Err("template name must not match a built-in preset".into());
         }
         build_palette(&template.palette_hex)?;
         for (setting, value) in [
+            (Setting::RgbBlur, &mut template.rgb_blur),
             (Setting::Dot, &mut template.dot),
             (Setting::Margin, &mut template.margin),
             (Setting::Bleed, &mut template.bleed),
@@ -638,6 +646,8 @@ pub enum Setting {
     Serpentine,
     /// Noise pattern seed.
     Seed,
+    /// Horizontal RGB screen displacement.
+    RgbBlur,
     /// Tone brightness offset.
     Brightness,
     /// Tone contrast adjustment.
@@ -653,7 +663,7 @@ pub enum Setting {
 }
 
 /// Parameter groups in panel order, with their item counts.
-pub const GROUPS: [(&str, usize); 3] = [("Print", 7), ("Dither", 6), ("Tone", 6)];
+pub const GROUPS: [(&str, usize); 3] = [("Print", 7), ("Dither", 7), ("Tone", 6)];
 
 /// Item counts of the three settings groups.
 pub const GROUP_LENS: [usize; 3] = [GROUPS[0].1, GROUPS[1].1, GROUPS[2].1];
@@ -662,7 +672,7 @@ const _: () = assert!(GROUP_LENS[0] + GROUP_LENS[1] + GROUP_LENS[2] == Setting::
 
 impl Setting {
     /// Parameter panel order.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Card,
         Self::Dot,
         Self::Margin,
@@ -676,6 +686,7 @@ impl Setting {
         Self::Strength,
         Self::Serpentine,
         Self::Seed,
+        Self::RgbBlur,
         Self::Brightness,
         Self::Contrast,
         Self::Gamma,
@@ -737,6 +748,8 @@ impl Setting {
                 )
             }
             Setting::Dither => format!("Dither: {}", settings.dither.label()),
+            Setting::RgbBlur if o.rgb_blur == 0 => "RGB blur: off".into(),
+            Setting::RgbBlur => format!("RGB blur: {} px", o.rgb_blur),
             Setting::Seed => format!("Seed: {}", settings.seed),
             Setting::Strength => format!("Strength: {:.1}", settings.strength),
             Setting::Serpentine => {
@@ -785,6 +798,7 @@ impl Setting {
 
     fn integer_mut(self, settings: &mut Settings) -> Option<&mut i32> {
         match self {
+            Self::RgbBlur => Some(&mut settings.rgb_blur),
             Self::Dot => Some(&mut settings.dot),
             Self::Margin => Some(&mut settings.margin),
             Self::Bleed => Some(&mut settings.bleed),
@@ -799,6 +813,7 @@ impl Setting {
     /// Print controls use their stored integer units.
     pub fn range(self) -> Option<(f64, f64, f64)> {
         match self {
+            Self::RgbBlur => Some((1.0, 0.0, 16.0)),
             Self::Dot => Some((1.0, 8.0, 60.0)),
             Self::Margin => Some((0.2, 0.0, 100.0)),
             Self::Bleed => Some((1.0, 0.0, 3.0)),
@@ -883,6 +898,8 @@ pub struct Settings {
     /// Seed retained for noise patterns. The panel edits a u32 range while the
     /// library accepts any u64.
     pub seed: u32,
+    /// Horizontal RGB channel displacement in dots, zero when disabled.
+    pub rgb_blur: i32,
     /// Color model used for quantization.
     pub mode: Mode,
     /// Adjustments before quantization.
@@ -908,6 +925,7 @@ impl Default for Settings {
             strength: 1.0,
             serpentine: true,
             seed: 0,
+            rgb_blur: 0,
             mode: preset.mode.unwrap_or_default(),
             tone: Tone::default(),
         }

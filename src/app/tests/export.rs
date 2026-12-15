@@ -1,6 +1,42 @@
 use super::*;
 
 #[test]
+fn rgb_blur_offsets_the_dithered_dots_before_png_scaling() {
+    let source = RgbaImage::from_fn(8, 8, |x, _| {
+        let v = if x == 3 { 255 } else { 0 };
+        image::Rgba([v, v, v, 255])
+    });
+    let mut app = App::builtin(source, Some("preview.png".into()));
+    let plain = encoded_export(jobs(&mut app).pop().unwrap()).1;
+    let version = app.grid_cache.dithered.version();
+    select(&mut app, Setting::RgbBlur);
+    for offset in [1, 2] {
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.settings.rgb_blur, offset);
+        assert_eq!(app.grid_cache.dithered.version(), version);
+        let Some(Pixels::Blurred { dots, .. }) = app.displayed() else {
+            panic!("missing screen preview")
+        };
+        let image = RgbaImage::from_fn(8, 8, |x, y| {
+            let [r, g, b] = dots.rgb(x, y);
+            image::Rgba([r, g, b, 255])
+        });
+        let scale = plain.width() / image.width();
+        for x in 0..image.width() {
+            let v = |distance: i32| if x as i32 == 3 + distance { 255 } else { 0 };
+            assert_eq!(image.get_pixel(x, 0).0, [v(-offset), v(0), v(offset), 255]);
+        }
+        let expected = image;
+        let png = encoded_export(jobs(&mut app).pop().unwrap()).1;
+        for (x, y, pixel) in png.enumerate_pixels() {
+            assert_eq!(pixel, expected.get_pixel(x / scale, y / scale));
+        }
+    }
+    press(&mut app, KeyCode::Char('d'));
+    assert_eq!(plain, encoded_export(jobs(&mut app).pop().unwrap()).1);
+}
+
+#[test]
 fn switching_cards_keeps_the_explicit_png_destination() {
     let path = PathBuf::from("explicit.png");
     let mut app = App::builtin(RgbaImage::new(8, 12), Some(path.clone()));
@@ -76,6 +112,24 @@ fn sized_export_samples_original_detail_and_preview_coordinate_exposure() {
     let fallback = png(&mut small);
     assert!(detail != fallback);
     let before = image::load_from_memory(&detail).unwrap().to_rgba8();
+    full.settings.rgb_blur = 1;
+    full.refresh(false);
+    let screened = encoded_export(jobs(&mut full).pop().unwrap()).1;
+    // The full-resolution worker shifts by one dot (two output pixels).
+    let (x, y) = (578, 4);
+    assert_eq!(
+        screened.get_pixel(x, y).0,
+        [
+            before.get_pixel(x + 2, y)[0],
+            before.get_pixel(x, y)[1],
+            before.get_pixel(x - 2, y)[2],
+            255
+        ]
+    );
+    assert_ne!(screened.get_pixel(x, y), before.get_pixel(x, y));
+    full.settings.rgb_blur = 0;
+    full.refresh(false);
+    assert_eq!(png(&mut full), detail);
     let layer = full.document.add_layer("Burn".into());
     full.document
         .paint(layer, |map| map.add(400, 3, -16 * crate::document::STOP));

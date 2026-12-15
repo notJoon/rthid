@@ -353,6 +353,7 @@ pub(crate) struct FileTemplate {
     algorithm: FileDither,
     // Read as u64 to match the library range, then clamped to the app's u32 seed.
     seed: u64,
+    rgb_blur: i32,
     strength: f64,
     serpentine: bool,
     card: String,
@@ -375,6 +376,7 @@ impl From<Template> for FileTemplate {
             mode: t.mode.into(),
             algorithm: t.dither.into(),
             seed: u64::from(t.seed),
+            rgb_blur: t.rgb_blur,
             strength: t.strength,
             serpentine: t.serpentine,
             card: t.card.id.into(),
@@ -395,6 +397,7 @@ impl From<FileTemplate> for Template {
             dither: t.algorithm.into(),
             // Larger file seeds saturate at the app boundary instead of wrapping.
             seed: t.seed.min(u64::from(u32::MAX)) as u32,
+            rgb_blur: t.rgb_blur,
             strength: t.strength,
             serpentine: t.serpentine,
             card: Card::from_id(&t.card),

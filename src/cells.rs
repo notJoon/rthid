@@ -75,6 +75,11 @@ pub enum Pixels<'a> {
         /// Colors referenced by the indices.
         palette: &'a [PaletteColor],
     },
+    /// Screen layers sampled directly by enlarged previews.
+    Blurred {
+        dots: crate::grid::BlurPreview<'a>,
+        version: u64,
+    },
     /// Original or Mass pixels with their overview cache identity.
     Rgb {
         /// Colors at grid dimensions.
@@ -87,8 +92,10 @@ pub enum Pixels<'a> {
 }
 
 impl Pixels<'_> {
-    fn rgb(self, i: usize) -> [u8; 3] {
+    fn rgb(self, x: u32, y: u32, width: u32) -> [u8; 3] {
+        let i = (y * width + x) as usize;
         match self {
+            Self::Blurred { dots, .. } => dots.rgb(x, y),
             Self::Indexed { indices, palette } => palette[usize::from(indices[i])].rgb,
             Self::Rgb { image, .. } => image.as_raw()[i * 4..i * 4 + 3].try_into().unwrap(),
         }
@@ -221,7 +228,7 @@ fn render_exact(pixels: Pixels<'_>, geometry: &PreviewGeometry, k: u8, buffer: &
     let color = |x, half_y| {
         let (x, y) = (x / k, half_y / k);
         if x < vw && y < vh {
-            let rgb = pixels.rgb(((oy + y) * w + ox + x) as usize);
+            let rgb = pixels.rgb(ox + x, oy + y, w);
             Color::from(rgb)
         } else {
             Color::Reset
@@ -293,12 +300,30 @@ fn render_overview(
     cache: &mut OverviewCache,
 ) -> bool {
     match pixels {
+        Pixels::Blurred { dots, version } => {
+            render_overview_rgb(
+                || average_cells(geometry, |x0, y0, x1, y1| dots.sum(x0, y0, x1, y1)),
+                version,
+                View::Dithered,
+                geometry,
+                buffer,
+                cache,
+            );
+            false
+        }
         Pixels::Rgb {
             image,
             version,
             view,
         } => {
-            render_overview_rgb(image, version, view, geometry, buffer, cache);
+            render_overview_rgb(
+                || average_rgb(image, geometry),
+                version,
+                view,
+                geometry,
+                buffer,
+                cache,
+            );
             false
         }
         Pixels::Indexed { indices, palette } => {
@@ -372,7 +397,7 @@ pub(crate) fn screen_board(
 /// Draws averaged half blocks for RGB views, see the Original column on [`Zoom`].
 /// Colors rebuild when the view, build version or preview geometry changes.
 fn render_overview_rgb(
-    pixels: &RgbaImage,
+    colors: impl FnOnce() -> Vec<Color>,
     version: u64,
     view: View,
     geometry: &PreviewGeometry,
@@ -390,7 +415,7 @@ fn render_overview_rgb(
             visible: geometry.visible,
             zoom: geometry.zoom,
         },
-        || average_rgb(pixels, geometry),
+        colors,
     );
     let cw = usize::from(target.width);
     for cy in 0..target.height {
@@ -483,6 +508,24 @@ fn reduce_cell(samples: &[u8], palette: &[PaletteColor]) -> (u32, u8, u8, bool) 
 /// Averages the dots under each half cell, see the Original column on [`Zoom`].
 /// Returns two color rows per cell row, in row major order.
 fn average_rgb(pixels: &RgbaImage, geometry: &PreviewGeometry) -> Vec<Color> {
+    average_cells(geometry, |x0, y0, x1, y1| {
+        let mut sum = [0u32; 3];
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let [r, g, b, _] = pixels.get_pixel(x, y).0;
+                sum[0] += u32::from(r);
+                sum[1] += u32::from(g);
+                sum[2] += u32::from(b);
+            }
+        }
+        sum
+    })
+}
+
+fn average_cells(
+    geometry: &PreviewGeometry,
+    sum: impl Fn(u32, u32, u32, u32) -> [u32; 3],
+) -> Vec<Color> {
     let (cw, ch) = (geometry.target.width, geometry.target.height);
     let (w, h) = geometry.visible;
     let (ox, oy) = geometry.origin;
@@ -503,16 +546,13 @@ fn average_rgb(pixels: &RgbaImage, geometry: &PreviewGeometry) -> Vec<Color> {
         let y1 = (((f64::from(half_row) + 1.0) * dy) as u64)
             .max(y0 + 1)
             .min(u64::from(h));
-        let mut sum = [0u64; 3];
-        for y in y0..y1 {
-            for x in x0..x1 {
-                let [r, g, b, _] = pixels.get_pixel(ox + x as u32, oy + y as u32).0;
-                sum[0] += u64::from(r);
-                sum[1] += u64::from(g);
-                sum[2] += u64::from(b);
-            }
-        }
-        let rgb = sum.map(|total| (total / ((x1 - x0) * (y1 - y0))) as u8);
+        let sum = sum(
+            ox + x0 as u32,
+            oy + y0 as u32,
+            ox + x1 as u32,
+            oy + y1 as u32,
+        );
+        let rgb = sum.map(|total| (u64::from(total) / ((x1 - x0) * (y1 - y0))) as u8);
         Color::from(rgb)
     };
     (0..u32::from(ch) * 2)

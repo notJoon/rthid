@@ -168,7 +168,8 @@ fn render_one(
                 .as_ref()
                 .and_then(|s| s.view.mass_tones)
                 .unwrap_or_else(|| mass::tones_from_palette(settings.palette.colors(), &mass));
-            return export::write_mass(file, &grid, &study, tones.map(|t| t.rgb), &mass);
+            let rings = study.rounded_rings();
+            return export::write_mass(file, &grid, &study, &rings, tones.map(|t| t.rgb), &mass);
         }
         let size = export::output_size(&settings, dimensions, placement, args.dpi)?;
         let original = if export::uses_original(&settings, placement, dimensions) {
@@ -178,7 +179,9 @@ fn render_one(
         };
         let source = original.as_deref().unwrap_or(&preview);
         let grid = export::render_grid(source, placement, &maps, settings.options())?;
-        args.format.raster_writer(&path, size, args.dpi)(file, &grid)
+        let rgb_blur = settings.rgb_blur as u32;
+        args.format
+            .raster_writer(&path, size, args.dpi, placement, rgb_blur)(file, &grid)
     })?;
     outputs.insert(destination);
     Ok(path)
