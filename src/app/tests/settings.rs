@@ -1,5 +1,6 @@
 use super::*;
-use crate::settings::Palettes;
+use crate::{settings::Palettes, viewport::CELL_ASPECT};
+use ratatui::layout::Size;
 
 #[test]
 fn sync_reports_only_grid_or_dither_rebuilds() {
@@ -387,7 +388,7 @@ fn mass_error_notice_follows_view_and_minimap_visibility() {
 
     app.view.mode = View::Original;
     app.sync(area);
-    assert!(app.notice().is_none());
+    assert_eq!(app.notice(), Some(expected.as_str()));
     app.view.viewport.zoom = Zoom::In(2);
     app.sync(area);
     assert_eq!(app.notice(), Some(expected.as_str()));
@@ -406,16 +407,24 @@ fn mass_error_notice_follows_view_and_minimap_visibility() {
 }
 
 #[test]
-fn mass_minimap_does_not_build_at_fit() {
+fn mass_minimap_builds_at_fit_in_glyph_mode() {
     let mut app = App::builtin(RgbaImage::new(400, 400), None);
     let area = Rect::new(0, 0, 69, 36);
     assert!(app.view.mass_minimap);
+    app.preview.set_terminal(CELL_ASPECT, true);
     assert!(!app.sync(area));
     assert_eq!(app.grid_cache.mass_version(), 0);
+    assert!(app.geometry(area).minimap.is_none());
+    app.preview.set_terminal(CELL_ASPECT, false);
+    app.preview.minimap_inner = Some(Size::new(24, 12));
+    assert!(app.sync(area));
+    let inset = app.geometry(area).minimap.unwrap();
+    assert_eq!(inset.viewport, inset.map);
+    assert_eq!(inset.map.width, 24);
     assert!(matches!(
         app.inset(),
         Some(Pixels::Rgb {
-            view: View::Original,
+            view: View::Mass,
             ..
         })
     ));

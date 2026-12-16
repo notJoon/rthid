@@ -6,9 +6,11 @@ use crate::{
     grid::GridCache,
     life::{Life, Preview},
     print::Placement,
-    viewport::{CELL_ASPECT, PreviewGeometry, Viewport},
+    viewport::{
+        CELL_ASPECT, PreviewGeometry, Viewport, Zoom, default_minimap_inner, geometry_with_minimap,
+    },
 };
-use ratatui::layout::Rect;
+use ratatui::layout::{Rect, Size};
 use rthid_dither::dither::PaletteColor;
 
 /// Composition placement that the stored viewport coordinates reference, absent without a source.
@@ -18,6 +20,10 @@ pub(super) type ViewportBasis = Option<Placement>;
 pub(crate) struct PreviewRuntime {
     /// Glyph set for sampled Dithered cells and the minimap.
     pub(crate) glyphs: Glyphs,
+    /// Largest minimap map inside its border, or the area-based default when None.
+    pub(crate) minimap_inner: Option<Size>,
+    /// Whether the renderer draws Original at Fit with native terminal graphics.
+    graphics: bool,
     /// Terminal cell height divided by its width.
     cell_aspect: f64,
     /// Composition placement that the stored viewport coordinates reference.
@@ -34,6 +40,8 @@ impl Default for PreviewRuntime {
     fn default() -> Self {
         Self {
             glyphs: Glyphs::default(),
+            minimap_inner: None,
+            graphics: false,
             cell_aspect: CELL_ASPECT,
             basis: None,
             area: Rect::default(),
@@ -56,17 +64,10 @@ impl PreviewRuntime {
         self.basis = basis;
     }
 
-    pub(super) fn set_cell_aspect(&mut self, cell_aspect: f64) {
+    /// Uses the renderer's detected font aspect and native graphics support.
+    pub(crate) fn set_terminal(&mut self, cell_aspect: f64, graphics: bool) {
         self.cell_aspect = cell_aspect;
-    }
-
-    pub(super) fn geometry(
-        &self,
-        viewport: &Viewport,
-        grid: (u32, u32),
-        area: Rect,
-    ) -> PreviewGeometry {
-        crate::viewport::geometry(viewport, grid, area, self.cell_aspect)
+        self.graphics = graphics;
     }
 
     /// Updates the stored placement basis and remaps every live/snapshot viewport when the
@@ -166,13 +167,28 @@ impl App {
 
     /// Coordinates shared by preview input and rendering.
     pub fn geometry(&self, area: Rect) -> PreviewGeometry {
-        self.preview
-            .geometry(&self.view.viewport, self.grid_size(), area)
+        // The terminal image covers the whole preview, so no minimap fits over it.
+        let minimap = (!self.image_mode()).then(|| {
+            self.preview
+                .minimap_inner
+                .unwrap_or_else(|| default_minimap_inner(area))
+        });
+        geometry_with_minimap(
+            &self.view.viewport,
+            self.grid_size(),
+            area,
+            self.preview.cell_aspect,
+            minimap,
+        )
     }
 
-    /// Uses the detected terminal font dimensions for preview geometry.
-    pub(crate) fn set_cell_aspect(&mut self, cell_aspect: f64) {
-        self.preview.set_cell_aspect(cell_aspect);
+    /// Whether the preview shows Original at Fit as a native terminal image instead of glyphs.
+    pub(crate) fn image_mode(&self) -> bool {
+        self.preview.graphics
+            && !self.overlay_open()
+            && !self.brush.active
+            && self.view.mode == View::Original
+            && self.view.viewport.zoom == Zoom::Fit
     }
 
     /// Keeps the viewport within the current grid and preview area.
