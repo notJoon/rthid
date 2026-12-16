@@ -38,16 +38,6 @@ pub(crate) enum PlacementMode {
     DirectOverlay,
 }
 
-/// Coordinate unit used by the terminal to size the rendered image.
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SizingUnit {
-    /// Sized by terminal character cells (`c=W,r=H` or `width=W;height=H`), independent of DPI.
-    Cells,
-    /// Sized 1:1 in terminal pixels from the detected cell dimensions.
-    DevicePixels,
-}
-
 impl ProtocolKind {
     /// Human-readable label shown in status lines.
     pub(crate) const fn name(self) -> &'static str {
@@ -63,15 +53,6 @@ impl ProtocolKind {
         match self {
             Self::Kitty => PlacementMode::PlaceholderCells,
             Self::Iterm2 | Self::Sixel => PlacementMode::DirectOverlay,
-        }
-    }
-
-    /// Coordinate unit used by the protocol's placement escape sequence.
-    #[cfg(test)]
-    pub(crate) const fn sizing_unit(self) -> SizingUnit {
-        match self {
-            Self::Kitty | Self::Iterm2 => SizingUnit::Cells,
-            Self::Sixel => SizingUnit::DevicePixels,
         }
     }
 
@@ -339,11 +320,7 @@ mod tests {
     }
 
     #[test]
-    fn protocol_metadata_distinguishes_cell_and_pixel_policies() {
-        assert_eq!(ProtocolKind::Kitty.sizing_unit(), SizingUnit::Cells);
-        assert_eq!(ProtocolKind::Iterm2.sizing_unit(), SizingUnit::Cells);
-        assert_eq!(ProtocolKind::Sixel.sizing_unit(), SizingUnit::DevicePixels);
-
+    fn protocols_use_expected_placement_modes() {
         assert_eq!(
             ProtocolKind::Kitty.placement_mode(),
             PlacementMode::PlaceholderCells
