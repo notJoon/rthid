@@ -330,21 +330,25 @@ pub(crate) fn geometry(
         grid,
         area,
         cell_aspect,
-        default_minimap_frame(area),
+        Some(default_minimap_inner(area)),
     )
 }
 
-/// Adaptive default frame, including its border.
-pub(crate) fn default_minimap_frame(area: Rect) -> Size {
-    Size::new((area.width / 3).min(18), (area.height / 3).min(10))
+/// Default largest map inside the border: the bordered frame takes up to a third of
+/// each preview dimension, capped at 18x10 cells.
+pub(crate) fn default_minimap_inner(area: Rect) -> Size {
+    let frame = Rect::new(0, 0, (area.width / 3).min(18), (area.height / 3).min(10));
+    Block::bordered().inner(frame).as_size()
 }
 
+/// Like [`geometry`], with `minimap` as the largest map inside the border, or `None`
+/// when the preview has no room for a minimap at all.
 pub(crate) fn geometry_with_minimap(
     viewport: &Viewport,
     grid: (u32, u32),
     area: Rect,
     cell_aspect: f64,
-    frame_size: Size,
+    minimap: Option<Size>,
 ) -> PreviewGeometry {
     let (w, h) = grid;
     let mut viewport = *viewport;
@@ -377,11 +381,12 @@ pub(crate) fn geometry_with_minimap(
     } else {
         Rect::new(area.x, area.y, cw, ch)
     };
-    let fw = frame_size.width.min(area.width);
-    let fh = frame_size.height.min(area.height);
-    let inner = Block::bordered().inner(Rect::new(area.right() - fw, area.y, fw, fh));
-    let minimap_available = w > 0 && h > 0 && inner.width >= 3 && inner.height >= 3;
-    let minimap = (minimap_available && !viewport.hide_minimap).then(|| {
+    let room = Block::bordered().inner(area);
+    let inner = minimap
+        .map(|max| Rect::new(0, 0, max.width.min(room.width), max.height.min(room.height)))
+        .filter(|inner| w > 0 && h > 0 && inner.width >= 3 && inner.height >= 3);
+    let minimap_available = inner.is_some();
+    let minimap = inner.filter(|_| !viewport.hide_minimap).map(|inner| {
         let (mw, mh) = fit_aspect(w, h, inner, cell_aspect);
         let frame = Rect::new(area.right() - mw - 2, area.y, mw + 2, mh + 2);
         let map = Block::bordered().inner(frame);

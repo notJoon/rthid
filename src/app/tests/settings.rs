@@ -1,5 +1,6 @@
 use super::*;
 use crate::settings::Palettes;
+use ratatui::layout::Size;
 
 #[test]
 fn sync_reports_only_grid_or_dither_rebuilds() {
@@ -415,7 +416,7 @@ fn mass_minimap_builds_at_fit_in_glyph_mode() {
     assert_eq!(app.grid_cache.mass_version(), 0);
     assert!(app.geometry(area).minimap.is_none());
     app.preview.graphics_available = false;
-    app.preview.minimap_frame = Some(ratatui::layout::Size::new(26, 14));
+    app.preview.minimap_inner = Some(Size::new(24, 12));
     assert!(app.sync(area));
     let inset = app.geometry(area).minimap.unwrap();
     assert_eq!(inset.viewport, inset.map);
