@@ -8,10 +8,11 @@ use crate::{
     brush::BrushRow,
     cells::{self, View},
     modal::{Modal, editor_prefix, editor_rows, preset_rows, swatch_span, template_rows},
-    viewport,
+    print, viewport,
 };
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout as Split, Margin, Rect};
+use ratatui::buffer::Buffer;
+use ratatui::layout::{Constraint, Layout as Split, Margin, Position, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
@@ -509,13 +510,21 @@ impl Renderer {
     }
 }
 
-// TODO: Use Glyphs { approximate } and Image { protocol, error } variants when the slider lands.
-/// What the preview draw learned for the status line.
-#[derive(Default)]
-struct PreviewReport {
-    approximate: bool,
-    graphics_name: Option<&'static str>,
-    graphics_error: Option<String>,
+/// What the preview draw showed, for the status line.
+enum PreviewReport {
+    /// Cell glyphs, approximate when a sampled cell used more than two palette colors.
+    Glyphs { approximate: bool },
+    /// A native terminal image and the last error its protocol reported.
+    Image {
+        protocol: &'static str,
+        error: Option<String>,
+    },
+}
+
+impl Default for PreviewReport {
+    fn default() -> Self {
+        Self::Glyphs { approximate: false }
+    }
 }
 
 /// Writes a minimap record for RTHID_DEBUG_LOG. After a header line, each minimap
@@ -541,7 +550,7 @@ pub fn log_minimap(
     }) = geometry.minimap
         && let Some(pixels) = app.inset()
     {
-        let mut overview = ratatui::buffer::Buffer::empty(geometry.area);
+        let mut overview = Buffer::empty(geometry.area);
         cells::render_minimap(
             pixels,
             app.preview.glyphs,
@@ -769,7 +778,7 @@ fn draw_key_help(frame: &mut Frame, app: &App, layout: &Layout) {
     let height = left.size().1.max(right.size().1);
     let max = key_help_scroll_max(app, content.height);
     let offset = app.keys.as_ref().map_or(0, |keys| keys.scroll).min(max);
-    let mut buffer = ratatui::buffer::Buffer::empty(Rect::new(0, 0, content.width, height));
+    let mut buffer = Buffer::empty(Rect::new(0, 0, content.width, height));
     left.render(buffer.area, &mut buffer);
     let right_offset = left.size().0.saturating_add(KEY_HELP_GAP);
     if content.width > right_offset {
@@ -1076,79 +1085,92 @@ fn draw_preview(
         if let Some(graphics) = &mut renderer.graphics {
             graphics.hide(frame.buffer_mut());
         }
-        let hint = geometry
-            .area
-            .centered(Constraint::Percentage(100), Constraint::Length(2));
-        frame.render_widget(
-            Paragraph::new("No image\no: open file | drop an image file here").centered(),
-            hint,
-        );
+        draw_no_image(frame, geometry.area);
         return PreviewReport::default();
     };
-    // A renderer that was never attached still draws glyphs, matching the app's geometry.
-    let image_mode = app.image_mode() && renderer.graphics.is_some() && !geometry.area.is_empty();
-    let approximate = if image_mode {
-        false
-    } else {
-        let inset = geometry.minimap.and_then(|_| app.inset()).unwrap_or(pixels);
-        let buffer = frame.buffer_mut();
-        let palette = app.settings.palette.colors();
-        let life = (app.preview.life.board())
-            .map(|(indices, board)| (cells::Pixels::Indexed { indices, palette }, board));
-        let (main, main_geometry) = life.unwrap_or((pixels, geometry));
-        let approximate = cells::render(
-            main,
-            inset,
-            app.preview.glyphs,
-            main_geometry,
-            buffer,
-            &mut renderer.overviews,
-        );
-        // The board geometry has no minimap, so the dither minimap is drawn after it.
-        if life.is_some() {
-            let cache = &mut renderer.overviews.inset;
-            cells::draw_minimap(inset, app.preview.glyphs, geometry, buffer, cache);
-        }
-        if app.dragging()
-            && matches!(
-                pixels,
-                cells::Pixels::Rgb { .. } | cells::Pixels::Blurred { .. }
-            )
-        {
-            cells::map_rgb_colors(
-                frame.buffer_mut(),
-                geometry
-                    .target
-                    .positions()
-                    .filter(|&pos| !geometry.minimap.is_some_and(|map| map.frame.contains(pos))),
-                |rgb| Color::Indexed(rgb_to_ansi256(rgb)),
-            );
-        }
-        approximate
-    };
-    let mut report = PreviewReport {
-        approximate,
-        ..PreviewReport::default()
-    };
-    if let Some(graphics) = &mut renderer.graphics {
-        if image_mode {
-            // The status line reads error().
-            graphics.show(
-                frame.buffer_mut(),
-                app.grid_cache.grid_version(),
-                geometry.target,
-                app.grid_cache.grid().expect("processed grid"),
-            );
-            report.graphics_name = Some(graphics.name());
-            report.graphics_error = graphics.error().map(|e| format!("Graphics: {e}"));
-        } else {
-            graphics.hide(frame.buffer_mut());
+    let image_mode = app.image_mode() && !geometry.area.is_empty();
+    // A renderer that was never attached has no graphics and draws glyphs, matching the geometry.
+    match (&mut renderer.graphics, image_mode) {
+        (Some(graphics), true) => show_image(frame.buffer_mut(), app, geometry, graphics),
+        (graphics, _) => {
+            let buffer = frame.buffer_mut();
+            let approximate = draw_glyphs(buffer, app, pixels, geometry, &mut renderer.overviews);
+            if let Some(graphics) = graphics {
+                graphics.hide(buffer);
+            }
+            PreviewReport::Glyphs { approximate }
         }
     }
-    report
 }
 
-// PNG errors, config notices and graphics errors replace the normal status line.
+fn draw_no_image(frame: &mut Frame, area: Rect) {
+    let hint = area.centered(Constraint::Percentage(100), Constraint::Length(2));
+    frame.render_widget(
+        Paragraph::new("No image\no: open file | drop an image file here").centered(),
+        hint,
+    );
+}
+
+fn show_image(
+    buffer: &mut Buffer,
+    app: &App,
+    geometry: &viewport::PreviewGeometry,
+    graphics: &mut Graphics,
+) -> PreviewReport {
+    graphics.show(
+        buffer,
+        app.grid_cache.grid_version(),
+        geometry.target,
+        app.grid_cache.grid().expect("processed grid"),
+    );
+    PreviewReport::Image {
+        protocol: graphics.name(),
+        error: graphics.error().map(str::to_owned),
+    }
+}
+
+/// Paints the main view (or the Life board over it) and the minimap with cell glyphs.
+/// Returns whether sampled cells were approximated.
+fn draw_glyphs(
+    buffer: &mut Buffer,
+    app: &App,
+    pixels: cells::Pixels<'_>,
+    geometry: &viewport::PreviewGeometry,
+    caches: &mut cells::OverviewCaches,
+) -> bool {
+    let glyphs = app.preview.glyphs;
+    let inset = geometry.minimap.and_then(|_| app.inset()).unwrap_or(pixels);
+    let palette = app.settings.palette.colors();
+    let approximate = match app.preview.life.board() {
+        Some((indices, board)) => {
+            let board_pixels = cells::Pixels::Indexed { indices, palette };
+            let approximate = cells::render(board_pixels, inset, glyphs, board, buffer, caches);
+            // The board geometry has no minimap, so the dither minimap is drawn after it.
+            cells::draw_minimap(inset, glyphs, geometry, buffer, &mut caches.inset);
+            approximate
+        }
+        None => cells::render(pixels, inset, glyphs, geometry, buffer, caches),
+    };
+    let rgb = matches!(
+        pixels,
+        cells::Pixels::Rgb { .. } | cells::Pixels::Blurred { .. }
+    );
+    if app.dragging() && rgb {
+        index_colors_outside_minimap(buffer, geometry);
+    }
+    approximate
+}
+
+/// Maps true colors to the 256-color palette while dragging, leaving the minimap as drawn.
+fn index_colors_outside_minimap(buffer: &mut Buffer, geometry: &viewport::PreviewGeometry) {
+    let outside = |&pos: &Position| !geometry.minimap.is_some_and(|map| map.frame.contains(pos));
+    cells::map_rgb_colors(buffer, geometry.target.positions().filter(outside), |rgb| {
+        Color::Indexed(rgb_to_ansi256(rgb))
+    });
+}
+
+/// Notices replace the status line, then a graphics error replaces the fields.
+/// The modified marker leads so narrow terminals keep it.
 fn status(app: &App, geometry: &viewport::PreviewGeometry, report: PreviewReport) -> String {
     if let Some(message) = app.notice() {
         return message.to_owned();
@@ -1156,97 +1178,112 @@ fn status(app: &App, geometry: &viewport::PreviewGeometry, report: PreviewReport
     let Some(placement) = app.grid_cache.placement(&app.settings) else {
         return "No image".into();
     };
-    let source = app.source_size();
-    let dimensions = app.settings.dimensions(source).expect("valid placement");
-    let (card_w, card_h) = dimensions.card_mm;
-    let (gw, gh) = geometry.grid;
-    let mode = if geometry.zoom == viewport::Zoom::Fit {
-        format!(
-            "Fit ({}){}",
-            if app.view.mode == View::Dithered
-                && app.settings.rgb_blur > 0
-                && app.preview.life.board().is_none()
-            {
-                "half block"
-            } else {
-                app.preview.glyphs.name()
-            },
-            if report.approximate {
-                " approximate"
-            } else {
-                ""
-            }
-        )
-    } else {
-        let percent = (geometry
-            .zoom
-            .scale(geometry.grid, geometry.area, geometry.cell_aspect)
-            * 100.0)
-            .round() as u32;
-        let (w, h) = geometry.visible;
-        if w == 0 || h == 0 {
-            format!("{percent}% empty")
-        } else {
-            format!(
-                "{percent}% x {}-{} y {}-{}",
-                geometry.origin.0 + 1,
-                geometry.origin.0 + w,
-                geometry.origin.1 + 1,
-                geometry.origin.1 + h
-            )
-        }
+    let text = match report {
+        PreviewReport::Image {
+            error: Some(error), ..
+        } => format!("Graphics: {error}"),
+        report => status_fields(app, geometry, placement.aw == 0, &report).join(" | "),
     };
-    let mode = if app.brush.active {
-        format!(
-            "{mode} | Brush {} {}px {}%",
-            app.brush.controls.mode.name(),
-            app.brush.controls.radius,
-            app.brush.controls.strength
-        )
-    } else {
-        mode
-    };
-    let displayed = if let Some(name) = report.graphics_name {
-        format!("Original ({name})")
-    } else {
-        app.view.mode.name().into()
-    };
-    let text = report.graphics_error.unwrap_or_else(|| {
-        format!(
-            // Print fields lead so an 80 column terminal clips navigation, not them.
-            "Card {}x{}{}mm | Dots {gw}x{gh} @{:.2}mm | Rot {}°{}{}{} | {displayed} | {mode}{}",
-            card_w,
-            card_h,
-            if app.settings.bleed > 0 && app.settings.card.size_mm.is_some() {
-                format!("+{}", app.settings.bleed)
-            } else {
-                String::new()
-            },
-            f64::from(app.settings.dot) / 100.0,
-            app.settings.rotation.degrees(),
-            if app.settings.flip { " Flip" } else { "" },
-            app.export_dpi()
-                .and_then(|dpi| crate::print::png_size(&app.settings, source, dpi)
-                    .ok()
-                    .map(|(w, h)| { format!(" | PNG {w}x{h} @{dpi}dpi") }))
-                .unwrap_or_default(),
-            if placement.aw == 0 {
-                " | no image area"
-            } else {
-                ""
-            },
-            if app.mass_inset_shown(geometry) {
-                " | map Mass"
-            } else {
-                ""
-            },
-        )
-    });
     if app.modified() {
         format!("modified | {text}")
     } else {
         text
     }
+}
+
+/// Print fields lead so an 80 column terminal clips navigation, not them.
+fn status_fields(
+    app: &App,
+    geometry: &viewport::PreviewGeometry,
+    no_image_area: bool,
+    report: &PreviewReport,
+) -> Vec<String> {
+    let settings = &app.settings;
+    let (gw, gh) = geometry.grid;
+    [
+        Some(card_field(app)),
+        Some(format!(
+            "Dots {gw}x{gh} @{:.2}mm",
+            f64::from(settings.dot) / 100.0
+        )),
+        Some(format!(
+            "Rot {}°{}",
+            settings.rotation.degrees(),
+            if settings.flip { " Flip" } else { "" }
+        )),
+        png_field(app),
+        no_image_area.then(|| "no image area".into()),
+        Some(match report {
+            PreviewReport::Image { protocol, .. } => format!("Original ({protocol})"),
+            PreviewReport::Glyphs { .. } => app.view.mode.name().into(),
+        }),
+        Some(zoom_field(app, geometry, report)),
+        app.brush.active.then(|| brush_field(app)),
+        app.mass_inset_shown(geometry).then(|| "map Mass".into()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+fn card_field(app: &App) -> String {
+    let settings = &app.settings;
+    let dimensions = settings
+        .dimensions(app.source_size())
+        .expect("valid placement");
+    let (w, h) = dimensions.card_mm;
+    let bleed = if settings.bleed > 0 && settings.card.size_mm.is_some() {
+        format!("+{}", settings.bleed)
+    } else {
+        String::new()
+    };
+    format!("Card {w}x{h}{bleed}mm")
+}
+
+fn png_field(app: &App) -> Option<String> {
+    let dpi = app.export_dpi()?;
+    let (w, h) = print::png_size(&app.settings, app.source_size(), dpi).ok()?;
+    Some(format!("PNG {w}x{h} @{dpi}dpi"))
+}
+
+/// Fit names its glyphs; other zooms give the scale and the inclusive, one based dot ranges.
+fn zoom_field(app: &App, geometry: &viewport::PreviewGeometry, report: &PreviewReport) -> String {
+    if geometry.zoom == viewport::Zoom::Fit {
+        let half_block = app.view.mode == View::Dithered
+            && app.settings.rgb_blur > 0
+            && app.preview.life.board().is_none();
+        let glyphs = if half_block {
+            "half block"
+        } else {
+            app.preview.glyphs.name()
+        };
+        let approximate = matches!(report, PreviewReport::Glyphs { approximate: true });
+        return format!(
+            "Fit ({glyphs}){}",
+            if approximate { " approximate" } else { "" }
+        );
+    }
+    let scale = geometry
+        .zoom
+        .scale(geometry.grid, geometry.area, geometry.cell_aspect);
+    let percent = (scale * 100.0).round() as u32;
+    match geometry.visible {
+        (0, _) | (_, 0) => format!("{percent}% empty"),
+        (w, h) => {
+            let (x, y) = geometry.origin;
+            format!("{percent}% x {}-{} y {}-{}", x + 1, x + w, y + 1, y + h)
+        }
+    }
+}
+
+fn brush_field(app: &App) -> String {
+    let controls = &app.brush.controls;
+    format!(
+        "Brush {} {}px {}%",
+        controls.mode.name(),
+        controls.radius,
+        controls.strength
+    )
 }
 
 #[cfg(test)]
@@ -1960,7 +1997,7 @@ mod tests {
         app: &mut App,
         terminal: &mut Terminal<TestBackend>,
         renderer: &mut Renderer,
-    ) -> (ratatui::buffer::Buffer, bool, bool, bool) {
+    ) -> (Buffer, bool, bool, bool) {
         let screen = layout(terminal.size().unwrap(), app.document.layers().len());
         app.sync(screen.preview);
         terminal
@@ -2843,26 +2880,30 @@ mod tests {
         let mut app = App::builtin(RgbaImage::new(4, 6), None);
         let geometry = app.geometry(Rect::new(1, 1, 20, 10));
         assert!(
-            status(
-                &app,
-                &geometry,
-                PreviewReport {
-                    approximate: true,
-                    ..PreviewReport::default()
-                },
-            )
-            .ends_with(" | Original | Fit (sextant) approximate")
+            status(&app, &geometry, PreviewReport::Glyphs { approximate: true },)
+                .ends_with(" | Original | Fit (sextant) approximate")
         );
         assert!(
             status(
                 &app,
                 &geometry,
-                PreviewReport {
-                    graphics_name: Some("kitty"),
-                    ..PreviewReport::default()
+                PreviewReport::Image {
+                    protocol: "kitty",
+                    error: None,
                 },
             )
             .ends_with(" | Original (kitty) | Fit (sextant)")
+        );
+        assert_eq!(
+            status(
+                &app,
+                &geometry,
+                PreviewReport::Image {
+                    protocol: "kitty",
+                    error: Some("denied".to_owned()),
+                },
+            ),
+            "Graphics: denied"
         );
         let dir = tempfile::tempdir().unwrap();
         for with_export in [false, true] {
@@ -2885,9 +2926,9 @@ mod tests {
                 status(
                     &app,
                     &geometry,
-                    PreviewReport {
-                        graphics_error: Some("Graphics failed".to_owned()),
-                        ..PreviewReport::default()
+                    PreviewReport::Image {
+                        protocol: "kitty",
+                        error: Some("failed".to_owned()),
                     },
                 ),
                 "Config notice",
@@ -3377,7 +3418,7 @@ mod tests {
                             let report = draw_preview(frame, &app, &g, &mut renderer);
                             let image =
                                 !brush_on && view == View::Original && zoom == viewport::Zoom::Fit;
-                            assert_eq!(report.graphics_name.is_some(), image);
+                            assert_eq!(matches!(report, PreviewReport::Image { .. }), image);
                             // No minimap is laid out under the terminal image.
                             assert_eq!(g.minimap.is_none(), image);
                         })
@@ -3443,10 +3484,7 @@ mod tests {
                 .contains("Rot 90° Flip | PNG 1323x2268 @600dpi | ")
         );
         // The modified marker precedes physical fields so narrow terminals retain it.
-        let report = PreviewReport {
-            approximate: true,
-            ..PreviewReport::default()
-        };
+        let report = PreviewReport::Glyphs { approximate: true };
         let text = status(&with_dpi(4800), &geometry, report);
         let print =
             "Card 50x90+3mm | Dots 280x480 @0.20mm | Rot 90° Flip | PNG 10583x18142 @4800dpi";
