@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+libc.workspace = true
 # TODO: `unstable-backend-writer` only backs `ElidingBackend::writer` and `writer_mut` in
 #       src/backend.rs. If a ratatui upgrade breaks or renames it, drop those two methods or
 #       keep the writer outside `CrosstermBackend`.

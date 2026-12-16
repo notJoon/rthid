@@ -22,6 +22,8 @@ use ratatui::crossterm::{
 use ratatui::{Terminal, backend::Backend};
 
 mod backend;
+pub mod escape;
+pub mod probe;
 
 pub use backend::ElidingBackend;
 

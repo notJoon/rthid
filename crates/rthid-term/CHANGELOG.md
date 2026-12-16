@@ -3,6 +3,28 @@
 All notable changes to rthid-term are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- `escape` module with `Passthrough` and scoped `FrameWriter` for compile-time-safe direct and
+  tmux DCS passthrough framing
+- `probe` module with `CellSize`, `TerminalKind`, `TerminalEnvVars`, `TerminalEnv`,
+  `ProbeOptions`, `ProbeStatus`, `CellSizeSource`, `ProbedGraphics`, `TerminalProfile`,
+  `probe_terminal`, and `probe_terminal_with_options` for non-blocking `poll(2)` terminal
+  capability and cell-size probing with `TIOCGWINSZ` fallback
+- `ProbeStatus::IoError` for I/O failures and EOF during live probing
+- `TerminalProfile::tmux_passthrough_applied` to inspect the outcome of pane configuration
+
+### Changed
+
+- Live probing supports macOS and Linux. Non-Unix platforms (including Windows) and redirected
+  stdin or stdout return `Unavailable` before terminal I/O or tmux configuration.
+- Probing serializes terminal input-mode changes and accepts the full `Duration` timeout range.
+- To enable passthrough for a tmux pane, use `ProbeOptions::with_enable_tmux_passthrough(true)`.
+- Use `FrameWriter::push_str` for ESC-free encoded text or `append_raw` for raw sequences
+  when migrating from `FrameWriter::buffer_mut`.
+
 ## [0.1.0] - 2026-11-28
 
 ### Added

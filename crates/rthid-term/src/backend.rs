@@ -459,7 +459,7 @@ mod tests {
     #[test]
     fn cells_after_escape_sequences_move_the_cursor_explicitly() {
         let mut frame = Buffer::empty(Rect::new(0, 0, 3, 1));
-        // Image protocols mark the cell one column wide, as ratatui-image does.
+        // Image protocols mark the cell one column wide with ForcedWidth(1).
         frame[(0, 0)]
             .set_symbol("\x1b]1337;File=inline=1:AAAA\x07")
             .set_diff_option(ratatui::buffer::CellDiffOption::ForcedWidth(

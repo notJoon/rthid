@@ -1,14 +1,17 @@
+//! Pixel-space fitting of opaque RGBA images into terminal cell rectangles.
+
 use image::{
     GenericImage, GenericImageView, RgbaImage,
     imageops::{self, FilterType},
 };
 use ratatui::layout::Rect;
+use rthid_term::probe::CellSize;
 
 /// Nearest sampling keeps upscaled dots crisp, and padding left by rounding stays transparent.
-pub(super) fn fit_opaque(image: &RgbaImage, target: Rect, font: (u16, u16)) -> RgbaImage {
+pub(crate) fn fit_opaque(image: &RgbaImage, target: Rect, cell: CellSize) -> RgbaImage {
     let (w, h) = image.dimensions();
-    let (fw, fh) = (u32::from(font.0), u32::from(font.1));
-    if target.is_empty() || w == 0 || h == 0 || fw == 0 || fh == 0 {
+    let (fw, fh) = (u32::from(cell.width()), u32::from(cell.height()));
+    if target.is_empty() || w == 0 || h == 0 {
         return RgbaImage::new(0, 0);
     }
     let (cw, ch) = (target.width, target.height);
@@ -68,6 +71,7 @@ fn upscale_opaque(image: &RgbaImage, width: u32, height: u32) -> RgbaImage {
 mod tests {
     use super::*;
     use image::Rgba;
+
     fn checkerboard(w: u32, h: u32) -> RgbaImage {
         RgbaImage::from_fn(w, h, |x, y| {
             if (x + y) % 2 == 0 {
@@ -93,28 +97,40 @@ mod tests {
     #[test]
     fn fit_upscales_crisply_with_font_aspect() {
         let pixels = checkerboard(4, 4);
-        let image = fit_opaque(&pixels, Rect::new(2, 3, 20, 10), (8, 16));
+        let image = fit_opaque(
+            &pixels,
+            Rect::new(2, 3, 20, 10),
+            CellSize::new(8, 16).unwrap(),
+        );
         assert_eq!(image.dimensions(), (160, 160));
         assert!(
             image
                 .pixels()
                 .all(|p| p.0 == [255, 0, 0, 255] || p.0 == [0, 0, 255, 255])
         );
-        let image = fit_opaque(&pixels, Rect::new(7, 3, 10, 10), (8, 8));
+        let image = fit_opaque(
+            &pixels,
+            Rect::new(7, 3, 10, 10),
+            CellSize::new(8, 8).unwrap(),
+        );
         assert_eq!(image.dimensions(), (80, 80));
     }
 
     #[test]
     fn fit_ignores_source_alpha() {
         let pixels = RgbaImage::from_raw(1, 2, vec![25, 26, 128, 0, 231, 47, 93, 128]).unwrap();
-        let image = fit_opaque(&pixels, Rect::new(0, 0, 1, 1), (1, 2));
+        let image = fit_opaque(&pixels, Rect::new(0, 0, 1, 1), CellSize::new(1, 2).unwrap());
         assert_eq!(image.as_raw(), &[25, 26, 128, 255, 231, 47, 93, 255]);
     }
 
     #[test]
     fn fit_pads_rounding_gaps_and_downscales() {
         let pixels = RgbaImage::from_pixel(300, 100, Rgba([10, 20, 30, 255]));
-        let image = fit_opaque(&pixels, Rect::new(2, 8, 11, 1), (7, 15));
+        let image = fit_opaque(
+            &pixels,
+            Rect::new(2, 8, 11, 1),
+            CellSize::new(7, 15).unwrap(),
+        );
         assert_eq!(image.dimensions(), (77, 15));
         let opaque: Vec<_> = image
             .enumerate_pixels()
@@ -126,7 +142,11 @@ mod tests {
         assert_eq!(width, 45);
         assert!(opaque.iter().all(|(_, _, p)| p.0 == [10, 20, 30, 255]));
         assert_eq!(image.get_pixel(0, 0)[3], 0);
-        let image = fit_opaque(&RgbaImage::new(0, 3), Rect::new(0, 0, 1, 1), (7, 15));
+        let image = fit_opaque(
+            &RgbaImage::new(0, 3),
+            Rect::new(0, 0, 1, 1),
+            CellSize::new(7, 15).unwrap(),
+        );
         assert_eq!(image.dimensions(), (0, 0));
     }
 }

@@ -2,9 +2,13 @@
 
 Draw an RGBA image into a ratatui buffer with Kitty, iTerm2 or Sixel.
 
-Call `detect` in raw mode before the first frame. It blocks for up to 200 ms while it writes
-terminal queries to stdout, enables `allow-passthrough` for the pane inside tmux and returns
-`None` when no image protocol is usable.
+Call `detect` before the first frame and before starting an input reader. Input that arrives
+during the probe can be consumed even in raw mode. On macOS and Linux, detection requires both
+stdin and stdout to be terminals. It enables `allow-passthrough` for the current tmux pane and
+waits up to 200 ms for query replies. It returns `None` when no protocol is usable or on
+non-Unix platforms, including Windows.
+For custom probe timeouts, flags, or synthetic test profiles, probe via `rthid_term::probe` and
+pass the resulting `TerminalProfile` to `Graphics::from_profile`.
 
 ## Caller contract
 
@@ -13,11 +17,24 @@ terminal queries to stdout, enables `allow-passthrough` for the pane inside tmux
 - Call exactly one of `show` or `hide` every frame, or stale iTerm2 and Sixel images remain.
 - Draw the other cells in the target first and size the target with `cell_aspect`.
 - Change the key whenever the pixels change.
-- After a cell whose symbol holds escape sequences, the backend must move the cursor explicitly.
+- After a cell whose symbol holds escape sequences, the backend must move the cursor explicitly
+  (`rthid_term::ElidingBackend` handles this automatically).
 
 `show` returns false when nothing was placed or encoding failed, and `error` holds the message.
+`Graphics` implements `Debug` (without dumping encoded frame payloads) for logging and inspection.
 
 ## Quick start
+
+Add these dependencies to the new project's `Cargo.toml`, adjusting the path to your checkout:
+
+```toml
+[dependencies]
+image = "0.25.10"
+ratatui = "0.30.2"
+rthid-graphics = { path = "../rthid/crates/rthid-graphics" }
+```
+
+Put the following in `src/main.rs` and run `cargo run` in an interactive terminal.
 
 ```no_run
 use std::io;

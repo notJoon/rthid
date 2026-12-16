@@ -1,0 +1,590 @@
+//! Terminal environment detection, cell geometry, and stdio capability probing.
+//!
+//! Call [`probe_terminal`] for the default 200 ms probe, or [`probe_terminal_with_options`] /
+//! [`TerminalEnv::probe`] to customize queries and timeout.
+//!
+//! Pure classification without reading process environment variables or touching stdio:
+//!
+//! ```
+//! use rthid_term::probe::{TerminalEnv, TerminalEnvVars, TerminalKind};
+//!
+//! let env = TerminalEnv::from_vars(
+//!     TerminalEnvVars::default()
+//!         .term("tmux-256color")
+//!         .term_program("tmux")
+//!         .lc_terminal("iTerm2")
+//!         .tmux("/tmp/tmux-501/default,1,0"),
+//! );
+//! assert_eq!(env.kind(), TerminalKind::Iterm2);
+//! assert!(env.passthrough().is_tmux());
+//! assert!(env.iterm2_hint());
+//! ```
+
+use std::{env, num::NonZeroU16, time::Duration};
+
+#[cfg(unix)]
+mod unix;
+
+use crate::escape::Passthrough;
+
+/// Non-zero pixel dimensions of one terminal character cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CellSize {
+    width: NonZeroU16,
+    height: NonZeroU16,
+}
+
+impl CellSize {
+    /// Creates a cell size, returning `None` if either axis is zero.
+    #[must_use]
+    pub const fn new(width: u16, height: u16) -> Option<Self> {
+        match (NonZeroU16::new(width), NonZeroU16::new(height)) {
+            (Some(width), Some(height)) => Some(Self { width, height }),
+            _ => None,
+        }
+    }
+
+    /// Cell width in pixels (or logical points where the terminal reports points).
+    #[must_use]
+    pub const fn width(self) -> u16 {
+        self.width.get()
+    }
+
+    /// Cell height in pixels (or logical points where the terminal reports points).
+    #[must_use]
+    pub const fn height(self) -> u16 {
+        self.height.get()
+    }
+
+    /// Cell height divided by width. Always positive and finite.
+    #[must_use]
+    pub fn aspect(self) -> f64 {
+        f64::from(self.height.get()) / f64::from(self.width.get())
+    }
+}
+
+/// Terminal emulator family recognized from environment variables.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TerminalKind {
+    /// macOS Terminal.app, which supports no inline image protocol.
+    AppleTerminal,
+    /// iTerm2 (direct or behind tmux).
+    Iterm2,
+    /// WezTerm.
+    WezTerm,
+    /// KDE Konsole.
+    Konsole,
+    /// Any other terminal emulator.
+    Other,
+}
+
+/// Snapshot of terminal-identifying environment variables for pure classification via
+/// [`TerminalEnv::from_vars`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TerminalEnvVars<'a> {
+    /// Value of `TERM`.
+    pub term: Option<&'a str>,
+    /// Value of `TERM_PROGRAM`.
+    pub term_program: Option<&'a str>,
+    /// Value of `LC_TERMINAL`.
+    pub lc_terminal: Option<&'a str>,
+    /// Value of `TMUX`.
+    pub tmux: Option<&'a str>,
+    /// Value of `ITERM_SESSION_ID`.
+    pub iterm_session_id: Option<&'a str>,
+    /// Value of `WEZTERM_EXECUTABLE`.
+    pub wezterm_executable: Option<&'a str>,
+    /// Value of `KONSOLE_VERSION`.
+    pub konsole_version: Option<&'a str>,
+}
+
+impl<'a> TerminalEnvVars<'a> {
+    /// Sets `TERM`.
+    #[must_use]
+    pub const fn term(mut self, value: &'a str) -> Self {
+        self.term = Some(value);
+        self
+    }
+
+    /// Sets `TERM_PROGRAM`.
+    #[must_use]
+    pub const fn term_program(mut self, value: &'a str) -> Self {
+        self.term_program = Some(value);
+        self
+    }
+
+    /// Sets `LC_TERMINAL`.
+    #[must_use]
+    pub const fn lc_terminal(mut self, value: &'a str) -> Self {
+        self.lc_terminal = Some(value);
+        self
+    }
+
+    /// Sets `TMUX`.
+    #[must_use]
+    pub const fn tmux(mut self, value: &'a str) -> Self {
+        self.tmux = Some(value);
+        self
+    }
+
+    /// Sets `ITERM_SESSION_ID`.
+    #[must_use]
+    pub const fn iterm_session_id(mut self, value: &'a str) -> Self {
+        self.iterm_session_id = Some(value);
+        self
+    }
+
+    /// Sets `WEZTERM_EXECUTABLE`.
+    #[must_use]
+    pub const fn wezterm_executable(mut self, value: &'a str) -> Self {
+        self.wezterm_executable = Some(value);
+        self
+    }
+
+    /// Sets `KONSOLE_VERSION`.
+    #[must_use]
+    pub const fn konsole_version(mut self, value: &'a str) -> Self {
+        self.konsole_version = Some(value);
+        self
+    }
+}
+
+/// Environment-derived terminal identity and passthrough framing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TerminalEnv {
+    kind: TerminalKind,
+    passthrough: Passthrough,
+    iterm2_hint: bool,
+}
+
+impl TerminalEnv {
+    /// Inspects the current process environment (`TERM`, `TERM_PROGRAM`, `LC_TERMINAL`, `TMUX`,
+    /// `ITERM_SESSION_ID`, `WEZTERM_EXECUTABLE`, and `KONSOLE_VERSION`).
+    #[must_use]
+    pub fn from_env() -> Self {
+        let term = env::var("TERM").ok();
+        let term_program = env::var("TERM_PROGRAM").ok();
+        let lc_terminal = env::var("LC_TERMINAL").ok();
+        let tmux = env::var("TMUX").ok();
+        let iterm_session_id = env::var("ITERM_SESSION_ID").ok();
+        let wezterm_executable = env::var("WEZTERM_EXECUTABLE").ok();
+        let konsole_version = env::var("KONSOLE_VERSION").ok();
+        Self::from_vars(TerminalEnvVars {
+            term: term.as_deref(),
+            term_program: term_program.as_deref(),
+            lc_terminal: lc_terminal.as_deref(),
+            tmux: tmux.as_deref(),
+            iterm_session_id: iterm_session_id.as_deref(),
+            wezterm_executable: wezterm_executable.as_deref(),
+            konsole_version: konsole_version.as_deref(),
+        })
+    }
+
+    /// Classifies a terminal purely from supplied environment variable values.
+    ///
+    /// Precedence for [`TerminalKind`]: `TERM_PROGRAM=Apple_Terminal` >
+    /// `TERM_PROGRAM=iTerm.app` / `LC_TERMINAL=iTerm2` > non-empty `WEZTERM_EXECUTABLE` >
+    /// non-empty `KONSOLE_VERSION` > [`TerminalKind::Other`].
+    #[must_use]
+    pub fn from_vars(vars: TerminalEnvVars<'_>) -> Self {
+        let kind = classify_kind(vars);
+        Self {
+            kind,
+            passthrough: detect_passthrough(vars),
+            iterm2_hint: has_iterm2_hint(vars, kind),
+        }
+    }
+
+    /// Recognized terminal family.
+    #[must_use]
+    pub const fn kind(self) -> TerminalKind {
+        self.kind
+    }
+
+    /// Escape sequence framing required for this terminal.
+    #[must_use]
+    pub const fn passthrough(self) -> Passthrough {
+        self.passthrough
+    }
+
+    /// Whether environment variables indicate support for the iTerm2 inline image protocol.
+    #[must_use]
+    pub const fn iterm2_hint(self) -> bool {
+        self.iterm2_hint
+    }
+
+    /// Queries the terminal over stdio using this pre-classified environment and `options`.
+    ///
+    /// # Side effects
+    ///
+    /// - When [`Passthrough::Tmux`] is active and [`ProbeOptions::enable_tmux_passthrough`] is
+    ///   `true`, runs `tmux set -p allow-passthrough on`.
+    /// - On Unix, temporarily clears `ICANON` and `ECHO` on `stdin` (restored on exit), writes
+    ///   capability and cell-size escape queries to `stdout`, and polls `stdin` for up to
+    ///   [`ProbeOptions::timeout`]. Any unrelated bytes arriving on `stdin` during the probe
+    ///   window are consumed and discarded.
+    /// - Falls back to `TIOCGWINSZ` on `stdout` if the terminal does not answer `CSI 16 t`.
+    /// - On non-Unix platforms or when either `stdin` or `stdout` is not a TTY, stdio probing is skipped and
+    ///   [`TerminalProfile::status`] is [`ProbeStatus::Unavailable`].
+    #[must_use]
+    pub fn probe(self, options: ProbeOptions) -> TerminalProfile {
+        #[cfg(unix)]
+        {
+            use std::{io, os::fd::AsFd};
+            self.probe_fds(options, io::stdin().as_fd(), &mut io::stdout())
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = options;
+            TerminalProfile::new(self)
+        }
+    }
+}
+
+/// Controls which terminal capabilities [`probe_terminal_with_options`] queries over stdio.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ProbeOptions {
+    /// Maximum time to wait for terminal query responses. Defaults to 200 ms.
+    pub timeout: Duration,
+    /// Send a Kitty graphics query (`_Ga=q`). Defaults to `true`.
+    pub query_kitty: bool,
+    /// Send a Primary Device Attributes query (`CSI c`) to check Sixel support. Defaults to `true`.
+    pub query_sixel: bool,
+    /// Run `tmux set -p allow-passthrough on` when running inside tmux. Defaults to `false`.
+    pub enable_tmux_passthrough: bool,
+}
+
+impl Default for ProbeOptions {
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_millis(200),
+            query_kitty: true,
+            query_sixel: true,
+            enable_tmux_passthrough: false,
+        }
+    }
+}
+
+impl ProbeOptions {
+    /// Overrides the stdio response timeout.
+    #[must_use]
+    pub const fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    /// Enables or disables the Kitty graphics query (`_Ga=q`).
+    #[must_use]
+    pub const fn with_query_kitty(mut self, enabled: bool) -> Self {
+        self.query_kitty = enabled;
+        self
+    }
+
+    /// Enables or disables the Primary Device Attributes (`CSI c`) Sixel query.
+    #[must_use]
+    pub const fn with_query_sixel(mut self, enabled: bool) -> Self {
+        self.query_sixel = enabled;
+        self
+    }
+
+    /// Enables or disables running `tmux set -p allow-passthrough on` before querying in tmux.
+    #[must_use]
+    pub const fn with_enable_tmux_passthrough(mut self, enabled: bool) -> Self {
+        self.enable_tmux_passthrough = enabled;
+        self
+    }
+}
+
+/// Outcome of the stdio query phase of [`probe_terminal`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ProbeStatus {
+    /// The terminal answered the DSR terminator (`CSI 5 n`) before the timeout.
+    Completed,
+    /// The timeout expired before the DSR terminator arrived; partial replies may still be set.
+    TimedOut,
+    /// An I/O error or EOF interrupted a probe on a terminal.
+    IoError,
+    /// Stdin or stdout is not a terminal, or probing is unsupported on this platform.
+    Unavailable,
+}
+
+/// Where [`TerminalProfile::cell_size`] was obtained from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CellSizeSource {
+    /// Reported by the terminal via `CSI 16 t`.
+    TerminalQuery,
+    /// Computed from the OS window pixel size via `TIOCGWINSZ`.
+    IoCtl,
+}
+
+/// Raw graphics capabilities observed from terminal replies and environment hints.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ProbedGraphics {
+    /// Terminal answered `OK` to the Kitty graphics query.
+    pub kitty: bool,
+    /// Terminal Primary Device Attributes reported Sixel support (`4`).
+    pub sixel: bool,
+    /// Environment variables hint at iTerm2 inline image protocol support.
+    pub iterm2_hint: bool,
+}
+
+impl ProbedGraphics {
+    /// Sets whether Kitty graphics support was detected.
+    #[must_use]
+    pub const fn with_kitty(mut self, kitty: bool) -> Self {
+        self.kitty = kitty;
+        self
+    }
+
+    /// Sets whether Sixel graphics support was detected.
+    #[must_use]
+    pub const fn with_sixel(mut self, sixel: bool) -> Self {
+        self.sixel = sixel;
+        self
+    }
+
+    /// Sets whether environment variables hint at iTerm2 inline image support.
+    #[must_use]
+    pub const fn with_iterm2_hint(mut self, iterm2_hint: bool) -> Self {
+        self.iterm2_hint = iterm2_hint;
+        self
+    }
+}
+
+/// Complete terminal profile returned by [`probe_terminal`] and [`probe_terminal_with_options`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TerminalProfile {
+    /// Environment-derived terminal identity and passthrough framing.
+    pub env: TerminalEnv,
+    /// Detected character cell size, if available from `CSI 16 t` or `TIOCGWINSZ`.
+    pub cell_size: Option<CellSize>,
+    /// Source of [`Self::cell_size`], when present.
+    pub cell_size_source: Option<CellSizeSource>,
+    /// Graphics capabilities reported by the terminal and environment.
+    pub graphics: ProbedGraphics,
+    /// Outcome of the stdio query phase.
+    pub status: ProbeStatus,
+    /// Result of enabling tmux pane passthrough, or `None` if it was not attempted.
+    pub tmux_passthrough_applied: Option<bool>,
+}
+
+impl TerminalProfile {
+    /// Creates a synthetic profile from `env` with no probed cell size and
+    /// [`ProbeStatus::Unavailable`]. Useful for tests and custom protocol selection.
+    #[must_use]
+    pub const fn new(env: TerminalEnv) -> Self {
+        Self {
+            env,
+            cell_size: None,
+            cell_size_source: None,
+            graphics: ProbedGraphics {
+                kitty: false,
+                sixel: false,
+                iterm2_hint: env.iterm2_hint(),
+            },
+            status: ProbeStatus::Unavailable,
+            tmux_passthrough_applied: None,
+        }
+    }
+
+    /// Sets the detected cell size (marking its source as [`CellSizeSource::TerminalQuery`]).
+    #[must_use]
+    pub const fn with_cell_size(mut self, cell_size: CellSize) -> Self {
+        self.cell_size = Some(cell_size);
+        self.cell_size_source = Some(CellSizeSource::TerminalQuery);
+        self
+    }
+
+    /// Overrides the reported source of [`Self::cell_size`].
+    #[must_use]
+    pub const fn with_cell_size_source(mut self, source: CellSizeSource) -> Self {
+        self.cell_size_source = Some(source);
+        self
+    }
+
+    /// Replaces the probed graphics capability flags.
+    #[must_use]
+    pub const fn with_graphics(mut self, graphics: ProbedGraphics) -> Self {
+        self.graphics = graphics;
+        self
+    }
+
+    /// Sets the stdio probe status.
+    #[must_use]
+    pub const fn with_status(mut self, status: ProbeStatus) -> Self {
+        self.status = status;
+        self
+    }
+}
+
+/// Queries the current terminal over stdio with [`ProbeOptions::default`].
+///
+/// Equivalent to `probe_terminal_with_options(ProbeOptions::default())`.
+/// See [`TerminalEnv::probe`] for side effects and platform behavior.
+#[must_use]
+pub fn probe_terminal() -> TerminalProfile {
+    probe_terminal_with_options(ProbeOptions::default())
+}
+
+/// Queries the current terminal over stdio with custom `options`.
+///
+/// Uses non-blocking `poll(2)` on stdin so timing out never leaves a background reader thread
+/// blocking on future input. See [`TerminalEnv::probe`] for full side effects and platform
+/// behavior.
+#[must_use]
+pub fn probe_terminal_with_options(options: ProbeOptions) -> TerminalProfile {
+    TerminalEnv::from_env().probe(options)
+}
+
+/// `TERM_PROGRAM` substrings that indicate iTerm2 inline image protocol support.
+const ITERM2_TERM_PROGRAMS: &[&str] = &[
+    "iTerm",
+    "WezTerm",
+    "mintty",
+    "vscode",
+    "Tabby",
+    "Hyper",
+    "rio",
+    "Bobcat",
+    "WarpTerminal",
+];
+
+fn is_present(value: Option<&str>) -> bool {
+    value.is_some_and(|s| !s.is_empty())
+}
+
+fn classify_kind(vars: TerminalEnvVars<'_>) -> TerminalKind {
+    if vars.term_program == Some("Apple_Terminal") {
+        TerminalKind::AppleTerminal
+    } else if vars.term_program == Some("iTerm.app") || vars.lc_terminal == Some("iTerm2") {
+        TerminalKind::Iterm2
+    } else if is_present(vars.wezterm_executable) {
+        TerminalKind::WezTerm
+    } else if is_present(vars.konsole_version) {
+        TerminalKind::Konsole
+    } else {
+        TerminalKind::Other
+    }
+}
+
+fn detect_passthrough(vars: TerminalEnvVars<'_>) -> Passthrough {
+    let is_tmux = is_present(vars.tmux)
+        || vars.term_program == Some("tmux")
+        || vars.term.is_some_and(|term| term.starts_with("tmux"));
+    if is_tmux {
+        Passthrough::Tmux
+    } else {
+        Passthrough::Direct
+    }
+}
+
+fn has_iterm2_hint(vars: TerminalEnvVars<'_>, kind: TerminalKind) -> bool {
+    match kind {
+        TerminalKind::AppleTerminal => false,
+        TerminalKind::Iterm2 | TerminalKind::WezTerm | TerminalKind::Konsole => true,
+        TerminalKind::Other => {
+            is_present(vars.iterm_session_id)
+                || vars.term_program.is_some_and(|program| {
+                    ITERM2_TERM_PROGRAMS
+                        .iter()
+                        .any(|needle| program.contains(needle))
+                })
+                || vars.lc_terminal.is_some_and(|term| term.contains("iTerm"))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cell_size_rejects_zero_axes_and_computes_aspect() {
+        assert_eq!(CellSize::new(0, 20), None);
+        assert_eq!(CellSize::new(10, 0), None);
+        let cell = CellSize::new(10, 20).unwrap();
+        assert_eq!((cell.width(), cell.height()), (10, 20));
+        assert_eq!(cell.aspect(), 2.0);
+    }
+
+    #[test]
+    fn terminal_env_classifies_emulators_and_tmux() {
+        let apple = TerminalEnv::from_vars(
+            TerminalEnvVars::default()
+                .term("xterm-256color")
+                .term_program("Apple_Terminal")
+                .lc_terminal("iTerm2")
+                .iterm_session_id("w0t0p0"),
+        );
+        assert_eq!(apple.kind(), TerminalKind::AppleTerminal);
+        assert!(!apple.passthrough().is_tmux());
+        assert!(!apple.iterm2_hint());
+
+        let iterm_tmux = TerminalEnv::from_vars(
+            TerminalEnvVars::default()
+                .term("tmux-256color")
+                .term_program("tmux")
+                .lc_terminal("iTerm2")
+                .tmux("/tmp/tmux-501/default,1,0")
+                .iterm_session_id("w0t0p0"),
+        );
+        assert_eq!(iterm_tmux.kind(), TerminalKind::Iterm2);
+        assert!(iterm_tmux.passthrough().is_tmux());
+        assert!(iterm_tmux.iterm2_hint());
+
+        let wez = TerminalEnv::from_vars(
+            TerminalEnvVars::default()
+                .term("xterm-256color")
+                .term_program("WezTerm")
+                .wezterm_executable("/usr/bin/wezterm"),
+        );
+        assert_eq!(wez.kind(), TerminalKind::WezTerm);
+        assert!(wez.iterm2_hint());
+
+        let konsole = TerminalEnv::from_vars(
+            TerminalEnvVars::default()
+                .term("xterm-256color")
+                .konsole_version("240800"),
+        );
+        assert_eq!(konsole.kind(), TerminalKind::Konsole);
+        assert!(konsole.iterm2_hint());
+
+        let vscode = TerminalEnv::from_vars(TerminalEnvVars::default().term_program("vscode"));
+        assert_eq!(vscode.kind(), TerminalKind::Other);
+        assert!(vscode.iterm2_hint());
+
+        let empty_vars = TerminalEnv::from_vars(
+            TerminalEnvVars::default()
+                .term("xterm-kitty")
+                .tmux("")
+                .wezterm_executable("")
+                .konsole_version("")
+                .iterm_session_id(""),
+        );
+        assert_eq!(empty_vars.kind(), TerminalKind::Other);
+        assert!(!empty_vars.passthrough().is_tmux());
+        assert!(!empty_vars.iterm2_hint());
+    }
+
+    #[test]
+    fn synthetic_profile_builder_preserves_env_and_updates_fields() {
+        let env = TerminalEnv::from_vars(TerminalEnvVars::default().term_program("iTerm.app"));
+        let cell = CellSize::new(10, 20).unwrap();
+        let profile = TerminalProfile::new(env)
+            .with_cell_size(cell)
+            .with_cell_size_source(CellSizeSource::IoCtl)
+            .with_status(ProbeStatus::Completed);
+        assert_eq!(profile.env, env);
+        assert_eq!(profile.cell_size, Some(cell));
+        assert_eq!(profile.cell_size_source, Some(CellSizeSource::IoCtl));
+        assert!(profile.graphics.iterm2_hint);
+        assert_eq!(profile.status, ProbeStatus::Completed);
+    }
+}
