@@ -8,7 +8,7 @@ use ratatui::{
     layout::{Rect, Size},
     style::Color,
 };
-use rthid_term::Passthrough;
+use rthid_term::escape::Passthrough;
 
 use crate::protocol::{SurfaceSpec, UNIT_WIDTH};
 
@@ -84,8 +84,9 @@ impl Frame {
 /// Builds the Kitty command that deletes the pinned image id on exit.
 pub(crate) fn delete_sequence(passthrough: Passthrough, id: u32) -> String {
     let mut seq = String::with_capacity(32);
-    passthrough.write_framed(&mut seq, |out, esc| {
-        let _ = write!(out, "{esc}_Ga=d,d=I,i={id}{esc}\\");
+    passthrough.write_framed(&mut seq, |frame| {
+        let esc = frame.esc();
+        let _ = write!(frame, "{esc}_Ga=d,d=I,i={id}{esc}\\");
     });
     seq
 }
@@ -100,18 +101,19 @@ fn encode_transmit(pixels: &RgbaImage, size: Size, id: u32, passthrough: Passthr
 
     for (index, chunk) in chunks.enumerate() {
         let more = u8::from(index + 1 < chunk_count);
-        passthrough.write_framed(&mut out, |buf, esc| {
-            let _ = write!(buf, "{esc}_Gq=2,");
+        passthrough.write_framed(&mut out, |frame| {
+            let esc = frame.esc();
+            let _ = write!(frame, "{esc}_Gq=2,");
             if index == 0 {
                 let _ = write!(
-                    buf,
+                    frame,
                     "i={id},a=T,U=1,f=32,t=d,s={w},v={h},c={},r={},",
                     size.width, size.height
                 );
             }
-            let _ = write!(buf, "m={more};");
-            base64_simd::STANDARD.encode_append(chunk, buf);
-            let _ = write!(buf, "{esc}\\");
+            let _ = write!(frame, "m={more};");
+            base64_simd::STANDARD.encode_append(chunk, frame.buffer_mut());
+            let _ = write!(frame, "{esc}\\");
         });
     }
     out
@@ -169,7 +171,7 @@ static DIACRITICS: [char; 297] = [
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rthid_term::CellSize;
+    use rthid_term::probe::CellSize;
 
     #[test]
     fn encode_includes_explicit_cell_dimensions_and_tmux_framing() {

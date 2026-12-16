@@ -3,6 +3,17 @@
 All notable changes to rthid-term are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- `escape` module with `Passthrough` and scoped `FrameWriter` for compile-time-safe direct and
+  tmux DCS passthrough framing
+- `probe` module with `CellSize`, `TerminalKind`, `TerminalEnvVars`, `TerminalEnv`,
+  `ProbeOptions`, `ProbeStatus`, `CellSizeSource`, `ProbedGraphics`, `TerminalProfile`,
+  `probe_terminal`, and `probe_terminal_with_options` for non-blocking `poll(2)` terminal
+  capability and cell-size probing with `TIOCGWINSZ` fallback
+
 ## [0.1.0] - 2026-11-28
 
 ### Added

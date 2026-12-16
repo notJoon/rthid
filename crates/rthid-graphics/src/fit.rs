@@ -5,7 +5,7 @@ use image::{
     imageops::{self, FilterType},
 };
 use ratatui::layout::Rect;
-use rthid_term::CellSize;
+use rthid_term::probe::CellSize;
 
 /// Nearest sampling keeps upscaled dots crisp, and padding left by rounding stays transparent.
 pub(crate) fn fit_opaque(image: &RgbaImage, target: Rect, cell: CellSize) -> RgbaImage {

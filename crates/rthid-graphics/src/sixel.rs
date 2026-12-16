@@ -4,9 +4,9 @@ use icy_sixel::{EncodeOptions, sixel_encode};
 use image::RgbaImage;
 use ratatui::{buffer::Buffer, layout::Rect};
 use rayon::prelude::*;
-use rthid_term::Passthrough;
+use rthid_term::escape::Passthrough;
 
-use crate::protocol::{EncodeError, SurfaceSpec, stamp_overlay};
+use crate::protocol::{EncodeError, SurfaceSpec, stamp_overlay, write_clear_area};
 
 /// Six cell rows end on a six-pixel Sixel band boundary at every font height.
 pub(crate) const BAND_ROWS: u16 = 6;
@@ -121,9 +121,9 @@ fn encode_band(
         .map_err(|err| EncodeError::new(format!("sixel encoding error: {err}")))?;
 
     let mut payload = String::with_capacity(sixel_data.len() + 64);
-    passthrough.write_framed(&mut payload, |out, _esc| {
-        passthrough.write_clear_area(out, cols, rows);
-        passthrough.append_raw(&sixel_data, out);
+    passthrough.write_framed(&mut payload, |frame| {
+        write_clear_area(frame, cols, rows);
+        frame.append_raw(&sixel_data);
     });
     Ok(payload)
 }
@@ -132,7 +132,7 @@ fn encode_band(
 mod tests {
     use super::*;
     use ratatui::layout::Size;
-    use rthid_term::CellSize;
+    use rthid_term::probe::CellSize;
 
     #[test]
     fn sixel_tmux_wrapping_escapes_inner_dcs_sequences() {

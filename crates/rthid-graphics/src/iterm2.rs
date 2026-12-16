@@ -11,7 +11,7 @@ use ratatui::{
     layout::{Rect, Size},
 };
 
-use crate::protocol::{EncodeError, SurfaceSpec, stamp_overlay};
+use crate::protocol::{EncodeError, SurfaceSpec, stamp_overlay, write_clear_area};
 
 /// Encoded OSC 1337 PNG sequence for a fixed cell rectangle.
 pub(crate) struct Frame {
@@ -35,18 +35,18 @@ impl Frame {
 
         let estimated = png.len().div_ceil(3) * 4 + 128;
         let mut payload = String::with_capacity(estimated);
-        spec.passthrough.write_framed(&mut payload, |out, esc| {
-            spec.passthrough
-                .write_clear_area(out, spec.size.width, spec.size.height);
+        spec.passthrough.write_framed(&mut payload, |frame| {
+            write_clear_area(frame, spec.size.width, spec.size.height);
+            let esc = frame.esc();
             let _ = write!(
-                out,
+                frame,
                 "{esc}]1337;File=inline=1;size={};width={};height={};preserveAspectRatio=0;doNotMoveCursor=1:",
                 png.len(),
                 spec.size.width,
                 spec.size.height,
             );
-            base64_simd::STANDARD.encode_append(&png, out);
-            out.push('\x07');
+            base64_simd::STANDARD.encode_append(&png, frame.buffer_mut());
+            frame.push_char('\x07');
         });
         Ok(Self {
             payload,
@@ -67,7 +67,7 @@ impl Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rthid_term::{CellSize, Passthrough};
+    use rthid_term::{escape::Passthrough, probe::CellSize};
 
     #[test]
     fn iterm2_encodes_cell_dimensions_without_px_and_wraps_tmux() {

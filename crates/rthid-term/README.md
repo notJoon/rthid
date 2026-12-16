@@ -61,11 +61,11 @@ makes this worse: a frame contains no newlines, so it leaves in many small write
   screen and restores them afterwards. Initialization failures return an error.
 - **Optional input modes.** `SessionOptions` opts into mouse capture and bracketed
   paste. The session enables and disables them, including cleanup on failure.
-- **Terminal probing and escape framing.** `probe_terminal` inspects environment
-  hints, enables tmux passthrough when needed, and queries cell size and inline
-  graphics capabilities over stdio using `poll(2)` with a bounded timeout.
-  `Passthrough` frames direct or tmux-wrapped escape sequences and area-clearing
-  sequences for higher-level renderers such as `rthid-graphics`.
+- **Terminal probing and escape framing.** The [`probe`] module inspects
+  environment hints, optionally enables tmux passthrough, and queries cell size
+  and inline graphics capabilities over stdio using `poll(2)` with a bounded
+  timeout. The [`escape`] module frames direct or tmux-wrapped escape sequences
+  through a scoped `FrameWriter`.
 
 ## Mouse capture and bracketed paste
 
@@ -107,6 +107,50 @@ The backend implements `Debug` when its writer does.
 The value returned by `synchronized_draw` cannot borrow the terminal because ending
 the update requires mutable access to the backend. `Terminal::draw` returns a borrowed
 `CompletedFrame`, so the examples discard it with `.map(|_| ())` inside the closure.
+
+## Terminal probing and escape framing
+
+Use `rthid_term::probe` to inspect terminal identity, character cell geometry, and inline graphics
+capabilities, and `rthid_term::escape` to frame raw escape sequences for direct terminals or tmux:
+
+```rust,no_run
+use std::time::Duration;
+use rthid_term::probe::{ProbeOptions, probe_terminal, probe_terminal_with_options};
+
+// Default 200 ms probe:
+let profile = probe_terminal();
+println!("status={:?} cell={:?}", profile.status, profile.cell_size);
+
+// Custom timeout and query flags:
+let custom = probe_terminal_with_options(
+    ProbeOptions::default()
+        .with_timeout(Duration::from_millis(100))
+        .with_query_sixel(false)
+        .with_enable_tmux_passthrough(false),
+);
+println!("kitty={}", custom.graphics.kitty);
+```
+
+Probing side effects: on Unix, `probe_terminal` temporarily clears `ICANON` and `ECHO` on stdin
+(restored before returning), writes escape queries to stdout, and consumes stdin bytes arriving
+during the timeout window. When running inside tmux and `enable_tmux_passthrough` is true (the
+default), it runs `tmux set -p allow-passthrough on`. If `CSI 16 t` returns no cell size, it falls
+back to `TIOCGWINSZ` on stdout. On non-Unix platforms or when stdin is not a TTY,
+`profile.status` is `ProbeStatus::Unavailable`.
+
+To frame escape sequences safely for both direct terminals and tmux passthrough:
+
+```rust
+use std::fmt::Write as _;
+use rthid_term::escape::Passthrough;
+
+let mut seq = String::new();
+Passthrough::Tmux.write_framed(&mut seq, |frame| {
+    let esc = frame.esc();
+    let _ = write!(frame, "{esc}_Ga=d,d=I,i=1{esc}\\");
+});
+assert_eq!(seq, "\x1bPtmux;\x1b\x1b_Ga=d,d=I,i=1\x1b\x1b\\\x1b\\");
+```
 
 ## Results and session ownership
 

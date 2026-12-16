@@ -2,9 +2,11 @@
 
 Draw an RGBA image into a ratatui buffer with Kitty, iTerm2 or Sixel.
 
-Call `detect` in raw mode before the first frame. It blocks for up to 200 ms while it writes
-terminal queries to stdout, enables `allow-passthrough` for the pane inside tmux and returns
-`None` when no image protocol is usable.
+Call `detect` before the first frame (preferably after entering raw mode so keystrokes do not
+race the probe). It blocks for up to 200 ms while it writes terminal queries to stdout, enables
+`allow-passthrough` for the pane inside tmux, and returns `None` when no image protocol is usable.
+For custom probe timeouts, flags, or synthetic test profiles, probe via `rthid_term::probe` and
+pass the resulting `TerminalProfile` to `Graphics::from_profile`.
 
 ## Caller contract
 
@@ -13,9 +15,11 @@ terminal queries to stdout, enables `allow-passthrough` for the pane inside tmux
 - Call exactly one of `show` or `hide` every frame, or stale iTerm2 and Sixel images remain.
 - Draw the other cells in the target first and size the target with `cell_aspect`.
 - Change the key whenever the pixels change.
-- After a cell whose symbol holds escape sequences, the backend must move the cursor explicitly.
+- After a cell whose symbol holds escape sequences, the backend must move the cursor explicitly
+  (`rthid_term::ElidingBackend` handles this automatically).
 
 `show` returns false when nothing was placed or encoding failed, and `error` holds the message.
+`Graphics` implements `Debug` (without dumping encoded frame payloads) for logging and inspection.
 
 ## Quick start
 

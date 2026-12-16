@@ -6,14 +6,20 @@ mod kitty;
 mod protocol;
 mod sixel;
 
-use std::io::{self, Write};
+use std::{
+    fmt,
+    io::{self, Write},
+};
 
 use image::RgbaImage;
 use ratatui::{
     buffer::{Buffer, CellDiffOption},
     layout::{Rect, Size},
 };
-use rthid_term::{CellSize, Passthrough, TerminalEnv, probe_terminal};
+use rthid_term::{
+    escape::Passthrough,
+    probe::{CellSize, TerminalEnv, TerminalProfile},
+};
 
 use crate::protocol::{EncodedFrame, PlacementMode, ProtocolKind, SurfaceSpec};
 
@@ -45,15 +51,21 @@ struct CachedFrame {
 pub fn detect() -> Option<Graphics> {
     let env = TerminalEnv::from_env();
     let options = ProtocolKind::probe_options(env.kind())?;
-    let profile = probe_terminal(options);
-    let kind = ProtocolKind::select(&profile)?;
-    let cell = profile.cell_size?;
-    Some(Graphics::new(
-        kind,
-        cell,
-        profile.passthrough,
-        kind.cleanup_on_drop(),
-    ))
+    let profile = env.probe(options);
+    Graphics::from_profile(&profile)
+}
+
+impl fmt::Debug for Graphics {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Graphics")
+            .field("protocol", &self.kind.name())
+            .field("cell", &self.cell)
+            .field("passthrough", &self.passthrough)
+            .field("placement", &self.placement)
+            .field("cached", &self.cache.is_some())
+            .field("error", &self.error.as_deref())
+            .finish()
+    }
 }
 
 /// Deletes the pinned Kitty image so it does not linger after exit.
@@ -90,6 +102,25 @@ impl Graphics {
         }
     }
 
+    /// Builds a renderer from a [`TerminalProfile`] produced by [`rthid_term::probe`], or returns
+    /// `None` when the profile has no cell size or no supported protocol.
+    ///
+    /// Use this escape hatch when you already probed the terminal with custom
+    /// [`rthid_term::probe::ProbeOptions`] or want to construct a synthetic profile in tests.
+    /// The returned instance follows the same lifecycle rules as [`detect`], including deleting
+    /// the pinned Kitty image on drop.
+    #[must_use]
+    pub fn from_profile(profile: &TerminalProfile) -> Option<Self> {
+        let kind = ProtocolKind::select(profile)?;
+        let cell = profile.cell_size?;
+        Some(Self::new(
+            kind,
+            cell,
+            profile.env.passthrough(),
+            kind.cleanup_on_drop(),
+        ))
+    }
+
     /// Kitty, iTerm2 and Sixel renderers with 10 by 20 pixel cells that never touch stdout.
     #[cfg(any(test, feature = "test-util"))]
     #[must_use]
@@ -114,7 +145,7 @@ impl Graphics {
         self.kind.name()
     }
 
-    /// Cell height divided by width when the measured ratio is positive and finite.
+    /// Cell height divided by width (always `Some` with a positive, finite ratio).
     #[must_use]
     pub fn cell_aspect(&self) -> Option<f64> {
         Some(self.cell.aspect())
@@ -201,6 +232,32 @@ impl Graphics {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn from_profile_and_debug_expose_protocol_and_tmux_framing() {
+        use rthid_term::probe::{TerminalEnv, TerminalEnvVars};
+
+        let env = TerminalEnv::from_vars(
+            TerminalEnvVars::default()
+                .term_program("tmux")
+                .lc_terminal("iTerm2")
+                .tmux("/tmp/tmux/default,1,0"),
+        );
+        let missing_cell = TerminalProfile::new(env);
+        assert!(Graphics::from_profile(&missing_cell).is_none());
+
+        let profile = missing_cell.with_cell_size(CellSize::new(9, 18).unwrap());
+        let mut graphics = Graphics::from_profile(&profile).expect("iTerm2 in tmux");
+        assert_eq!(graphics.name(), "iTerm2");
+        assert_eq!(graphics.cell_aspect(), Some(2.0));
+        let debug = format!("{graphics:?}");
+        assert!(debug.contains("iTerm2") && debug.contains("Tmux"));
+
+        let mut buf = Buffer::empty(Rect::new(0, 0, 20, 10));
+        let image = RgbaImage::new(20, 20);
+        assert!(graphics.show(&mut buf, 1, Rect::new(0, 0, 10, 5), &image));
+        assert!(buf[(0, 0)].symbol().starts_with("\x1bPtmux;"));
+    }
 
     #[test]
     fn cell_aspect_is_height_over_width() {
