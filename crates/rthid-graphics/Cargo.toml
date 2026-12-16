@@ -5,10 +5,12 @@ edition = "2024"
 publish = false
 
 [dependencies]
+base64-simd = "0.8"
+icy_sixel = "0.5.1"
 image.workspace = true
 ratatui.workspace = true
 rayon = "1.12"
-ratatui-image = { version = "11.1", default-features = false }
+rthid-term = { path = "../rthid-term" }
 
 [features]
 # Protocol renderers for tests that never query the terminal.
@@ -16,7 +18,6 @@ test-util = []
 
 [dev-dependencies]
 divan.workspace = true
-icy_sixel = "0.5.1"
 rthid-graphics = { path = ".", features = ["test-util"] }
 
 [[bench]]
