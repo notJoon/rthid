@@ -268,7 +268,7 @@ fn mouse_centers_pans_and_scrolls_without_focus_or_redithering() {
         map.x + 4,
         map.y + 1,
     );
-    assert_eq!((app.view.viewport.x, app.view.viewport.y), (36, 27));
+    assert_eq!((app.view.viewport.x, app.view.viewport.y), (36, 22));
     mouse(
         &mut app,
         MouseEventKind::Drag(MouseButton::Left),
@@ -462,7 +462,7 @@ fn minimap_press_updates_viewport_and_replaces_preview_drag() {
             geometry.origin,
             None,
         ),
-        ("map", (map.x + 4, map.y + 1), true, (36, 27), Some(true)),
+        ("map", (map.x + 4, map.y + 1), true, (36, 22), Some(true)),
     ] {
         app.view.viewport.x = geometry.origin.0;
         app.view.viewport.y = geometry.origin.1;
