@@ -382,12 +382,12 @@ fn run() -> io::Result<()> {
             }
         }));
         // Detection queries stdout directly, before any frame output is buffered.
-        let graphics = (graphics == CliGraphics::Auto)
-            .then(rthid_graphics::detect)
-            .flatten();
-        app.preview.graphics_available = graphics.is_some();
-        let mut renderer = ui::Renderer::new(graphics);
-        app.set_cell_aspect(renderer.cell_aspect());
+        let mut renderer = ui::Renderer::new(
+            (graphics == CliGraphics::Auto)
+                .then(rthid_graphics::detect)
+                .flatten(),
+        );
+        renderer.attach(&mut app);
         event_loop(
             terminal,
             &mut app,

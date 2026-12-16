@@ -1,5 +1,5 @@
 use super::*;
-use crate::settings::Palettes;
+use crate::{settings::Palettes, viewport::CELL_ASPECT};
 use ratatui::layout::Size;
 
 #[test]
@@ -411,11 +411,11 @@ fn mass_minimap_builds_at_fit_in_glyph_mode() {
     let mut app = App::builtin(RgbaImage::new(400, 400), None);
     let area = Rect::new(0, 0, 69, 36);
     assert!(app.view.mass_minimap);
-    app.preview.graphics_available = true;
+    app.preview.set_terminal(CELL_ASPECT, true);
     assert!(!app.sync(area));
     assert_eq!(app.grid_cache.mass_version(), 0);
     assert!(app.geometry(area).minimap.is_none());
-    app.preview.graphics_available = false;
+    app.preview.set_terminal(CELL_ASPECT, false);
     app.preview.minimap_inner = Some(Size::new(24, 12));
     assert!(app.sync(area));
     let inset = app.geometry(area).minimap.unwrap();

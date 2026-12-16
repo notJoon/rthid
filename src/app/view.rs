@@ -22,7 +22,8 @@ pub(crate) struct PreviewRuntime {
     pub(crate) glyphs: Glyphs,
     /// Largest minimap map inside its border, or the area-based default when None.
     pub(crate) minimap_inner: Option<Size>,
-    pub(crate) graphics_available: bool,
+    /// Whether the renderer draws Original at Fit with native terminal graphics.
+    graphics: bool,
     /// Terminal cell height divided by its width.
     cell_aspect: f64,
     /// Composition placement that the stored viewport coordinates reference.
@@ -40,7 +41,7 @@ impl Default for PreviewRuntime {
         Self {
             glyphs: Glyphs::default(),
             minimap_inner: None,
-            graphics_available: false,
+            graphics: false,
             cell_aspect: CELL_ASPECT,
             basis: None,
             area: Rect::default(),
@@ -63,8 +64,10 @@ impl PreviewRuntime {
         self.basis = basis;
     }
 
-    pub(super) fn set_cell_aspect(&mut self, cell_aspect: f64) {
+    /// Uses the renderer's detected font aspect and native graphics support.
+    pub(crate) fn set_terminal(&mut self, cell_aspect: f64, graphics: bool) {
         self.cell_aspect = cell_aspect;
+        self.graphics = graphics;
     }
 
     /// Updates the stored placement basis and remaps every live/snapshot viewport when the
@@ -165,12 +168,11 @@ impl App {
     /// Coordinates shared by preview input and rendering.
     pub fn geometry(&self, area: Rect) -> PreviewGeometry {
         // The terminal image covers the whole preview, so no minimap fits over it.
-        let minimap =
-            (!(self.preview.graphics_available && self.original_graphics_view())).then(|| {
-                self.preview
-                    .minimap_inner
-                    .unwrap_or_else(|| default_minimap_inner(area))
-            });
+        let minimap = (!self.image_mode()).then(|| {
+            self.preview
+                .minimap_inner
+                .unwrap_or_else(|| default_minimap_inner(area))
+        });
         geometry_with_minimap(
             &self.view.viewport,
             self.grid_size(),
@@ -180,16 +182,13 @@ impl App {
         )
     }
 
-    pub(crate) fn original_graphics_view(&self) -> bool {
-        !self.overlay_open()
+    /// Whether the preview shows Original at Fit as a native terminal image instead of glyphs.
+    pub(crate) fn image_mode(&self) -> bool {
+        self.preview.graphics
+            && !self.overlay_open()
             && !self.brush.active
             && self.view.mode == View::Original
             && self.view.viewport.zoom == Zoom::Fit
-    }
-
-    /// Uses the detected terminal font dimensions for preview geometry.
-    pub(crate) fn set_cell_aspect(&mut self, cell_aspect: f64) {
-        self.preview.set_cell_aspect(cell_aspect);
     }
 
     /// Keeps the viewport within the current grid and preview area.

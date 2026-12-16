@@ -496,12 +496,16 @@ impl Renderer {
         }
     }
 
-    /// Detected font aspect, or the default when terminal graphics are unavailable.
-    pub(crate) fn cell_aspect(&self) -> f64 {
-        self.graphics
+    /// Tells the app this renderer's font aspect and whether it draws terminal images,
+    /// so preview geometry and input agree with what draw shows.
+    pub fn attach(&self, app: &mut App) {
+        let cell_aspect = self
+            .graphics
             .as_ref()
             .and_then(Graphics::cell_aspect)
-            .unwrap_or(viewport::CELL_ASPECT)
+            .unwrap_or(viewport::CELL_ASPECT);
+        app.preview
+            .set_terminal(cell_aspect, self.graphics.is_some());
     }
 }
 
@@ -1090,8 +1094,8 @@ fn draw_preview(
         );
         return PreviewReport::default();
     };
-    let image_mode =
-        app.original_graphics_view() && renderer.graphics.is_some() && !geometry.area.is_empty();
+    // A renderer that was never attached still draws glyphs, matching the app's geometry.
+    let image_mode = app.image_mode() && renderer.graphics.is_some() && !geometry.area.is_empty();
     let approximate = if image_mode {
         false
     } else {
@@ -2642,6 +2646,7 @@ mod tests {
         let [graphics, ..] = Graphics::fakes();
         let mut renderer = Renderer::new(Some(graphics));
         let mut app = App::builtin(RgbaImage::new(12, 12), None);
+        renderer.attach(&mut app);
         let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
         draw_text(&mut terminal, &app, &mut renderer);
         app.modal = Some(Modal::presets(&app.settings, &app.library.palettes));
@@ -3292,7 +3297,7 @@ mod tests {
             let [_, iterm2, _] = Graphics::fakes();
             let mut app = App::builtin(RgbaImage::new(12, 12), None);
             let mut renderer = Renderer::new(Some(iterm2));
-            app.set_cell_aspect(renderer.cell_aspect());
+            renderer.attach(&mut app);
             let geometry = app.geometry(layout(ratatui::layout::Size::new(100, 40), 0).preview);
             let old = geometry.target;
             let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
@@ -3356,6 +3361,7 @@ mod tests {
         let mut renderer = Renderer::new(Some(graphics));
         let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
         let mut app = App::builtin(RgbaImage::new(400, 400), None);
+        renderer.attach(&mut app);
         for view in [View::Original, View::Dithered, View::Mass] {
             app.view.mode = view;
             app.sync(layout(terminal.size().unwrap(), 0).preview);
@@ -3378,10 +3384,11 @@ mod tests {
                                 layout(frame.area(), app.document.layers().len()).preview,
                             );
                             let report = draw_preview(frame, &app, &g, &mut renderer);
-                            assert_eq!(
-                                report.graphics_name.is_some(),
-                                !brush_on && view == View::Original && zoom == viewport::Zoom::Fit
-                            );
+                            let image =
+                                !brush_on && view == View::Original && zoom == viewport::Zoom::Fit;
+                            assert_eq!(report.graphics_name.is_some(), image);
+                            // No minimap is laid out under the terminal image.
+                            assert_eq!(g.minimap.is_none(), image);
                         })
                         .unwrap();
                 }
