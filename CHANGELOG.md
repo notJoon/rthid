@@ -3,6 +3,18 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- The minimap shows at every zoom in glyph previews, including Fit. Original at Fit keeps the full preview for native terminal graphics; use `--graphics off` to see the minimap there ([#49]).
+- `--minimap-size WIDTHxHEIGHT` sets the largest minimap image in cells, excluding the border (at least 3x3) ([#49]).
+
+### Fixed
+
+- Clicking the first or last minimap cell now reaches the grid edge, and clicking a one-cell-tall or one-cell-wide minimap keeps that axis in place instead of jumping to the middle ([#50]).
+- `m` is ignored while no minimap can show, instead of silently toggling it and marking the session modified ([#50]).
+
 ## [0.3.1] - 2026-12-15
 
 ### Added
@@ -221,3 +233,5 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `--preview-png` refuses to overwrite the source image ([#13])
 
 [#13]: https://github.com/notJoon/rthid/pull/13
+[#49]: https://github.com/notJoon/rthid/issues/49
+[#50]: https://github.com/notJoon/rthid/issues/50
