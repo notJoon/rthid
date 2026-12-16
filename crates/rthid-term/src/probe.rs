@@ -1093,10 +1093,15 @@ mod pty_tests {
         let (master, slave) = open_pty();
         thread::scope(|scope| {
             let mut master = master;
-            let result = scope.spawn(|| probe(&slave, Duration::MAX));
+            let (sender, receiver) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                let _ = sender.send(probe(&slave, Duration::MAX));
+            });
             receive_query(&mut master);
             master.write_all(b"\x1b[0n").unwrap();
-            assert_eq!(result.join().unwrap(), ProbeStatus::Completed);
+            let result = receiver.recv_timeout(Duration::from_secs(5));
+            drop(master);
+            assert_eq!(result, Ok(ProbeStatus::Completed));
         });
     }
 }
