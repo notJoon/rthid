@@ -61,6 +61,11 @@ makes this worse: a frame contains no newlines, so it leaves in many small write
   screen and restores them afterwards. Initialization failures return an error.
 - **Optional input modes.** `SessionOptions` opts into mouse capture and bracketed
   paste. The session enables and disables them, including cleanup on failure.
+- **Terminal probing and escape framing.** `probe_terminal` inspects environment
+  hints, enables tmux passthrough when needed, and queries cell size and inline
+  graphics capabilities over stdio using `poll(2)` with a bounded timeout.
+  `Passthrough` frames direct or tmux-wrapped escape sequences and area-clearing
+  sequences for higher-level renderers such as `rthid-graphics`.
 
 ## Mouse capture and bracketed paste
 

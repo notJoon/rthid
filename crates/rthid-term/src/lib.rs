@@ -22,8 +22,15 @@ use ratatui::crossterm::{
 use ratatui::{Terminal, backend::Backend};
 
 mod backend;
+mod escape;
+mod probe;
 
 pub use backend::ElidingBackend;
+pub use escape::Passthrough;
+pub use probe::{
+    CellSize, ProbeOptions, ProbedGraphics, TerminalEnv, TerminalKind, TerminalProfile,
+    probe_terminal,
+};
 
 // 1 MB holds a typical full frame, avoiding repeated small stdout writes.
 const FRAME_BUFFER_CAPACITY: usize = 1024 * 1024;
