@@ -586,6 +586,8 @@ fn session_viewport_changes_require_quit_confirmation() {
     assert_eq!(app.view.viewport.zoom, Zoom::Fit);
 
     press(&mut app, KeyCode::Char('m'));
+    assert!(!app.modified());
+    press(&mut app, KeyCode::Char('+'));
     assert!(app.modified());
     press(&mut app, KeyCode::Char('q'));
     assert!(matches!(app.modal, Some(Modal::Confirm { .. })));
@@ -627,7 +629,7 @@ fn terminal_resize_reclamps_without_creating_session_changes() {
                 None
             }
             "pending viewport" => {
-                press(&mut app, KeyCode::Char('m'));
+                app.view.viewport.hide_minimap ^= true;
                 None
             }
             "clean" => None,
@@ -653,9 +655,7 @@ fn terminal_resize_reclamps_without_creating_session_changes() {
                 assert!(app.modal.is_none());
                 assert_eq!(app.source_path(), Some(next.as_path()));
             }
-            "pending viewport" => {
-                press(&mut app, KeyCode::Char('m'));
-            }
+            "pending viewport" => app.view.viewport.hide_minimap ^= true,
             _ => unreachable!(),
         }
         assert!(!app.modified(), "{case}");

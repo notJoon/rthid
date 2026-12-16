@@ -355,7 +355,8 @@ pub(crate) fn geometry(
         Rect::new(area.x, area.y, cw, ch)
     };
     let minimap = viewport
-        .minimap(w, h, area, cell_aspect)
+        .minimap_bounds(w, h, area, cell_aspect)
+        .filter(|_| !viewport.hide_minimap)
         .map(|(frame, map)| Minimap {
             frame,
             map,
@@ -403,14 +404,19 @@ impl Viewport {
         });
     }
 
-    /// Minimap border and fitted map, absent when hidden, unnecessary or too small.
-    pub(crate) fn minimap(
-        &self,
-        w: u32,
-        h: u32,
-        area: Rect,
-        cell_aspect: f64,
-    ) -> Option<(Rect, Rect)> {
+    /// Flips minimap visibility; ignored while no minimap can show (Fit, no overflow, too small).
+    pub fn toggle_minimap(&mut self, geometry: &PreviewGeometry) {
+        let (w, h) = geometry.grid;
+        if self
+            .minimap_bounds(w, h, geometry.area, geometry.cell_aspect)
+            .is_some()
+        {
+            self.hide_minimap = !self.hide_minimap;
+        }
+    }
+
+    /// Minimap border and fitted map, absent when unnecessary or too small.
+    fn minimap_bounds(&self, w: u32, h: u32, area: Rect, cell_aspect: f64) -> Option<(Rect, Rect)> {
         let fw = (area.width / 3).min(18);
         let frame = Rect::new(area.right() - fw, area.y, fw, (area.height / 3).min(10));
         let inner = Block::bordered().inner(frame);
@@ -419,7 +425,6 @@ impl Viewport {
             || h == 0
             || self.zoom == Zoom::Fit
             || (w <= vw && h <= vh)
-            || self.hide_minimap
             || inner.width < 3
             || inner.height < 3
         {
@@ -823,7 +828,7 @@ mod tests {
             ..Viewport::default()
         };
         assert_eq!(
-            viewport.minimap(480, 120, area, CELL_ASPECT),
+            viewport.minimap_bounds(480, 120, area, CELL_ASPECT),
             Some((Rect::new(34, 3, 16, 3), Rect::new(35, 4, 14, 1)))
         );
     }

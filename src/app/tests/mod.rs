@@ -141,9 +141,13 @@ fn versions(app: &App) -> (u64, u64) {
 
 // Compares build versions after applying the key.
 fn press(app: &mut App, code: KeyCode) -> bool {
+    press_at(app, code, test_layout().preview)
+}
+
+fn press_at(app: &mut App, code: KeyCode, area: Rect) -> bool {
     let before = versions(app);
-    app.handle_key(key(code), &app.geometry(test_layout().preview));
-    app.sync(test_layout().preview);
+    app.handle_key(key(code), &app.geometry(area));
+    app.sync(area);
     before != versions(app)
 }
 

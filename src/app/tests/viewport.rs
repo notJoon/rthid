@@ -128,14 +128,10 @@ fn rotation_and_flip_keep_the_same_image_point_centered() {
             .source_point(dot, app.source_size())
             .unwrap()
     };
-    let press_at = |app: &mut App, code| {
-        app.handle_key(key(code), &app.geometry(area));
-        app.sync(area);
-    };
     let start = (app.view.viewport.x, app.view.viewport.y);
     let point = image_center(&app);
 
-    press_at(&mut app, KeyCode::Char('r'));
+    press_at(&mut app, KeyCode::Char('r'), area);
     let rotated = image_center(&app);
     assert!(
         (rotated.0 - point.0).abs() < 2.0,
@@ -145,10 +141,10 @@ fn rotation_and_flip_keep_the_same_image_point_centered() {
         (rotated.1 - point.1).abs() < 2.0,
         "{rotated:?} vs {point:?}"
     );
-    press_at(&mut app, KeyCode::Char('R'));
+    press_at(&mut app, KeyCode::Char('R'), area);
     assert_eq!((app.view.viewport.x, app.view.viewport.y), start);
 
-    press_at(&mut app, KeyCode::Char('f'));
+    press_at(&mut app, KeyCode::Char('f'), area);
     let flipped = image_center(&app);
     assert!(
         (flipped.0 - point.0).abs() < 2.0,
@@ -158,7 +154,7 @@ fn rotation_and_flip_keep_the_same_image_point_centered() {
         (flipped.1 - point.1).abs() < 2.0,
         "{flipped:?} vs {point:?}"
     );
-    press_at(&mut app, KeyCode::Char('f'));
+    press_at(&mut app, KeyCode::Char('f'), area);
     assert_eq!((app.view.viewport.x, app.view.viewport.y), start);
 }
 
@@ -495,14 +491,18 @@ fn minimap_press_updates_viewport_and_replaces_preview_drag() {
 
 #[test]
 fn minimap_toggle_changes_visibility_without_redithering() {
-    let mut app = App::builtin(RgbaImage::new(120, 120), None);
+    let mut app = App::drag_fixture();
     app.focus = Focus::Preview;
-    app.view.viewport.zoom = Zoom::In(1);
-    assert!(press(&mut app, KeyCode::Char(' ')));
-    for hidden in [true, false] {
-        assert!(!press(&mut app, KeyCode::Char('m')));
-        assert_eq!(app.view.viewport.hide_minimap, hidden);
+    let area = Rect::new(0, 0, 48, 18);
+    app.sync(area);
+    for hidden in [false, true] {
+        assert!(!press_at(&mut app, KeyCode::Char('m'), area));
+        assert_eq!(app.geometry(area).minimap.is_none(), hidden);
     }
+
+    app.view.viewport.zoom = Zoom::Fit;
+    press_at(&mut app, KeyCode::Char('m'), area);
+    assert!(app.view.viewport.hide_minimap);
 }
 
 #[test]
