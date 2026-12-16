@@ -318,7 +318,8 @@ pub struct Minimap {
     pub viewport: Rect,
 }
 
-/// Clamped visible region, target cells and optional minimap for this preview.
+/// [`geometry_with_minimap`] with the default minimap size.
+#[cfg(test)]
 pub(crate) fn geometry(
     viewport: &Viewport,
     grid: (u32, u32),
@@ -341,8 +342,8 @@ pub(crate) fn default_minimap_inner(area: Rect) -> Size {
     Block::bordered().inner(frame).as_size()
 }
 
-/// Like [`geometry`], with `minimap` as the largest map inside the border, or `None`
-/// when the preview has no room for a minimap at all.
+/// Clamped visible region, target cells and optional minimap for this preview, with
+/// `minimap` as the largest map inside the border, or `None` when none can show.
 pub(crate) fn geometry_with_minimap(
     viewport: &Viewport,
     grid: (u32, u32),

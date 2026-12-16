@@ -161,9 +161,9 @@ impl Glyphs {
     }
 }
 
-// Clears the minimap frame and paints the fitted overview inside its border.
-// The border and dimming are drawn by draw_minimap.
-fn render_minimap(
+/// Clears the minimap frame and paints the fitted overview inside its border.
+/// The border and dimming are drawn by draw_minimap.
+pub(crate) fn render_minimap(
     pixels: Pixels<'_>,
     glyphs: Glyphs,
     geometry: &PreviewGeometry,
@@ -174,11 +174,12 @@ fn render_minimap(
         return;
     };
     Clear.render(frame, buffer);
-    let mut fitted = crate::viewport::geometry(
+    let mut fitted = crate::viewport::geometry_with_minimap(
         &Viewport::default(),
         geometry.grid,
         map,
         geometry.cell_aspect,
+        None,
     );
     fitted.target = map;
     render_overview(pixels, glyphs, &fitted, buffer, cache);

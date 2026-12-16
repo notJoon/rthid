@@ -542,21 +542,12 @@ pub fn log_minimap(
         && let Some(pixels) = app.inset()
     {
         let mut overview = ratatui::buffer::Buffer::empty(geometry.area);
-        let mut fitted = viewport::geometry(
-            &viewport::Viewport::default(),
-            geometry.grid,
-            map,
-            geometry.cell_aspect,
-        );
-        fitted.target = map;
-        fitted.minimap = None;
-        cells::render(
-            pixels,
+        cells::render_minimap(
             pixels,
             app.preview.glyphs,
-            &fitted,
+            geometry,
             &mut overview,
-            &mut cells::OverviewCaches::default(),
+            &mut cells::OverviewCache::default(),
         );
         writeln!(log, "inset={inset:?} map={map:?} viewport={viewport:?}")?;
         for pos in inset.positions() {
