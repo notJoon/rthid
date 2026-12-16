@@ -354,9 +354,9 @@ pub(crate) fn geometry(
     } else {
         Rect::new(area.x, area.y, cw, ch)
     };
-    let minimap = viewport
-        .minimap_bounds(w, h, area, cell_aspect)
-        .filter(|_| !viewport.hide_minimap)
+    let minimap = (!viewport.hide_minimap)
+        .then(|| viewport.minimap_bounds(w, h, area, cell_aspect))
+        .flatten()
         .map(|(frame, map)| Minimap {
             frame,
             map,
