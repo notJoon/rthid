@@ -502,7 +502,7 @@ fn minimap_toggle_changes_visibility_without_redithering() {
 
     app.view.viewport.zoom = Zoom::Fit;
     press_at(&mut app, KeyCode::Char('m'), area);
-    assert!(app.view.viewport.hide_minimap);
+    assert!(app.geometry(area).minimap.is_some());
 }
 
 #[test]

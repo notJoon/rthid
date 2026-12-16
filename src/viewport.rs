@@ -5,7 +5,7 @@
 //! In uses crisp half blocks, so dots look 12.5 percent taller.
 
 use ratatui::{
-    layout::{Constraint, Rect},
+    layout::{Constraint, Rect, Size},
     widgets::Block,
 };
 
@@ -258,7 +258,9 @@ pub struct PreviewGeometry {
     pub origin: (u32, u32),
     /// Cells occupied by the visible region.
     pub target: Rect,
-    /// Optional minimap when the image overflows the preview.
+    /// Whether the minimap can be toggled in this layout.
+    pub minimap_available: bool,
+    /// Visible minimap and its highlighted region.
     pub minimap: Option<Minimap>,
 }
 
@@ -323,6 +325,27 @@ pub(crate) fn geometry(
     area: Rect,
     cell_aspect: f64,
 ) -> PreviewGeometry {
+    geometry_with_minimap(
+        viewport,
+        grid,
+        area,
+        cell_aspect,
+        default_minimap_frame(area),
+    )
+}
+
+/// Adaptive default frame, including its border.
+pub(crate) fn default_minimap_frame(area: Rect) -> Size {
+    Size::new((area.width / 3).min(18), (area.height / 3).min(10))
+}
+
+pub(crate) fn geometry_with_minimap(
+    viewport: &Viewport,
+    grid: (u32, u32),
+    area: Rect,
+    cell_aspect: f64,
+    frame_size: Size,
+) -> PreviewGeometry {
     let (w, h) = grid;
     let mut viewport = *viewport;
     viewport.clamp(w, h, area, cell_aspect);
@@ -354,14 +377,20 @@ pub(crate) fn geometry(
     } else {
         Rect::new(area.x, area.y, cw, ch)
     };
-    let minimap = (!viewport.hide_minimap)
-        .then(|| viewport.minimap_bounds(w, h, area, cell_aspect))
-        .flatten()
-        .map(|(frame, map)| Minimap {
+    let fw = frame_size.width.min(area.width);
+    let fh = frame_size.height.min(area.height);
+    let inner = Block::bordered().inner(Rect::new(area.right() - fw, area.y, fw, fh));
+    let minimap_available = w > 0 && h > 0 && inner.width >= 3 && inner.height >= 3;
+    let minimap = (minimap_available && !viewport.hide_minimap).then(|| {
+        let (mw, mh) = fit_aspect(w, h, inner, cell_aspect);
+        let frame = Rect::new(area.right() - mw - 2, area.y, mw + 2, mh + 2);
+        let map = Block::bordered().inner(frame);
+        Minimap {
             frame,
             map,
             viewport: viewport.viewport_rect(w, h, visible, map),
-        });
+        }
+    });
     PreviewGeometry {
         grid,
         area,
@@ -371,6 +400,7 @@ pub(crate) fn geometry(
         drawn,
         origin: (viewport.x, viewport.y),
         target,
+        minimap_available,
         minimap,
     }
 }
@@ -404,36 +434,11 @@ impl Viewport {
         });
     }
 
-    /// Flips minimap visibility; ignored while no minimap can show (Fit, no overflow, too small).
+    /// Flips visibility when the current preview supports a minimap.
     pub fn toggle_minimap(&mut self, geometry: &PreviewGeometry) {
-        let (w, h) = geometry.grid;
-        if self
-            .minimap_bounds(w, h, geometry.area, geometry.cell_aspect)
-            .is_some()
-        {
+        if geometry.minimap_available {
             self.hide_minimap = !self.hide_minimap;
         }
-    }
-
-    /// Minimap border and fitted map, absent when unnecessary or too small.
-    fn minimap_bounds(&self, w: u32, h: u32, area: Rect, cell_aspect: f64) -> Option<(Rect, Rect)> {
-        let fw = (area.width / 3).min(18);
-        let frame = Rect::new(area.right() - fw, area.y, fw, (area.height / 3).min(10));
-        let inner = Block::bordered().inner(frame);
-        let (vw, vh) = self.visible(w, h, area, cell_aspect);
-        if w == 0
-            || h == 0
-            || self.zoom == Zoom::Fit
-            || (w <= vw && h <= vh)
-            || inner.width < 3
-            || inner.height < 3
-        {
-            return None;
-        }
-        let (mw, mh) = fit_aspect(w, h, inner, cell_aspect);
-        let frame = Rect::new(area.right() - mw - 2, area.y, mw + 2, mh + 2);
-        let map = Block::bordered().inner(frame);
-        Some((frame, map))
     }
 
     /// Whole dots that fit. A clipped edge dot is excluded so it stays reachable by panning
@@ -784,7 +789,7 @@ mod tests {
     }
 
     #[test]
-    fn minimap_requires_overflow_space_and_user_visibility() {
+    fn minimap_requires_grid_space_and_user_visibility() {
         let area = Rect::new(2, 3, 48, 18);
         for zoom in STEPS {
             for hidden in [false, true] {
@@ -795,7 +800,7 @@ mod tests {
                         ..Viewport::default()
                     };
                     let g = geometry(&viewport, grid, area, CELL_ASPECT);
-                    assert_eq!(g.minimap.is_some(), !hidden && g.overflows());
+                    assert_eq!(g.minimap.is_some(), !hidden && grid.0 > 0 && grid.1 > 0);
                     assert!(
                         geometry(&viewport, grid, Rect::new(0, 0, 10, 5), CELL_ASPECT)
                             .minimap
@@ -828,7 +833,9 @@ mod tests {
             ..Viewport::default()
         };
         assert_eq!(
-            viewport.minimap_bounds(480, 120, area, CELL_ASPECT),
+            geometry(&viewport, (480, 120), area, CELL_ASPECT)
+                .minimap
+                .map(|m| (m.frame, m.map)),
             Some((Rect::new(34, 3, 16, 3), Rect::new(35, 4, 14, 1)))
         );
     }

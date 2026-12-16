@@ -8,7 +8,7 @@ use crate::{
     print::Placement,
     viewport::{CELL_ASPECT, PreviewGeometry, Viewport},
 };
-use ratatui::layout::Rect;
+use ratatui::layout::{Rect, Size};
 use rthid_dither::dither::PaletteColor;
 
 /// Composition placement that the stored viewport coordinates reference, absent without a source.
@@ -18,6 +18,8 @@ pub(super) type ViewportBasis = Option<Placement>;
 pub(crate) struct PreviewRuntime {
     /// Glyph set for sampled Dithered cells and the minimap.
     pub(crate) glyphs: Glyphs,
+    pub(crate) minimap_frame: Option<Size>,
+    pub(crate) graphics_available: bool,
     /// Terminal cell height divided by its width.
     cell_aspect: f64,
     /// Composition placement that the stored viewport coordinates reference.
@@ -34,6 +36,8 @@ impl Default for PreviewRuntime {
     fn default() -> Self {
         Self {
             glyphs: Glyphs::default(),
+            minimap_frame: None,
+            graphics_available: false,
             cell_aspect: CELL_ASPECT,
             basis: None,
             area: Rect::default(),
@@ -58,15 +62,6 @@ impl PreviewRuntime {
 
     pub(super) fn set_cell_aspect(&mut self, cell_aspect: f64) {
         self.cell_aspect = cell_aspect;
-    }
-
-    pub(super) fn geometry(
-        &self,
-        viewport: &Viewport,
-        grid: (u32, u32),
-        area: Rect,
-    ) -> PreviewGeometry {
-        crate::viewport::geometry(viewport, grid, area, self.cell_aspect)
     }
 
     /// Updates the stored placement basis and remaps every live/snapshot viewport when the
@@ -166,8 +161,27 @@ impl App {
 
     /// Coordinates shared by preview input and rendering.
     pub fn geometry(&self, area: Rect) -> PreviewGeometry {
-        self.preview
-            .geometry(&self.view.viewport, self.grid_size(), area)
+        let frame = if self.preview.graphics_available && self.original_graphics_view() {
+            Size::default()
+        } else {
+            self.preview
+                .minimap_frame
+                .unwrap_or_else(|| crate::viewport::default_minimap_frame(area))
+        };
+        crate::viewport::geometry_with_minimap(
+            &self.view.viewport,
+            self.grid_size(),
+            area,
+            self.preview.cell_aspect,
+            frame,
+        )
+    }
+
+    pub(crate) fn original_graphics_view(&self) -> bool {
+        !self.overlay_open()
+            && !self.brush.active
+            && self.view.mode == View::Original
+            && self.view.viewport.zoom == crate::viewport::Zoom::Fit
     }
 
     /// Uses the detected terminal font dimensions for preview geometry.

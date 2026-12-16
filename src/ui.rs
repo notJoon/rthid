@@ -321,7 +321,7 @@ fn focus_hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hint> {
             overflowing.then_some(Hint::new("HJKL", "page")),
             zoom_hint(app, geometry),
             zoomed.then_some(Hint::new("0", "fit")),
-            overflowing.then_some(Hint::new("m", "map")),
+            geometry.minimap_available.then_some(Hint::new("m", "map")),
             mass_map.then_some(Hint::new("M", "mass map")),
         ]
         .into_iter()
@@ -398,7 +398,6 @@ fn generic_main_hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hi
         };
     }
     let zoomed = app.view.viewport.zoom != viewport::Zoom::Fit;
-    let overflowing = geometry.overflows();
     let mass_map = app.mass_map_available(geometry);
     [
         Some(Hint::new("Tab", "focus")),
@@ -410,7 +409,7 @@ fn generic_main_hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hi
         image.then_some(Hint::new("a", "mass study")),
         image.then(|| zoom_hint(app, geometry)).flatten(),
         (image && zoomed).then_some(Hint::new("0", "fit")),
-        (image && overflowing).then_some(Hint::new("m", "map")),
+        (image && geometry.minimap_available).then_some(Hint::new("m", "map")),
         (image && mass_map).then_some(Hint::new("M", "mass map")),
         Some(Hint::new("P", "presets")),
         Some(Hint::new("T", "templates")),
@@ -546,6 +545,7 @@ pub fn log_minimap(
             geometry.cell_aspect,
         );
         fitted.target = map;
+        fitted.minimap = None;
         cells::render(
             pixels,
             pixels,
@@ -1090,12 +1090,8 @@ fn draw_preview(
         );
         return PreviewReport::default();
     };
-    let image_mode = !app.overlay_open()
-        && !app.brush.active
-        && renderer.graphics.is_some()
-        && app.view.mode == View::Original
-        && geometry.zoom == viewport::Zoom::Fit
-        && !geometry.area.is_empty();
+    let image_mode =
+        app.original_graphics_view() && renderer.graphics.is_some() && !geometry.area.is_empty();
     let approximate = if image_mode {
         false
     } else {

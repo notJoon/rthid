@@ -105,6 +105,9 @@ struct Args {
     /// Glyph set for the sampled Dithered preview and minimap.
     #[arg(long, value_enum)]
     glyphs: Option<CliGlyphs>,
+    /// Maximum minimap image size in terminal cells (at least 3x3, excluding the border).
+    #[arg(long, value_name = "WIDTHxHEIGHT", value_parser = parse_minimap_frame)]
+    minimap_size: Option<ratatui::layout::Size>,
     /// Tone colors for the mass study layer, from the dither palette or a fixed set.
     #[arg(long, value_enum)]
     mass_tones: Option<CliMassTones>,
@@ -243,6 +246,24 @@ fn check_export_source(
     Ok(())
 }
 
+fn parse_minimap_frame(value: &str) -> Result<ratatui::layout::Size, &'static str> {
+    let (width, height) = value
+        .split_once('x')
+        .ok_or("expected WIDTHxHEIGHT, for example 24x12")?;
+    let bordered = |value: &str| {
+        value
+            .parse::<u16>()
+            .ok()
+            .filter(|&n| n >= 3)
+            .and_then(|n| n.checked_add(2))
+            .ok_or("minimap dimensions must be between 3 and 65533 cells")
+    };
+    Ok(ratatui::layout::Size::new(
+        bordered(width)?,
+        bordered(height)?,
+    ))
+}
+
 fn run() -> io::Result<()> {
     let Args {
         command,
@@ -252,6 +273,7 @@ fn run() -> io::Result<()> {
         dpi,
         config,
         glyphs,
+        minimap_size,
         mass_tones,
         mass_invert,
         graphics,
@@ -326,6 +348,7 @@ fn run() -> io::Result<()> {
     let loaded = store::load_or_builtin(config_path.as_deref());
     let mut app = App::with_exports(png, mass_svg, loaded);
     let term_program = std::env::var("TERM_PROGRAM").ok();
+    app.preview.minimap_frame = minimap_size;
     app.preview.glyphs = glyphs.unwrap_or_else(|| Glyphs::for_terminal(term_program.as_deref()));
     if let Some((path, (image, original))) = source {
         app.open_image(path, image, original);
@@ -360,11 +383,11 @@ fn run() -> io::Result<()> {
             }
         }));
         // Detection queries stdout directly, before any frame output is buffered.
-        let mut renderer = ui::Renderer::new(
-            (graphics == CliGraphics::Auto)
-                .then(rthid_graphics::detect)
-                .flatten(),
-        );
+        let graphics = (graphics == CliGraphics::Auto)
+            .then(rthid_graphics::detect)
+            .flatten();
+        app.preview.graphics_available = graphics.is_some();
+        let mut renderer = ui::Renderer::new(graphics);
         app.set_cell_aspect(renderer.cell_aspect());
         event_loop(
             terminal,
@@ -641,6 +664,7 @@ mod tests {
         assert_eq!(args.dpi, None);
         assert_eq!(args.config, None);
         assert!(args.glyphs.is_none());
+        assert_eq!(args.minimap_size, None);
         assert_eq!(args.mass_tones, None);
         assert!(!args.mass_invert);
         assert!(matches!(args.graphics, CliGraphics::Auto));
@@ -651,6 +675,8 @@ mod tests {
             "off",
             "--glyphs",
             "quadrant",
+            "--minimap-size",
+            "24x12",
             "--mass-tones",
             "warm",
             "--mass-invert",
@@ -667,6 +693,10 @@ mod tests {
         assert_eq!(args.config, Some(PathBuf::from("presets.toml")));
         assert_eq!(args.preview_png, Some(PathBuf::from("dots.png")));
         assert_eq!(args.mass_svg, Some(PathBuf::from("mass.svg")));
+        assert_eq!(args.minimap_size, Some(ratatui::layout::Size::new(26, 14)));
+        for size in ["2x10", "10x2", "3", "3x65534", "3x3x3"] {
+            assert!(Args::try_parse_from(["rthid", "--minimap-size", size]).is_err());
+        }
         assert_eq!(args.graphics, CliGraphics::Off);
         assert_eq!(args.glyphs, Some(CliGlyphs::Quadrant));
         assert_eq!(args.mass_tones, Some(CliMassTones::Warm));

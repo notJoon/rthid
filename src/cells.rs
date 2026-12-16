@@ -664,6 +664,7 @@ mod tests {
         let area = Rect::new(2, 3, 60, 30);
         let mut buffer = Buffer::empty(area);
         viewport.zoom = Zoom::Fit;
+        viewport.hide_minimap = true;
         render_with_new_caches(
             indexed(&indices, &palette),
             Glyphs::Quadrant,
@@ -678,6 +679,7 @@ mod tests {
         assert!(buffer.content.iter().all(is_block));
         assert!(buffer.content.iter().any(|cell| cell.symbol() != " "));
         viewport.zoom = Zoom::In(1);
+        viewport.hide_minimap = false;
         let geometry = geometry(&viewport, (w, h), area, CELL_ASPECT);
         let Minimap { map, .. } = geometry.minimap.unwrap();
         let mut buffer = Buffer::empty(area);

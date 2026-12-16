@@ -3,7 +3,7 @@
 ## Synopsis
 
 ```text
-rthid [image] [--preview-png path] [--mass-svg path] [--dpi N] [--glyphs sextant|quadrant] [--mass-tones palette|mono|warm] [--mass-invert] [--graphics auto|off] [--config path]
+rthid [image] [--preview-png path] [--mass-svg path] [--dpi N] [--glyphs sextant|quadrant] [--minimap-size WIDTHxHEIGHT] [--mass-tones palette|mono|warm] [--mass-invert] [--graphics auto|off] [--config path]
 rthid render <inputs>... [--template NAME] [--format png|zip|svg] [--dpi N] [--out-dir DIR] [--config path]
 ```
 
@@ -46,13 +46,19 @@ The preview starts with Original at Fit.
   At 200%, 300%, and 400%, dots occupy two, three, or four columns and half cells.
   These crisp half blocks make dots look 12.5 percent taller.
   The status line shows inclusive, one based x/y dot ranges at every level except Fit.
-- **Minimap**: appears in the upper right whenever the image overflows the preview.
+- **Minimap**: appears in the upper right of glyph previews at every zoom, including Fit.
+  Original at Fit uses the full preview for native terminal graphics when available.
+  Use `--graphics off` to see the minimap in that view.
   It shows the mass study by default, so the main view keeps detail while the
   minimap shows composition. Press `M` to switch it between the mass study and the
   main layer. While it shows the mass study and the main layer is not Mass, the
   status line ends with `| map Mass`. Its frame fits the map.
   The visible region keeps its colors and the rest is dimmed. It is hidden when
-  the terminal is too small. Press `m` in either focus to hide or show it.
+  the terminal is too small. By default the frame takes up to one third of each
+  preview dimension, capped at 18×10 cells including the border. Use
+  `--minimap-size 24x12` to set the maximum inner width and height in cells
+  (minimum 3×3). The map fits its image aspect ratio and the available space.
+  Press `m` in either focus to hide or show it.
 
 ## Print grid
 

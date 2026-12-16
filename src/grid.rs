@@ -867,6 +867,7 @@ mod tests {
             None,
             Default::default(),
         );
+        app.view.mass_minimap = false;
         let layout = ui::layout(Rect::new(0, 0, 80, 24), 0);
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         let mut renderer = ui::Renderer::default();
