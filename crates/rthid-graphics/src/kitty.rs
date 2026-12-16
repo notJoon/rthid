@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 
+use base64_simd::AsOut;
 use image::RgbaImage;
 use ratatui::{
     buffer::Buffer,
@@ -99,6 +100,7 @@ fn encode_transmit(pixels: &RgbaImage, size: Size, id: u32, passthrough: Passthr
     let estimated = raw.len().div_ceil(3) * 4 + chunk_count * 48 + 64;
     let mut out = String::with_capacity(estimated);
 
+    let mut encoded = [0; 4096];
     for (index, chunk) in chunks.enumerate() {
         let more = u8::from(index + 1 < chunk_count);
         passthrough.write_framed(&mut out, |frame| {
@@ -112,7 +114,9 @@ fn encode_transmit(pixels: &RgbaImage, size: Size, id: u32, passthrough: Passthr
                 );
             }
             let _ = write!(frame, "m={more};");
-            base64_simd::STANDARD.encode_append(chunk, frame.buffer_mut());
+            frame.push_str(
+                base64_simd::STANDARD.encode_as_str(chunk, encoded.as_mut_slice().as_out()),
+            );
             let _ = write!(frame, "{esc}\\");
         });
     }

@@ -1,7 +1,7 @@
 //! Component-based dialogs and palette drafts with cancel snapshots.
 //!
-//! Each dialog runs without direct I/O and returns a [`Step`] carrying its next state
-//! and optional [`Effect`] for `App` to validate and execute.
+//! Each dialog runs without direct I/O and returns a [`Step`](crate::modal::Step) carrying its next state
+//! and optional [`Effect`](crate::modal::Effect) for `App` to validate and execute.
 
 mod dropdown;
 mod editor;

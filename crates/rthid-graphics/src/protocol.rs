@@ -1,6 +1,6 @@
 //! Declarative protocol policies, surface geometry, and unified encoded frame dispatch.
 
-use std::{fmt, fmt::Write as _, num::NonZeroU16, time::Duration};
+use std::{fmt, fmt::Write as _, num::NonZeroU16};
 
 use image::RgbaImage;
 use ratatui::{
@@ -82,7 +82,7 @@ impl ProtocolKind {
 
     /// Probe options tailored to the detected terminal family, or `None` to skip probing.
     pub(crate) fn probe_options(kind: TerminalKind) -> Option<ProbeOptions> {
-        let base = ProbeOptions::default().with_timeout(Duration::from_millis(200));
+        let base = ProbeOptions::default().with_enable_tmux_passthrough(true);
         match kind {
             // Apple Terminal supports no inline image protocol.
             TerminalKind::AppleTerminal => None,
@@ -197,13 +197,12 @@ pub(crate) fn write_clear_area(frame: &mut FrameWriter<'_>, width: u16, height: 
         return;
     }
     let esc = frame.esc();
-    if height == 1 {
-        let _ = write!(frame, "{esc}[{width}X");
-    } else {
-        for _ in 0..height {
-            let _ = write!(frame, "{esc}[{width}X{esc}[1B");
-        }
-        let _ = write!(frame, "{esc}[{height}A");
+    for _ in 1..height {
+        let _ = write!(frame, "{esc}[{width}X{esc}[1B");
+    }
+    let _ = write!(frame, "{esc}[{width}X");
+    if height > 1 {
+        let _ = write!(frame, "{esc}[{}A", height - 1);
     }
 }
 
@@ -335,7 +334,7 @@ mod tests {
         });
         assert_eq!(
             out,
-            "\x1bPtmux;\x1b\x1b[4X\x1b\x1b[1B\x1b\x1b[4X\x1b\x1b[1B\x1b\x1b[2A\x1b\\"
+            "\x1bPtmux;\x1b\x1b[4X\x1b\x1b[1B\x1b\x1b[4X\x1b\x1b[1A\x1b\\"
         );
     }
 

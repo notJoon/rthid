@@ -20,13 +20,16 @@
 //! assert!(env.iterm2_hint());
 //! ```
 
+use std::{env, num::NonZeroU16, time::Duration};
+
+#[cfg(unix)]
 use std::{
-    env,
     fmt::Write as _,
-    io::{self, Write},
-    num::NonZeroU16,
+    io::{self, IsTerminal, Write},
+    os::fd::{AsFd, AsRawFd, BorrowedFd},
     process::{Command, Stdio},
-    time::{Duration, Instant},
+    sync::Mutex,
+    time::Instant,
 };
 
 use crate::escape::Passthrough;
@@ -230,25 +233,47 @@ impl TerminalEnv {
     ///   [`ProbeOptions::timeout`]. Any unrelated bytes arriving on `stdin` during the probe
     ///   window are consumed and discarded.
     /// - Falls back to `TIOCGWINSZ` on `stdout` if the terminal does not answer `CSI 16 t`.
-    /// - On non-Unix platforms or when `stdin` is not a TTY, stdio probing is skipped and
+    /// - On non-Unix platforms or when either `stdin` or `stdout` is not a TTY, stdio probing is skipped and
     ///   [`TerminalProfile::status`] is [`ProbeStatus::Unavailable`].
     #[must_use]
     pub fn probe(self, options: ProbeOptions) -> TerminalProfile {
-        if self.passthrough.is_tmux() && options.enable_tmux_passthrough {
-            enable_tmux_passthrough();
+        #[cfg(unix)]
+        {
+            self.probe_fds(options, io::stdin().as_fd(), &mut io::stdout())
         }
+        #[cfg(not(unix))]
+        {
+            let _ = options;
+            TerminalProfile::new(self)
+        }
+    }
+
+    #[cfg(unix)]
+    fn probe_fds(
+        self,
+        options: ProbeOptions,
+        input: BorrowedFd<'_>,
+        output: &mut (impl AsFd + Write),
+    ) -> TerminalProfile {
+        if !input.is_terminal() || !output.as_fd().is_terminal() {
+            return TerminalProfile::new(self);
+        }
+        let tmux_passthrough_applied = (self.passthrough.is_tmux()
+            && options.enable_tmux_passthrough)
+            .then(enable_tmux_passthrough);
         let query = build_query(self.passthrough, options);
-        let (parsed, status) = match query_stdio(&query, options.timeout) {
+        let (parsed, status) = match query_fds(input, output, &query, options.timeout) {
             Ok(replies) if replies.done => (replies, ProbeStatus::Completed),
             Ok(replies) => (replies, ProbeStatus::TimedOut),
-            Err(_) => (ParsedReplies::default(), ProbeStatus::Unavailable),
+            Err(_) => (ParsedReplies::default(), ProbeStatus::IoError),
         };
         let (cell_size, cell_size_source) = parsed
             .cell_size
             .map(|size| (size, CellSizeSource::TerminalQuery))
-            .or_else(|| winsize_cell_size().map(|size| (size, CellSizeSource::IoCtl)))
+            .or_else(|| winsize_cell_size(output.as_fd()).map(|size| (size, CellSizeSource::IoCtl)))
             .unzip();
         TerminalProfile {
+            tmux_passthrough_applied,
             env: self,
             cell_size,
             cell_size_source,
@@ -272,7 +297,7 @@ pub struct ProbeOptions {
     pub query_kitty: bool,
     /// Send a Primary Device Attributes query (`CSI c`) to check Sixel support. Defaults to `true`.
     pub query_sixel: bool,
-    /// Run `tmux set -p allow-passthrough on` when running inside tmux. Defaults to `true`.
+    /// Run `tmux set -p allow-passthrough on` when running inside tmux. Defaults to `false`.
     pub enable_tmux_passthrough: bool,
 }
 
@@ -282,7 +307,7 @@ impl Default for ProbeOptions {
             timeout: Duration::from_millis(200),
             query_kitty: true,
             query_sixel: true,
-            enable_tmux_passthrough: true,
+            enable_tmux_passthrough: false,
         }
     }
 }
@@ -325,7 +350,9 @@ pub enum ProbeStatus {
     Completed,
     /// The timeout expired before the DSR terminator arrived; partial replies may still be set.
     TimedOut,
-    /// Stdio could not be queried (non-TTY stdin, I/O error, or non-Unix platform).
+    /// An I/O error or EOF interrupted a probe on a terminal.
+    IoError,
+    /// Stdin or stdout is not a terminal, or probing is unsupported on this platform.
     Unavailable,
 }
 
@@ -388,6 +415,8 @@ pub struct TerminalProfile {
     pub graphics: ProbedGraphics,
     /// Outcome of the stdio query phase.
     pub status: ProbeStatus,
+    /// Result of enabling tmux pane passthrough, or `None` if it was not attempted.
+    pub tmux_passthrough_applied: Option<bool>,
 }
 
 impl TerminalProfile {
@@ -405,6 +434,7 @@ impl TerminalProfile {
                 iterm2_hint: env.iterm2_hint(),
             },
             status: ProbeStatus::Unavailable,
+            tmux_passthrough_applied: None,
         }
     }
 
@@ -515,16 +545,19 @@ fn has_iterm2_hint(vars: TerminalEnvVars<'_>, kind: TerminalKind) -> bool {
     }
 }
 
-fn enable_tmux_passthrough() {
-    let _ = Command::new("tmux")
+#[cfg(unix)]
+fn enable_tmux_passthrough() -> bool {
+    Command::new("tmux")
         .args(["set", "-p", "allow-passthrough", "on"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 /// Builds the combined terminal capability and cell-size query string.
+#[cfg(unix)]
 fn build_query(passthrough: Passthrough, options: ProbeOptions) -> String {
     let mut query = String::with_capacity(96);
     passthrough.write_framed(&mut query, |frame| {
@@ -541,6 +574,7 @@ fn build_query(passthrough: Passthrough, options: ProbeOptions) -> String {
     query
 }
 
+#[cfg(unix)]
 #[derive(Default, Debug, PartialEq, Eq)]
 struct ParsedReplies {
     kitty: bool,
@@ -549,6 +583,7 @@ struct ParsedReplies {
     done: bool,
 }
 
+#[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ParseState {
     Ground,
@@ -559,12 +594,14 @@ enum ParseState {
 }
 
 /// Pure incremental parser for Kitty APC, DA1 Sixel, `CSI 16 t`, and `CSI 5 n` replies.
+#[cfg(unix)]
 struct ResponseParser {
     state: ParseState,
     buf: String,
     replies: ParsedReplies,
 }
 
+#[cfg(unix)]
 impl ResponseParser {
     fn new() -> Self {
         Self {
@@ -649,11 +686,13 @@ impl ResponseParser {
     }
 }
 
+#[cfg(unix)]
 fn is_sixel_da1(buf: &str) -> bool {
     buf.strip_prefix('?')
         .is_some_and(|params| params.split(';').any(|param| param == "4"))
 }
 
+#[cfg(unix)]
 fn parse_csi_cell_size(buf: &str) -> Option<CellSize> {
     let mut parts = buf.split(';');
     let ("6", Some(h), Some(w), None) = (parts.next()?, parts.next(), parts.next(), parts.next())
@@ -663,6 +702,7 @@ fn parse_csi_cell_size(buf: &str) -> Option<CellSize> {
     CellSize::new(w.parse().ok()?, h.parse().ok()?)
 }
 
+#[cfg(unix)]
 fn is_kitty_ok(buf: &str) -> bool {
     // Kitty query response: `Gi=31;OK`
     buf.strip_prefix('G')
@@ -707,64 +747,88 @@ impl Drop for RawProbeGuard {
 }
 
 #[cfg(unix)]
-fn poll_readable(fd: libc::c_int, deadline: Instant) -> io::Result<bool> {
+#[derive(Debug, PartialEq, Eq)]
+enum PollOutcome {
+    Ready,
+    TimedOut,
+}
+
+#[cfg(unix)]
+fn poll_readable(fd: libc::c_int, deadline: Option<Instant>) -> io::Result<PollOutcome> {
     loop {
-        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-            return Ok(false);
-        };
-        let wait_ms = remaining.as_millis().min(i32::MAX as u128) as libc::c_int;
+        let mut wait_ms = i32::MAX;
+        if let Some(deadline) = deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Ok(PollOutcome::TimedOut);
+            }
+            wait_ms = remaining
+                .as_nanos()
+                .div_ceil(1_000_000)
+                .min(i32::MAX as u128) as i32;
+        }
         let mut pfd = libc::pollfd {
             fd,
             events: libc::POLLIN,
             revents: 0,
         };
-        // SAFETY: `pfd` points to one valid `pollfd` entry.
-        let ready = unsafe { libc::poll(&mut pfd, 1, wait_ms) };
-        if ready < 0 {
+        // SAFETY: pfd points to one valid pollfd.
+        if unsafe { libc::poll(&mut pfd, 1, wait_ms) } < 0 {
             let err = io::Error::last_os_error();
             if err.kind() == io::ErrorKind::Interrupted {
                 continue;
             }
             return Err(err);
         }
-        return Ok(ready > 0 && pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) == 0);
+        if pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        if pfd.revents & libc::POLLIN != 0 {
+            return Ok(PollOutcome::Ready);
+        }
+        // A capped poll can expire before the requested deadline.
     }
 }
 
 #[cfg(unix)]
-fn query_stdio(query: &str, timeout: Duration) -> io::Result<ParsedReplies> {
-    let stdin_fd = libc::STDIN_FILENO;
-    let _guard = RawProbeGuard::enter(stdin_fd)?;
-    {
-        let mut stdout = io::stdout().lock();
-        stdout.write_all(query.as_bytes())?;
-        stdout.flush()?;
-    }
+fn query_fds(
+    input: BorrowedFd<'_>,
+    output: &mut impl Write,
+    query: &str,
+    timeout: Duration,
+) -> io::Result<ParsedReplies> {
+    static PROBE_LOCK: Mutex<()> = Mutex::new(());
+    let _lock = PROBE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let fd = input.as_raw_fd();
+    let _guard = RawProbeGuard::enter(fd)?;
+    output.write_all(query.as_bytes())?;
+    output.flush()?;
 
-    let deadline = Instant::now() + timeout;
+    let deadline = Instant::now().checked_add(timeout);
     let mut parser = ResponseParser::new();
     let mut buf = [0u8; 256];
-    while !parser.replies.done && poll_readable(stdin_fd, deadline)? {
-        // SAFETY: `buf` is valid writable memory of `buf.len()` bytes.
-        let n = unsafe { libc::read(stdin_fd, buf.as_mut_ptr().cast(), buf.len()) };
-        if n <= 0 {
-            break;
+    while !parser.replies.done && poll_readable(fd, deadline)? == PollOutcome::Ready {
+        // SAFETY: input remains open and buf has room for buf.len() bytes.
+        let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+        if n < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err);
+        }
+        if n == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
         }
         parser.feed(&buf[..n as usize]);
     }
     Ok(parser.replies)
 }
 
-#[cfg(not(unix))]
-fn query_stdio(_query: &str, _timeout: Duration) -> io::Result<ParsedReplies> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "stdio terminal probing is only supported on Unix",
-    ))
-}
-
 #[cfg(unix)]
-fn winsize_cell_size() -> Option<CellSize> {
+fn winsize_cell_size(output: BorrowedFd<'_>) -> Option<CellSize> {
     let mut ws = libc::winsize {
         ws_row: 0,
         ws_col: 0,
@@ -772,16 +836,11 @@ fn winsize_cell_size() -> Option<CellSize> {
         ws_ypixel: 0,
     };
     // SAFETY: `TIOCGWINSZ` writes a `libc::winsize` struct to `&mut ws`.
-    let rc = unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut ws) };
+    let rc = unsafe { libc::ioctl(output.as_raw_fd(), libc::TIOCGWINSZ, &mut ws) };
     if rc != 0 || ws.ws_col == 0 || ws.ws_row == 0 || ws.ws_xpixel == 0 || ws.ws_ypixel == 0 {
         return None;
     }
     CellSize::new(ws.ws_xpixel / ws.ws_col, ws.ws_ypixel / ws.ws_row)
-}
-
-#[cfg(not(unix))]
-fn winsize_cell_size() -> Option<CellSize> {
-    None
 }
 
 #[cfg(test)]
@@ -856,6 +915,7 @@ mod tests {
         assert!(!empty_vars.iterm2_hint());
     }
 
+    #[cfg(unix)]
     #[test]
     fn response_parser_extracts_kitty_sixel_cell_size_and_done() {
         let mut parser = ResponseParser::new();
@@ -875,6 +935,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn response_parser_ignores_non_matching_da1_and_error_kitty() {
         let mut parser = ResponseParser::new();
@@ -890,6 +951,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn build_query_omits_disabled_probes_and_wraps_tmux() {
         let minimal = build_query(
@@ -922,5 +984,119 @@ mod tests {
         assert_eq!(profile.cell_size_source, Some(CellSizeSource::IoCtl));
         assert!(profile.graphics.iterm2_hint);
         assert_eq!(profile.status, ProbeStatus::Completed);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod pty_tests {
+    use super::*;
+    use std::{fs::File, io::Read, os::fd::FromRawFd, ptr, thread};
+
+    fn open_pty() -> (File, File) {
+        let (mut master, mut slave) = (-1, -1);
+        // SAFETY: openpty initializes both fds on success. Null selects default PTY settings.
+        let rc = unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        assert_eq!(rc, 0, "{}", io::Error::last_os_error());
+        // SAFETY: each new descriptor is transferred to one owning File.
+        unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) }
+    }
+
+    fn input_modes(slave: &File) -> libc::tcflag_t {
+        let mut attrs = std::mem::MaybeUninit::uninit();
+        // SAFETY: tcgetattr initializes attrs on success for this open PTY.
+        assert_eq!(
+            unsafe { libc::tcgetattr(slave.as_raw_fd(), attrs.as_mut_ptr()) },
+            0
+        );
+        unsafe { attrs.assume_init() }.c_lflag & (libc::ICANON | libc::ECHO)
+    }
+
+    fn probe(mut slave: &File, timeout: Duration) -> ProbeStatus {
+        TerminalEnv::from_vars(TerminalEnvVars::default())
+            .probe_fds(
+                ProbeOptions::default().with_timeout(timeout),
+                slave.as_fd(),
+                &mut slave,
+            )
+            .status
+    }
+
+    fn receive_query(master: &mut File) {
+        let deadline = Instant::now().checked_add(Duration::from_secs(5));
+        let query = build_query(Passthrough::Direct, ProbeOptions::default());
+        for expected in query.bytes() {
+            assert_eq!(
+                poll_readable(master.as_raw_fd(), deadline).unwrap(),
+                PollOutcome::Ready
+            );
+            let mut byte = [0];
+            master.read_exact(&mut byte).unwrap();
+            assert_eq!(byte[0], expected);
+        }
+    }
+
+    #[test]
+    fn concurrent_probes_restore_input_modes() {
+        let (mut master, slave) = open_pty();
+        let initial = input_modes(&slave);
+        assert_eq!(initial, libc::ICANON | libc::ECHO);
+        thread::scope(|scope| {
+            let first = scope.spawn(|| probe(&slave, Duration::from_millis(100)));
+            receive_query(&mut master);
+            let second = scope.spawn(|| probe(&slave, Duration::from_millis(200)));
+            receive_query(&mut master);
+            assert_eq!(first.join().unwrap(), ProbeStatus::TimedOut);
+            assert_eq!(second.join().unwrap(), ProbeStatus::TimedOut);
+        });
+        assert_eq!(input_modes(&slave), initial);
+    }
+
+    #[test]
+    fn redirected_output_skips_query_and_tmux_setup() {
+        let (_master, slave) = open_pty();
+        let initial = input_modes(&slave);
+        let (mut reader, mut writer) = io::pipe().unwrap();
+        let profile = TerminalEnv::from_vars(TerminalEnvVars::default().term_program("tmux"))
+            .probe_fds(
+                ProbeOptions::default().with_enable_tmux_passthrough(true),
+                slave.as_fd(),
+                &mut writer,
+            );
+        assert_eq!(profile.status, ProbeStatus::Unavailable);
+        assert_eq!(profile.tmux_passthrough_applied, None);
+        assert_eq!(input_modes(&slave), initial);
+        drop(writer);
+        assert_eq!(reader.read(&mut [0]).unwrap(), 0);
+    }
+
+    #[test]
+    fn disconnected_master_reports_io_error() {
+        let (mut master, slave) = open_pty();
+        thread::scope(|scope| {
+            let result = scope.spawn(|| probe(&slave, Duration::from_secs(5)));
+            receive_query(&mut master);
+            drop(master);
+            assert_eq!(result.join().unwrap(), ProbeStatus::IoError);
+        });
+    }
+
+    #[test]
+    fn maximum_timeout_accepts_terminal_reply() {
+        let (master, slave) = open_pty();
+        thread::scope(|scope| {
+            let mut master = master;
+            let result = scope.spawn(|| probe(&slave, Duration::MAX));
+            receive_query(&mut master);
+            master.write_all(b"\x1b[0n").unwrap();
+            assert_eq!(result.join().unwrap(), ProbeStatus::Completed);
+        });
     }
 }

@@ -126,17 +126,24 @@ let custom = probe_terminal_with_options(
     ProbeOptions::default()
         .with_timeout(Duration::from_millis(100))
         .with_query_sixel(false)
-        .with_enable_tmux_passthrough(false),
+        .with_enable_tmux_passthrough(true),
 );
 println!("kitty={}", custom.graphics.kitty);
 ```
 
-Probing side effects: on Unix, `probe_terminal` temporarily clears `ICANON` and `ECHO` on stdin
-(restored before returning), writes escape queries to stdout, and consumes stdin bytes arriving
-during the timeout window. When running inside tmux and `enable_tmux_passthrough` is true (the
-default), it runs `tmux set -p allow-passthrough on`. If `CSI 16 t` returns no cell size, it falls
-back to `TIOCGWINSZ` on stdout. On non-Unix platforms or when stdin is not a TTY,
-`profile.status` is `ProbeStatus::Unavailable`.
+Live probing is supported on macOS and Linux. With a redirected stdin or stdout, or on non-Unix
+platforms including Windows, it returns `ProbeStatus::Unavailable` before any terminal or tmux
+changes. Concurrent calls take turns querying the terminal. Each query temporarily clears
+`ICANON` and `ECHO`, writes to stdout, consumes stdin bytes received during the query, and
+restores the original input mode. Start your input reader after probing.
+
+`ProbeStatus::TimedOut` indicates the response deadline expired. Partial replies are available
+in the profile. `ProbeStatus::IoError` indicates an I/O failure or EOF. If the cell-size query
+gets no reply, the probe also checks `TIOCGWINSZ` on stdout.
+
+Pane configuration is opt-in. With `with_enable_tmux_passthrough(true)` inside tmux, the probe
+runs `tmux set -p allow-passthrough on`. The profile's `tmux_passthrough_applied` is
+`Some(true)` on success, `Some(false)` on failure, and `None` when no command was attempted.
 
 To frame escape sequences safely for both direct terminals and tmux passthrough:
 

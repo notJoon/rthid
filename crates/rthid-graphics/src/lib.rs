@@ -45,7 +45,7 @@ struct CachedFrame {
 }
 
 /// Picks an image protocol for the current terminal, or `None` when none is usable. Call in raw
-/// mode before the first frame. It blocks up to 200 ms writing queries to stdout and enables
+/// mode before the first frame. It waits up to 200 ms for query replies and enables
 /// `allow-passthrough` for the pane inside tmux.
 #[must_use]
 pub fn detect() -> Option<Graphics> {

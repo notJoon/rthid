@@ -2,9 +2,11 @@
 
 Draw an RGBA image into a ratatui buffer with Kitty, iTerm2 or Sixel.
 
-Call `detect` before the first frame (preferably after entering raw mode so keystrokes do not
-race the probe). It blocks for up to 200 ms while it writes terminal queries to stdout, enables
-`allow-passthrough` for the pane inside tmux, and returns `None` when no image protocol is usable.
+Call `detect` before the first frame and before starting an input reader. Input that arrives
+during the probe can be consumed even in raw mode. On macOS and Linux, detection requires both
+stdin and stdout to be terminals. It enables `allow-passthrough` for the current tmux pane and
+waits up to 200 ms for query replies. It returns `None` when no protocol is usable or on
+non-Unix platforms, including Windows.
 For custom probe timeouts, flags, or synthetic test profiles, probe via `rthid_term::probe` and
 pass the resulting `TerminalProfile` to `Graphics::from_profile`.
 
@@ -22,6 +24,17 @@ pass the resulting `TerminalProfile` to `Graphics::from_profile`.
 `Graphics` implements `Debug` (without dumping encoded frame payloads) for logging and inspection.
 
 ## Quick start
+
+Add these dependencies to the new project's `Cargo.toml`, adjusting the path to your checkout:
+
+```toml
+[dependencies]
+image = "0.25.10"
+ratatui = "0.30.2"
+rthid-graphics = { path = "../rthid/crates/rthid-graphics" }
+```
+
+Put the following in `src/main.rs` and run `cargo run` in an interactive terminal.
 
 ```no_run
 use std::io;

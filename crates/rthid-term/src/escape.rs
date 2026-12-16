@@ -121,12 +121,6 @@ impl FrameWriter<'_> {
             }
         }
     }
-
-    /// Direct mutable access to the underlying buffer for zero-copy encoders (such as base64)
-    /// whose output never contains `ESC` bytes.
-    pub fn buffer_mut(&mut self) -> &mut String {
-        self.out
-    }
 }
 
 impl fmt::Write for FrameWriter<'_> {

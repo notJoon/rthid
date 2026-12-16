@@ -45,7 +45,7 @@ impl Frame {
                 spec.size.width,
                 spec.size.height,
             );
-            base64_simd::STANDARD.encode_append(&png, frame.buffer_mut());
+            frame.push_str(&base64_simd::STANDARD.encode_to_string(&png));
             frame.push_char('\x07');
         });
         Ok(Self {
