@@ -42,13 +42,10 @@ impl CellSize {
     /// Creates a cell size, returning `None` if either axis is zero.
     #[must_use]
     pub const fn new(width: u16, height: u16) -> Option<Self> {
-        let Some(width) = NonZeroU16::new(width) else {
-            return None;
-        };
-        let Some(height) = NonZeroU16::new(height) else {
-            return None;
-        };
-        Some(Self { width, height })
+        match (NonZeroU16::new(width), NonZeroU16::new(height)) {
+            (Some(width), Some(height)) => Some(Self { width, height }),
+            _ => None,
+        }
     }
 
     /// Cell width in pixels (or logical points where the terminal reports points).
@@ -196,42 +193,11 @@ impl TerminalEnv {
     /// non-empty `KONSOLE_VERSION` > [`TerminalKind::Other`].
     #[must_use]
     pub fn from_vars(vars: TerminalEnvVars<'_>) -> Self {
-        let is_tmux = vars.tmux.is_some_and(|s| !s.is_empty())
-            || vars.term_program == Some("tmux")
-            || vars.term.is_some_and(|s| s.starts_with("tmux"));
-        let is_wezterm = vars.wezterm_executable.is_some_and(|s| !s.is_empty());
-        let is_konsole = vars.konsole_version.is_some_and(|s| !s.is_empty());
-        let kind = match (vars.term_program, vars.lc_terminal) {
-            (Some("Apple_Terminal"), _) => TerminalKind::AppleTerminal,
-            (Some("iTerm.app"), _) | (_, Some("iTerm2")) => TerminalKind::Iterm2,
-            _ if is_wezterm => TerminalKind::WezTerm,
-            _ if is_konsole => TerminalKind::Konsole,
-            _ => TerminalKind::Other,
-        };
-        let iterm2_hint = kind == TerminalKind::Iterm2
-            || is_wezterm
-            || is_konsole
-            || vars.iterm_session_id.is_some_and(|s| !s.is_empty())
-            || vars.term_program.is_some_and(|p| {
-                p.contains("iTerm")
-                    || p.contains("WezTerm")
-                    || p.contains("mintty")
-                    || p.contains("vscode")
-                    || p.contains("Tabby")
-                    || p.contains("Hyper")
-                    || p.contains("rio")
-                    || p.contains("Bobcat")
-                    || p.contains("WarpTerminal")
-            })
-            || vars.lc_terminal.is_some_and(|t| t.contains("iTerm"));
+        let kind = classify_kind(vars);
         Self {
             kind,
-            passthrough: if is_tmux {
-                Passthrough::Tmux
-            } else {
-                Passthrough::Direct
-            },
-            iterm2_hint,
+            passthrough: detect_passthrough(vars),
+            iterm2_hint: has_iterm2_hint(vars, kind),
         }
     }
 
@@ -273,23 +239,15 @@ impl TerminalEnv {
         }
         let query = build_query(self.passthrough, options);
         let (parsed, status) = match query_stdio(&query, options.timeout) {
-            Ok(replies) => {
-                let status = if replies.done {
-                    ProbeStatus::Completed
-                } else {
-                    ProbeStatus::TimedOut
-                };
-                (replies, status)
-            }
+            Ok(replies) if replies.done => (replies, ProbeStatus::Completed),
+            Ok(replies) => (replies, ProbeStatus::TimedOut),
             Err(_) => (ParsedReplies::default(), ProbeStatus::Unavailable),
         };
-        let (cell_size, cell_size_source) = match parsed.cell_size {
-            Some(size) => (Some(size), Some(CellSizeSource::TerminalQuery)),
-            None => match winsize_cell_size() {
-                Some(size) => (Some(size), Some(CellSizeSource::IoCtl)),
-                None => (None, None),
-            },
-        };
+        let (cell_size, cell_size_source) = parsed
+            .cell_size
+            .map(|size| (size, CellSizeSource::TerminalQuery))
+            .or_else(|| winsize_cell_size().map(|size| (size, CellSizeSource::IoCtl)))
+            .unzip();
         TerminalProfile {
             env: self,
             cell_size,
@@ -499,6 +457,64 @@ pub fn probe_terminal_with_options(options: ProbeOptions) -> TerminalProfile {
     TerminalEnv::from_env().probe(options)
 }
 
+/// `TERM_PROGRAM` substrings that indicate iTerm2 inline image protocol support.
+const ITERM2_TERM_PROGRAMS: &[&str] = &[
+    "iTerm",
+    "WezTerm",
+    "mintty",
+    "vscode",
+    "Tabby",
+    "Hyper",
+    "rio",
+    "Bobcat",
+    "WarpTerminal",
+];
+
+fn is_present(value: Option<&str>) -> bool {
+    value.is_some_and(|s| !s.is_empty())
+}
+
+fn classify_kind(vars: TerminalEnvVars<'_>) -> TerminalKind {
+    if vars.term_program == Some("Apple_Terminal") {
+        TerminalKind::AppleTerminal
+    } else if vars.term_program == Some("iTerm.app") || vars.lc_terminal == Some("iTerm2") {
+        TerminalKind::Iterm2
+    } else if is_present(vars.wezterm_executable) {
+        TerminalKind::WezTerm
+    } else if is_present(vars.konsole_version) {
+        TerminalKind::Konsole
+    } else {
+        TerminalKind::Other
+    }
+}
+
+fn detect_passthrough(vars: TerminalEnvVars<'_>) -> Passthrough {
+    let is_tmux = is_present(vars.tmux)
+        || vars.term_program == Some("tmux")
+        || vars.term.is_some_and(|term| term.starts_with("tmux"));
+    if is_tmux {
+        Passthrough::Tmux
+    } else {
+        Passthrough::Direct
+    }
+}
+
+fn has_iterm2_hint(vars: TerminalEnvVars<'_>, kind: TerminalKind) -> bool {
+    match kind {
+        TerminalKind::AppleTerminal => false,
+        TerminalKind::Iterm2 | TerminalKind::WezTerm | TerminalKind::Konsole => true,
+        TerminalKind::Other => {
+            is_present(vars.iterm_session_id)
+                || vars.term_program.is_some_and(|program| {
+                    ITERM2_TERM_PROGRAMS
+                        .iter()
+                        .any(|needle| program.contains(needle))
+                })
+                || vars.lc_terminal.is_some_and(|term| term.contains("iTerm"))
+        }
+    }
+}
+
 fn enable_tmux_passthrough() {
     let _ = Command::new("tmux")
         .args(["set", "-p", "allow-passthrough", "on"])
@@ -560,106 +576,98 @@ impl ResponseParser {
 
     fn feed(&mut self, bytes: &[u8]) {
         for &byte in bytes {
-            let ch = char::from(byte);
-            match self.state {
-                ParseState::Ground => {
-                    if byte == 0x1b {
-                        self.state = ParseState::Esc;
-                    }
-                }
-                ParseState::Esc => match byte {
-                    b'[' => {
-                        self.buf.clear();
-                        self.state = ParseState::Csi;
-                    }
-                    b'_' => {
-                        self.buf.clear();
-                        self.state = ParseState::Apc;
-                    }
-                    0x1b => {}
-                    _ => self.state = ParseState::Ground,
-                },
-                ParseState::Csi => {
-                    if (0x40..=0x7E).contains(&byte) {
-                        self.handle_csi(ch);
-                        self.buf.clear();
-                        self.state = ParseState::Ground;
-                    } else if byte == 0x1b {
-                        self.buf.clear();
-                        self.state = ParseState::Esc;
-                    } else if self.buf.len() < 128 {
-                        self.buf.push(ch);
-                    }
-                }
-                ParseState::Apc => {
-                    if byte == 0x1b {
-                        self.state = ParseState::ApcEsc;
-                    } else if byte == 0x07 {
-                        self.handle_apc();
-                        self.buf.clear();
-                        self.state = ParseState::Ground;
-                    } else if self.buf.len() < 128 {
-                        self.buf.push(ch);
-                    }
-                }
-                ParseState::ApcEsc => {
-                    if byte == b'\\' {
-                        self.handle_apc();
-                        self.buf.clear();
-                        self.state = ParseState::Ground;
-                    } else {
-                        self.buf.clear();
-                        self.state = if byte == b'[' {
-                            ParseState::Csi
-                        } else if byte == b'_' {
-                            ParseState::Apc
-                        } else {
-                            ParseState::Ground
-                        };
-                    }
-                }
-            }
+            self.step(byte);
         }
     }
 
-    fn handle_csi(&mut self, final_byte: char) {
+    fn step(&mut self, byte: u8) {
+        match (self.state, byte) {
+            (ParseState::Ground, 0x1b) => self.state = ParseState::Esc,
+            (ParseState::Ground, _) => {}
+
+            (ParseState::Esc, b'[') => self.enter(ParseState::Csi),
+            (ParseState::Esc, b'_') => self.enter(ParseState::Apc),
+            (ParseState::Esc, 0x1b) => {}
+            (ParseState::Esc, _) => self.state = ParseState::Ground,
+
+            (ParseState::Csi, 0x40..=0x7E) => {
+                self.apply_csi(char::from(byte));
+                self.enter(ParseState::Ground);
+            }
+            (ParseState::Csi, 0x1b) => self.enter(ParseState::Esc),
+            (ParseState::Csi, _) => self.push_buf(byte),
+
+            (ParseState::Apc, 0x1b) => self.state = ParseState::ApcEsc,
+            (ParseState::Apc, 0x07) => {
+                self.apply_apc();
+                self.enter(ParseState::Ground);
+            }
+            (ParseState::Apc, _) => self.push_buf(byte),
+
+            (ParseState::ApcEsc, b'\\') => {
+                self.apply_apc();
+                self.enter(ParseState::Ground);
+            }
+            (ParseState::ApcEsc, b'[') => self.enter(ParseState::Csi),
+            (ParseState::ApcEsc, b'_') => self.enter(ParseState::Apc),
+            (ParseState::ApcEsc, 0x1b) => self.enter(ParseState::Esc),
+            (ParseState::ApcEsc, _) => self.enter(ParseState::Ground),
+        }
+    }
+
+    fn enter(&mut self, state: ParseState) {
+        self.buf.clear();
+        self.state = state;
+    }
+
+    fn push_buf(&mut self, byte: u8) {
+        if self.buf.len() < 128 {
+            self.buf.push(char::from(byte));
+        }
+    }
+
+    fn apply_csi(&mut self, final_byte: char) {
         match final_byte {
             // Device Status Report: `ESC [ 0 n` or `ESC [ 3 n`
-            'n' if matches!(self.buf.as_str(), "0" | "3") => {
-                self.replies.done = true;
-            }
+            'n' if matches!(self.buf.as_str(), "0" | "3") => self.replies.done = true,
             // Primary Device Attributes: `ESC [ ? ... ; 4 ; ... c`
-            'c' => {
-                if let Some(params) = self.buf.strip_prefix('?')
-                    && params.split(';').any(|param| param == "4")
-                {
-                    self.replies.sixel = true;
-                }
-            }
+            'c' if is_sixel_da1(&self.buf) => self.replies.sixel = true,
             // Cell size report: `ESC [ 6 ; <height> ; <width> t`
             't' => {
-                let mut parts = self.buf.split(';');
-                if parts.next() == Some("6")
-                    && let (Some(h), Some(w), None) = (parts.next(), parts.next(), parts.next())
-                    && let (Ok(h), Ok(w)) = (h.parse::<u16>(), w.parse::<u16>())
-                {
-                    self.replies.cell_size = CellSize::new(w, h);
+                if let Some(size) = parse_csi_cell_size(&self.buf) {
+                    self.replies.cell_size = Some(size);
                 }
             }
             _ => {}
         }
     }
 
-    fn handle_apc(&mut self) {
-        // Kitty query response: `Gi=31;OK`
-        if let Some(rest) = self.buf.strip_prefix('G')
-            && let Some((params, status)) = rest.split_once(';')
-            && status == "OK"
-            && params.split(',').any(|p| p == "i=31")
-        {
+    fn apply_apc(&mut self) {
+        if is_kitty_ok(&self.buf) {
             self.replies.kitty = true;
         }
     }
+}
+
+fn is_sixel_da1(buf: &str) -> bool {
+    buf.strip_prefix('?')
+        .is_some_and(|params| params.split(';').any(|param| param == "4"))
+}
+
+fn parse_csi_cell_size(buf: &str) -> Option<CellSize> {
+    let mut parts = buf.split(';');
+    let ("6", Some(h), Some(w), None) = (parts.next()?, parts.next(), parts.next(), parts.next())
+    else {
+        return None;
+    };
+    CellSize::new(w.parse().ok()?, h.parse().ok()?)
+}
+
+fn is_kitty_ok(buf: &str) -> bool {
+    // Kitty query response: `Gi=31;OK`
+    buf.strip_prefix('G')
+        .and_then(|rest| rest.split_once(';'))
+        .is_some_and(|(params, status)| status == "OK" && params.split(',').any(|p| p == "i=31"))
 }
 
 #[cfg(unix)]
@@ -699,25 +707,14 @@ impl Drop for RawProbeGuard {
 }
 
 #[cfg(unix)]
-fn query_stdio(query: &str, timeout: Duration) -> io::Result<ParsedReplies> {
-    let stdin_fd = libc::STDIN_FILENO;
-    let _guard = RawProbeGuard::enter(stdin_fd)?;
-    {
-        let mut stdout = io::stdout().lock();
-        stdout.write_all(query.as_bytes())?;
-        stdout.flush()?;
-    }
-
-    let deadline = Instant::now() + timeout;
-    let mut parser = ResponseParser::new();
-    let mut buf = [0u8; 256];
-    while !parser.replies.done {
+fn poll_readable(fd: libc::c_int, deadline: Instant) -> io::Result<bool> {
+    loop {
         let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-            break;
+            return Ok(false);
         };
         let wait_ms = remaining.as_millis().min(i32::MAX as u128) as libc::c_int;
         let mut pfd = libc::pollfd {
-            fd: stdin_fd,
+            fd,
             events: libc::POLLIN,
             revents: 0,
         };
@@ -730,12 +727,24 @@ fn query_stdio(query: &str, timeout: Duration) -> io::Result<ParsedReplies> {
             }
             return Err(err);
         }
-        if ready == 0 {
-            break;
-        }
-        if pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
-            break;
-        }
+        return Ok(ready > 0 && pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) == 0);
+    }
+}
+
+#[cfg(unix)]
+fn query_stdio(query: &str, timeout: Duration) -> io::Result<ParsedReplies> {
+    let stdin_fd = libc::STDIN_FILENO;
+    let _guard = RawProbeGuard::enter(stdin_fd)?;
+    {
+        let mut stdout = io::stdout().lock();
+        stdout.write_all(query.as_bytes())?;
+        stdout.flush()?;
+    }
+
+    let deadline = Instant::now() + timeout;
+    let mut parser = ResponseParser::new();
+    let mut buf = [0u8; 256];
+    while !parser.replies.done && poll_readable(stdin_fd, deadline)? {
         // SAFETY: `buf` is valid writable memory of `buf.len()` bytes.
         let n = unsafe { libc::read(stdin_fd, buf.as_mut_ptr().cast(), buf.len()) };
         if n <= 0 {
@@ -794,10 +803,12 @@ mod tests {
             TerminalEnvVars::default()
                 .term("xterm-256color")
                 .term_program("Apple_Terminal")
-                .lc_terminal("iTerm2"),
+                .lc_terminal("iTerm2")
+                .iterm_session_id("w0t0p0"),
         );
         assert_eq!(apple.kind(), TerminalKind::AppleTerminal);
         assert!(!apple.passthrough().is_tmux());
+        assert!(!apple.iterm2_hint());
 
         let iterm_tmux = TerminalEnv::from_vars(
             TerminalEnvVars::default()
@@ -828,9 +839,21 @@ mod tests {
         assert_eq!(konsole.kind(), TerminalKind::Konsole);
         assert!(konsole.iterm2_hint());
 
-        let other = TerminalEnv::from_vars(TerminalEnvVars::default().term("xterm-kitty"));
-        assert_eq!(other.kind(), TerminalKind::Other);
-        assert!(!other.iterm2_hint());
+        let vscode = TerminalEnv::from_vars(TerminalEnvVars::default().term_program("vscode"));
+        assert_eq!(vscode.kind(), TerminalKind::Other);
+        assert!(vscode.iterm2_hint());
+
+        let empty_vars = TerminalEnv::from_vars(
+            TerminalEnvVars::default()
+                .term("xterm-kitty")
+                .tmux("")
+                .wezterm_executable("")
+                .konsole_version("")
+                .iterm_session_id(""),
+        );
+        assert_eq!(empty_vars.kind(), TerminalKind::Other);
+        assert!(!empty_vars.passthrough().is_tmux());
+        assert!(!empty_vars.iterm2_hint());
     }
 
     #[test]

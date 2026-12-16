@@ -103,17 +103,13 @@ impl ProtocolKind {
             TerminalKind::Iterm2 | TerminalKind::WezTerm | TerminalKind::Konsole => {
                 Some(Self::Iterm2)
             }
-            _ => {
-                if profile.graphics.kitty {
-                    Some(Self::Kitty)
-                } else if profile.graphics.sixel {
-                    Some(Self::Sixel)
-                } else if profile.graphics.iterm2_hint {
-                    Some(Self::Iterm2)
-                } else {
-                    None
-                }
-            }
+            _ => [
+                (profile.graphics.kitty, Self::Kitty),
+                (profile.graphics.sixel, Self::Sixel),
+                (profile.graphics.iterm2_hint, Self::Iterm2),
+            ]
+            .into_iter()
+            .find_map(|(supported, kind)| supported.then_some(kind)),
         }
     }
 }
@@ -213,20 +209,16 @@ pub(crate) fn write_clear_area(frame: &mut FrameWriter<'_>, width: u16, height: 
 
 /// Writes an overlay payload into the top-left cell of `area` and skips the remaining cells.
 pub(crate) fn stamp_overlay(payload: &str, area: Rect, buf: &mut Buffer) {
-    if area.is_empty() {
+    let mut positions = area.positions();
+    let Some(origin) = positions.next() else {
         return;
-    }
-    if let Some(cell) = buf.cell_mut((area.x, area.y)) {
+    };
+    if let Some(cell) = buf.cell_mut(origin) {
         cell.set_symbol(payload).set_diff_option(UNIT_WIDTH);
     }
-    for y in area.top()..area.bottom() {
-        for x in area.left()..area.right() {
-            if x == area.left() && y == area.top() {
-                continue;
-            }
-            if let Some(cell) = buf.cell_mut((x, y)) {
-                cell.set_diff_option(CellDiffOption::Skip);
-            }
+    for pos in positions {
+        if let Some(cell) = buf.cell_mut(pos) {
+            cell.set_diff_option(CellDiffOption::Skip);
         }
     }
 }

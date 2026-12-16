@@ -21,7 +21,7 @@ use rthid_term::{
     probe::{CellSize, TerminalEnv, TerminalProfile},
 };
 
-use crate::protocol::{EncodedFrame, PlacementMode, ProtocolKind, SurfaceSpec};
+use crate::protocol::{EncodeError, EncodedFrame, PlacementMode, ProtocolKind, SurfaceSpec};
 
 /// Image renderer for one detected protocol. Keep one per process, since all instances share
 /// a pinned Kitty image id, and drop it before leaving the alternate screen.
@@ -171,6 +171,44 @@ impl Graphics {
         self.placement = placement;
     }
 
+    fn encode_if_needed(
+        &mut self,
+        key: u64,
+        target: Rect,
+        image: &RgbaImage,
+    ) -> Result<bool, EncodeError> {
+        let size = target.as_size();
+        // A move changes only placement. Including x or y here would re-encode the same pixels.
+        if self
+            .cache
+            .as_ref()
+            .is_some_and(|c| c.key == key && c.size == size)
+        {
+            return Ok(true);
+        }
+        let previous = self
+            .cache
+            .take()
+            .filter(|cache| cache.size == size)
+            .and_then(|cache| cache.frame.into_sixel());
+        let fitted = fit::fit_opaque(image, target, self.cell);
+        if fitted.is_empty() {
+            return Ok(false);
+        }
+        let spec = SurfaceSpec {
+            size,
+            cell: self.cell,
+            passthrough: self.passthrough,
+        };
+        let frame = EncodedFrame::encode(self.kind, fitted, spec, previous)?;
+        self.cache = Some(CachedFrame { key, size, frame });
+        #[cfg(test)]
+        {
+            self.builds += 1;
+        }
+        Ok(true)
+    }
+
     /// Draws `image` centered and fitted in `target`, ignoring source alpha. Returns false when
     /// nothing was placed or encoding failed (see [`Self::error`]). `key` must change whenever
     /// the pixels change.
@@ -179,47 +217,25 @@ impl Graphics {
             self.hide(buf);
             return false;
         }
-        // A move changes only placement. Including x or y here would re-encode the same pixels.
-        if !self
-            .cache
-            .as_ref()
-            .is_some_and(|c| c.key == key && c.size == target.as_size())
-        {
-            let size = target.as_size();
-            let previous = self
-                .cache
-                .take()
-                .filter(|cache| cache.size == size)
-                .and_then(|cache| cache.frame.into_sixel());
-            self.error = None;
-            let fitted = fit::fit_opaque(image, target, self.cell);
-            if fitted.is_empty() {
-                self.hide(buf);
-                return false;
-            }
-            let spec = SurfaceSpec {
-                size,
-                cell: self.cell,
-                passthrough: self.passthrough,
-            };
-            let frame = match EncodedFrame::encode(self.kind, fitted, spec, previous) {
-                Ok(frame) => frame,
-                Err(error) => {
-                    self.hide(buf);
-                    self.error = Some(error.to_string());
-                    return false;
+        match self.encode_if_needed(key, target, image) {
+            Ok(true) => {
+                self.error = None;
+                self.repaint_previous(Some(target), buf);
+                if let Some(cached) = self.cache.as_mut() {
+                    cached.frame.render(target, buf);
                 }
-            };
-            self.cache = Some(CachedFrame { key, size, frame });
-            #[cfg(test)]
-            {
-                self.builds += 1;
+                true
+            }
+            Ok(false) => {
+                self.hide(buf);
+                false
+            }
+            Err(error) => {
+                self.hide(buf);
+                self.error = Some(error.to_string());
+                false
             }
         }
-        self.repaint_previous(Some(target), buf);
-        let cached = self.cache.as_mut().expect("nonempty image has a frame");
-        cached.frame.render(target, buf);
-        true
     }
 
     /// Call on every frame without [`Self::show`] so a previous iTerm2 or Sixel image is erased.

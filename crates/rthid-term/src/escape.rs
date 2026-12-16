@@ -110,11 +110,13 @@ impl FrameWriter<'_> {
         match self.passthrough {
             Passthrough::Direct => self.out.push_str(raw),
             Passthrough::Tmux => {
-                for (i, part) in raw.split('\x1b').enumerate() {
-                    if i > 0 {
+                let mut parts = raw.split('\x1b');
+                if let Some(first) = parts.next() {
+                    self.out.push_str(first);
+                    for part in parts {
                         self.out.push_str("\x1b\x1b");
+                        self.out.push_str(part);
                     }
-                    self.out.push_str(part);
                 }
             }
         }
