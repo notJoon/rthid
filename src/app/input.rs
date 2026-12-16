@@ -267,9 +267,7 @@ impl App {
                 PreviewKey::ToggleOriginal => self.view.toggle_dithered(),
                 PreviewKey::ToggleMass => self.view.toggle_mass(),
                 PreviewKey::ToggleLife => self.preview.life.toggle(),
-                PreviewKey::ToggleMinimap => {
-                    self.view.viewport.hide_minimap = !self.view.viewport.hide_minimap;
-                }
+                PreviewKey::ToggleMinimap => self.view.viewport.toggle_minimap(geometry),
                 PreviewKey::ToggleMinimapMass => {
                     self.view.mass_minimap = !self.view.mass_minimap;
                 }

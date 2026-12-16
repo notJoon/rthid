@@ -354,8 +354,9 @@ pub(crate) fn geometry(
     } else {
         Rect::new(area.x, area.y, cw, ch)
     };
-    let minimap = viewport
-        .minimap(w, h, area, cell_aspect)
+    let minimap = (!viewport.hide_minimap)
+        .then(|| viewport.minimap_bounds(w, h, area, cell_aspect))
+        .flatten()
         .map(|(frame, map)| Minimap {
             frame,
             map,
@@ -403,14 +404,19 @@ impl Viewport {
         });
     }
 
-    /// Minimap border and fitted map, absent when hidden, unnecessary or too small.
-    pub(crate) fn minimap(
-        &self,
-        w: u32,
-        h: u32,
-        area: Rect,
-        cell_aspect: f64,
-    ) -> Option<(Rect, Rect)> {
+    /// Flips minimap visibility; ignored while no minimap can show (Fit, no overflow, too small).
+    pub fn toggle_minimap(&mut self, geometry: &PreviewGeometry) {
+        let (w, h) = geometry.grid;
+        if self
+            .minimap_bounds(w, h, geometry.area, geometry.cell_aspect)
+            .is_some()
+        {
+            self.hide_minimap = !self.hide_minimap;
+        }
+    }
+
+    /// Minimap border and fitted map, absent when unnecessary or too small.
+    fn minimap_bounds(&self, w: u32, h: u32, area: Rect, cell_aspect: f64) -> Option<(Rect, Rect)> {
         let fw = (area.width / 3).min(18);
         let frame = Rect::new(area.right() - fw, area.y, fw, (area.height / 3).min(10));
         let inner = Block::bordered().inner(frame);
@@ -419,7 +425,6 @@ impl Viewport {
             || h == 0
             || self.zoom == Zoom::Fit
             || (w <= vw && h <= vh)
-            || self.hide_minimap
             || inner.width < 3
             || inner.height < 3
         {
@@ -518,16 +523,18 @@ impl Viewport {
         };
         let (w, h) = geometry.grid;
         let (vw, vh) = geometry.visible;
-        let center = |cell: u16, cells: u16, dots: u32| {
-            ((u64::from(cell) * 2 + 1) * u64::from(dots) / (u64::from(cells) * 2)) as i64
+        // Spreads map cells over [0, dots], so the end cells reach the grid edges and each
+        // interior target stays inside its clicked cell. A one-cell axis has no position to pick.
+        let delta = |cell: u16, cells: u16, dots: u32, visible: u32, origin: u32| {
+            if cells == 1 {
+                return 0;
+            }
+            let center = (u64::from(cell) * u64::from(dots) / u64::from(cells - 1)) as i64;
+            center - i64::from(visible / 2) - i64::from(origin)
         };
         self.pan(
-            center(point.0 - map.x, map.width, w)
-                - i64::from(vw / 2)
-                - i64::from(geometry.origin.0),
-            center(point.1 - map.y, map.height, h)
-                - i64::from(vh / 2)
-                - i64::from(geometry.origin.1),
+            delta(point.0 - map.x, map.width, w, vw, geometry.origin.0),
+            delta(point.1 - map.y, map.height, h, vh, geometry.origin.1),
             geometry,
         );
     }
@@ -757,6 +764,26 @@ mod tests {
     }
 
     #[test]
+    fn minimap_corner_clicks_reach_grid_edges() {
+        let mut viewport = Viewport {
+            zoom: Zoom::In(4),
+            ..Default::default()
+        };
+        let area = Rect::new(2, 3, 60, 30);
+        let grid = (1000, 1000);
+        let g = geometry(&viewport, grid, area, CELL_ASPECT);
+        let map = g.minimap.unwrap().map;
+        viewport.center_on_minimap((map.right() - 1, map.bottom() - 1), &g);
+        assert_eq!(
+            (viewport.x, viewport.y),
+            (grid.0 - g.visible.0, grid.1 - g.visible.1)
+        );
+        let g = geometry(&viewport, grid, area, CELL_ASPECT);
+        viewport.center_on_minimap((map.x, map.y), &g);
+        assert_eq!((viewport.x, viewport.y), (0, 0));
+    }
+
+    #[test]
     fn minimap_requires_overflow_space_and_user_visibility() {
         let area = Rect::new(2, 3, 48, 18);
         for zoom in STEPS {
@@ -801,9 +828,29 @@ mod tests {
             ..Viewport::default()
         };
         assert_eq!(
-            viewport.minimap(480, 120, area, CELL_ASPECT),
+            viewport.minimap_bounds(480, 120, area, CELL_ASPECT),
             Some((Rect::new(34, 3, 16, 3), Rect::new(35, 4, 14, 1)))
         );
+    }
+
+    #[test]
+    fn minimap_click_keeps_one_cell_axis_in_place() {
+        let area = Rect::new(2, 3, 48, 18);
+        let grid = (480, 120);
+        for y in [0, 120] {
+            let mut viewport = Viewport {
+                zoom: Zoom::In(1),
+                y,
+                ..Viewport::default()
+            };
+            let g = geometry(&viewport, grid, area, CELL_ASPECT);
+            let map = g.minimap.unwrap().map;
+            assert_eq!(map.height, 1);
+            assert!(g.visible.1 < grid.1);
+            viewport.center_on_minimap((map.right() - 1, map.y), &g);
+            assert_eq!(viewport.x, grid.0 - g.visible.0);
+            assert_eq!(viewport.y, g.origin.1);
+        }
     }
 
     #[test]
