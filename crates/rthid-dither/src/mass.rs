@@ -429,28 +429,27 @@ impl MassStudy {
 
 /// Maps 1:1 tone `indices` in `0..=3` directly into an opaque RGBA byte buffer.
 ///
-/// # Compiler optimization notes
+/// # Optimization notes
 ///
-/// 1. **Power-of-two LUT bitmasking (`i & 3`):** `MassStudy::indices` is stored as `Vec<u8>`, so
-///    across a struct field load LLVM only knows `i in 0..=255`, not the `0..=3` domain invariant.
-///    Because panicking inside a loop is an observable side effect, an unmasked lookup forces a
-///    per-pixel bounds branch and blocks auto-vectorization:
+/// - Each index is masked with `i & 3` before the lookup. `MassStudy::indices` is a `Vec<u8>`,
+///   so LLVM only knows that an index lies in `0..=255`, not that it is always in `0..=3`.
+///   Without the mask every pixel needs a bounds check, and the possible panic keeps the loop
+///   from being vectorized. The mask proves the index is in range and removes the check.
 ///
-///    ```text
-///    // Naive: emits `cmp i, #4; b.hs panic_bounds_check` per pixel -> scalar loop only
-///    indices.iter().map(|&i| colors[usize::from(i)]).collect()
+///   ```text
+///   // Unmasked: `cmp i, #4; b.hs panic_bounds_check` for every pixel, scalar loop only
+///   indices.iter().map(|&i| colors[usize::from(i)]).collect()
 ///
-///    // Masked: `usize::from(i & 3)` is provably in `0..=3` -> 0 bounds checks, vectorizable
-///    slot.write(colors[usize::from(i & 3)]);
-///    ```
+///   // Masked: no bounds check, vectorizable
+///   slot.write(colors[usize::from(i & 3)]);
+///   ```
 ///
-/// 2. **SIMD register LUT + interleaved store (`aarch64` NEON):** Four RGB entries fit inside a
-///    16-byte register. Three `vqtbl1q_u8` instructions translate 16 tone indices in parallel, and
-///    `vst4q_u8` interleaves `(R, G, B, 255)` into 64 output bytes (16 RGBA pixels) per iteration.
-///
-/// 3. **Direct uninitialized writes (`spare_capacity_mut`):** Writing straight into uninitialized
-///    `Vec<[u8; 4]>` capacity avoids zero-initializing the output buffer before overwriting it,
-///    and `Vec::into_flattened` reinterprets `Vec<[u8; 4]>` as `Vec<u8>` at zero cost.
+/// - On `aarch64` with NEON, the four palette values of one channel fit in a single 16 byte
+///   register. Three `vqtbl1q_u8` lookups translate 16 tone indices at once, and `vst4q_u8`
+///   interleaves `(R, G, B, 255)` into 64 output bytes, which is 16 RGBA pixels per iteration.
+/// - Pixels are written straight into the spare capacity of a `Vec<[u8; 4]>`, so the buffer is
+///   never zeroed before it is overwritten. `Vec::into_flattened` then turns it into a `Vec<u8>`
+///   without copying.
 fn paint_unscaled(indices: &[u8], colors: &[[u8; 4]; 4]) -> Vec<u8> {
     let n = indices.len();
     let mut rgba = Vec::<[u8; 4]>::with_capacity(n);
@@ -533,14 +532,16 @@ fn scaled_runs(src: usize, dst: usize) -> impl Iterator<Item = (usize, usize)> {
 /// Adjacent runs whose source columns share the same tone index in `row` are merged into a single
 /// contiguous fill so flat posterized regions write contiguous `[u8; 4]` blocks.
 ///
-/// # Compiler optimization notes
+/// # Optimization notes
 ///
-/// - Once `(sx, count)` is stored in `x_runs: &[(usize, usize)]`, LLVM loses the link between
-///   `sx` and `row.len()`, so safe `row[sx]` checks bounds on every column. Similarly, pushing via
-///   `rgba.extend(repeat_n(...))` checks `Vec` capacity on every run even when `with_capacity`
-///   reserved the exact frame size.
-/// - Filling a pre-sliced `&mut [MaybeUninit<[u8; 4]>]` directly with `get_unchecked_mut(..).fill`
-///   lowers straight to wide SIMD stores / `memset_pattern4` with no capacity or bounds branches.
+/// - The runs arrive as a plain `&[(usize, usize)]`, so LLVM cannot see that each `sx` is less
+///   than `row.len()`. A safe `row[sx]` would check bounds on every column, so the loop reads
+///   with `get_unchecked` instead.
+/// - Pushing with `rgba.extend(repeat_n(...))` would check the `Vec` capacity on every run, even
+///   though `with_capacity` already reserved the whole frame. Filling a slice of
+///   `MaybeUninit<[u8; 4]>` that was cut to size beforehand, with `get_unchecked_mut(..).fill`,
+///   has neither capacity nor bounds checks and compiles to wide SIMD stores or a call to
+///   `memset_pattern4`.
 ///
 /// Requires every `(sx, _)` in `x_runs` to satisfy `sx < row.len()` and the counts in `x_runs` to
 /// sum to `out_row.len()`.
@@ -780,39 +781,39 @@ fn analysis_dimensions(w: usize, h: usize) -> (usize, usize) {
 /// without allocating or blurring an ink buffer. Otherwise maps each pixel's contrast (`y - lo`
 /// when `invert` is `true`, `hi - y` when `false`) over `hi - lo`, weighted by `alpha / 255`.
 ///
-/// # Compiler optimization notes
+/// # Optimization notes
 ///
-/// `extract_ink` runs at full source resolution `w * h` before downsampling, so its two passes
-/// must auto-vectorize cleanly:
+/// This function runs over every source pixel before any downsampling, so both of its passes
+/// need to vectorize.
 ///
-/// 1. **Integer `min`/`max` reductions are associative; float ones are not:** IEEE-754 `f32::min`
-///    and `f32::max` depend on evaluation order for `NaN` and `-0.0`, so LLVM cannot vectorize a
-///    float `fold` without `-ffast-math`. Scaling Rec. 601 luma to exact integers
-///    `299 R + 587 G + 114 B` in `0..=255_000` makes `u32::min`/`u32::max` associative (unlocking
-///    SIMD `umin`/`umax`) and algebraically cancels `/ 255.0` from `(hi - y) / (hi - lo)`.
-///    Replacing `.filter(|p| p[3] > 0)` with branchless identity sentinels (`u32::MAX` for `lo`,
-///    `0` for `hi`) converts control flow into vector selects.
+/// - Luma is the exact integer `299 R + 587 G + 114 B`, which lies in `0..=255_000`. Integer
+///   `min` and `max` are associative, so LLVM can vectorize the range scan with `umin` and
+///   `umax`. A fold over `f32::min` and `f32::max` cannot be vectorized without fast math,
+///   because its result for `NaN` and `-0.0` depends on the evaluation order. The integer scale
+///   also cancels the `/ 255.0` that a normalized luma would need in `(hi - y) / (hi - lo)`.
+/// - Transparent pixels are skipped with neutral values instead of a `filter`. They feed
+///   `u32::MAX` into `lo` and `0` into `hi`, which turns the branch into vector selects.
+/// - The second pass multiplies by a reciprocal computed once before the loop. Rust never
+///   rewrites `x / d` into `x * (1.0 / d)` by itself, because the two results can differ by up to
+///   one ULP. An `fdiv` inside an `else` branch also stops LLVM's `SimplifyCFG` from turning the
+///   branch into a `select`.
 ///
-/// 2. **Hoisting IEEE-754 divisions and keeping Pass 2 branchless:** Rust never rewrites `x / d`
-///    into `x * (1.0 / d)` automatically because IEEE-754 reciprocal multiplication can differ by
-///    0.5–1 ULP. Furthermore, when an `else` branch contains expensive `fdiv` instructions, LLVM's
-///    `SimplifyCFG` refuses to speculate them into a branchless `select`:
+///   ```text
+///   // Naive: scalar fdivs and a conditional branch for each pixel, no SIMD
+///   if a == 0 { 0.0 } else { (contrast / span) * (f32::from(a) / 255.0) }
 ///
-///    ```text
-///    // Naive: 3 scalar `fdiv`s + conditional branch per pixel -> 0 SIMD instructions
-///    if a == 0 { 0.0 } else { (contrast / span) * (f32::from(a) / 255.0) }
+///   // Hoisted reciprocal: no branch and no fdiv inside the loop
+///   let scale = 1.0 / (f64::from(hi - lo) * 255.0);
+///   ((contrast * u32::from(a)) as f64 * scale) as f32
+///   ```
 ///
-///    // Hoisted f64 reciprocal: 0 branches, 0 inner `fdiv`s, exact `1.0_f32` at max contrast
-///    // Max numerator `255_000 * 255 = 65_025_000 < 2^26` fits in `u32` and is exact in `f64`,
-///    // while `a == 0` naturally multiplies by 0 to yield `+0.0_f32` without branching.
-///    let scale = 1.0 / (f64::from(hi - lo) * 255.0);
-///    ((contrast * u32::from(a)) as f64 * scale) as f32
-///    ```
-///
-///    Using `f64` (53-bit mantissa) rather than `f32` for `scale` avoids the 1-ULP shortfall where
-///    `x_f32 * (1.0_f32 / x_f32)` rounds to `0.99999994 < 1.0` (e.g. at `x = 49`), which would
-///    otherwise drop full-ink pixels below a `1.0` threshold. Hoisting `if invert` outside the
-///    loop removes the polarity branch from the inner body as well.
+/// - No branch is needed for `a == 0`, since multiplying by zero already gives `+0.0`. The
+///   largest numerator is `255_000 * 255 = 65_025_000`, which is below `2^26`, so it fits in a
+///   `u32` and converts to `f64` exactly.
+/// - `scale` is an `f64` so that full contrast still maps to exactly `1.0_f32`. With an `f32`
+///   reciprocal, `x * (1.0 / x)` can round to `0.99999994`, for example at `x = 41`, and full
+///   ink pixels would then fall below a threshold of `1.0`.
+/// - The `invert` check sits outside the loop, so the inner body has no polarity branch.
 fn extract_ink(rgba: &[u8], invert: bool) -> Option<Vec<f32>> {
     let pixels = rgba.as_chunks::<4>().0;
     let mut lo = u32::MAX;
@@ -886,33 +887,35 @@ fn reflect(position: i64, len: usize) -> usize {
 /// x is the cell being computed and w its weighted neighbors
 /// ```
 ///
-/// # Compiler optimization notes
+/// # Optimization notes
 ///
-/// - **Keeping `f64` accumulators for `f32` exactness:** Accumulating up to 37 `f32` taps drifts
-///   by 1–3 `f32` ULPs on uniform inputs (e.g. `0.75 -> 0.7499999`), whereas `f64`'s 53-bit
-///   mantissa keeps rounding noise `< 2e-15` so casting back `as f32` preserves uniform fields
-///   bit-for-bit.
-/// - **Symmetric folding + hardware FMA (`mul_add`):** Since `weight[-d] == weight[d]`, pairing
-///   neighbors before multiplying halves the tap count (`r` multiply-adds instead of `2r + 1`):
+/// - Sums are accumulated in `f64`. At the default sigma a pass adds up to 37 taps, and an `f32`
+///   sum drifts by 1 to 3 ULPs on uniform input, for example `0.75` becomes `0.7499999`. The
+///   rounding error in `f64` stays below `2e-15`, so casting back to `f32` leaves uniform fields
+///   exactly unchanged.
+/// - The kernel is symmetric, so the two neighbors at distance `d` are added first and then
+///   multiplied once by `half[d - 1]` through `mul_add`. Each output takes `r` fused multiply adds
+///   instead of `2r + 1` separate multiplies and adds. Rust never fuses `a * b + c` on its own.
 ///
 ///   ```text
-///   // Unfolded: 2r + 1 multiplies + 2r + 1 separate `fadd` instructions (unfused in IEEE-754)
+///   // Unfolded: 2r + 1 multiplies and 2r + 1 adds
 ///   for k in 0..=2 * r { sum[x] += kernel[k] * padded[x + k]; }
 ///
-///   // Folded + FMA: seed from `d = 0`, then `r` hardware `fmla` instructions
+///   // Folded: start from the center tap, then r `fmla` instructions
 ///   sum[x] = center * padded[r + x];
 ///   for d in 1..=r { sum[x] = half[d - 1].mul_add(padded[r - d + x] + padded[r + d + x], sum[x]); }
 ///   ```
 ///
-///   Seeding `horizontal`'s uninitialized spare capacity and `sums` directly from the `d = 0`
-///   center tap also eliminates upfront `vec![0.0; w * h]` and per-row `sums.fill(0.0)` zeroing.
-/// - **Contiguous interior copy vs. border gather:** Gathering the entire padded row through an
-///   index table (`row[padded_x[i]]`) forces scalar loads and per-element bounds checks. Only the
-///   `r` left and `r` right border slots need indirect reflection; the interior `padded[r..r + w]`
-///   is a straight slice conversion (`f32 -> f64`) that vectorizes with wide SIMD widening.
-/// - **Precomputing `padded_y` row offsets:** `reflect` calls `rem_euclid` (a signed hardware
-///   division `sdiv`). Tabulating `reflect(y, h) * w` once for `-r..h + r` removes `h * (2r + 1)`
-///   divisions from the vertical pass.
+/// - Starting each sum from the center tap also lets `horizontal` be written into uninitialized
+///   capacity and spares `sums` from zeroing. This saves a `vec![0.0; w * h]` up front and a
+///   `sums.fill(0.0)` for each row.
+/// - Only the `r` padding slots on each side go through [`reflect`]. The interior
+///   `padded[r..r + w]` is a straight `f32` to `f64` conversion of the row, which vectorizes well.
+///   Gathering the whole row through an index table would force scalar loads with a bounds check
+///   on each one.
+/// - `reflect` calls `rem_euclid`, which is a hardware signed division. The vertical pass reads
+///   row offsets from `padded_y`, built once for `-r..h + r`, which removes `h * (2r + 1)`
+///   divisions.
 fn blur(mut density: Vec<f32>, w: usize, h: usize, sigma: f64) -> Vec<f32> {
     if sigma == 0.0 {
         return density;
@@ -1395,25 +1398,27 @@ impl Mask {
     /// Retains up to `cap` largest eight-connected foreground regions of at least `min_area`
     /// cells, breaking area ties by earliest cell index in row-major scan order.
     ///
-    /// # Compiler & algorithmic optimization notes
+    /// # Optimization notes
     ///
-    /// 1. **Flat span arena + `O(1)` speckle rewind:** Instead of allocating a `Vec<usize>` of
-    ///    every cell index for every 1-pixel noise speckle (`Vec<Vec<usize>>`), horizontal spans
-    ///    append into `scratch.spans`. Components smaller than `min_area` simply call
-    ///    `scratch.spans.truncate(span_start)`, reclaiming memory in `O(1)` with zero heap churn.
+    /// - The spans of every component go into the shared `scratch.spans` buffer, instead of a
+    ///   separate `Vec` of cell indices for each region, even a single noisy cell. A component
+    ///   smaller than `min_area` is dropped with `scratch.spans.truncate(span_start)`, which is
+    ///   `O(1)` and never calls the allocator.
+    /// - The largest `cap` regions are picked with `select_nth_unstable_by_key`, which takes
+    ///   `O(K)` time for `K` regions. A full stable sort costs `O(K log K)`, allocates scratch
+    ///   memory and pulls in far more code. Stability is not needed, because `r.first` differs
+    ///   between disjoint regions and so no two keys are equal. `cap` is between 3 and 6 in
+    ///   practice.
     ///
-    /// 2. **`O(K)` unstable partial selection (`select_nth_unstable_by_key`):**
+    ///   ```text
+    ///   // Full sort
+    ///   regions.sort_by_key(|r| (Reverse(r.area), r.first));
+    ///   regions.truncate(cap);
     ///
-    ///    ```text
-    ///    // Naive: full O(K log K) stable driftsort (allocates merge scratch + ~8k lines of asm)
-    ///    regions.sort_by_key(|r| (Reverse(r.area), r.first));
-    ///    regions.truncate(cap);
-    ///
-    ///    // Partial selection: `r.first` is unique per disjoint region, so keys never tie and
-    ///    // sort stability is redundant; introselect partitions the top `cap` (3..=6) in O(K).
-    ///    regions.select_nth_unstable_by_key(cap - 1, |r| (Reverse(r.area), r.first));
-    ///    regions.truncate(cap);
-    ///    ```
+    ///   // Partial selection
+    ///   regions.select_nth_unstable_by_key(cap - 1, |r| (Reverse(r.area), r.first));
+    ///   regions.truncate(cap);
+    ///   ```
     fn keep_largest_with(self, min_area: usize, cap: usize, scratch: &mut Scratch) -> Self {
         let (w, h, stride) = (self.w, self.h, self.stride);
         if cap == 0 || w == 0 || h == 0 {
@@ -1549,29 +1554,29 @@ impl Mask {
     /// whether the disk covers at least one target bit (`cell == dilate`), flipping the resulting
     /// hit bitset once at the end for erosion.
     ///
-    /// # Compiler & SWAR optimization notes
+    /// # Optimization notes
     ///
-    /// - **Zero-padding equals edge clamping:** Clamping `x + dx` outside `0..w` lands on `0` or
-    ///   `w - 1`, which already belong to `[x - e, x + e]` for any `x in 0..w` and `e >= 0`.
-    ///   Zero-filled shifts therefore produce the exact same hits without border replication.
-    /// - **Incremental binary-doubling horizontal shifts:** Stepping `dy` backwards from
-    ///   `min(radius, h - 1)` down to `0` visits nondecreasing chord half-widths `e`. Instead of
-    ///   recomputing `[x - e, x + e]` from scratch for each `dy`, `morph_a` expands its horizontal
-    ///   reach `r -> r + step` incrementally via `step = min(need - r, r + 1, 63)` (`1, 2, 4, ...`):
+    /// - Shifts fill with zeros instead of clamping at the border. A clamped sample at `0` or
+    ///   `w - 1` always lies inside the interval `[x - e, x + e]` that is already being tested,
+    ///   so it adds nothing, and zero fill gives the same hits.
+    /// - The horizontal reach grows by doubling. The loop walks `dy` down from `min(radius, h - 1)`
+    ///   to `0`, so the chord half width `e` never shrinks. Rather than rebuilding `[x - e, x + e]`
+    ///   for each `dy`, `morph_a` is widened from reach `r` to `r + step` with
+    ///   `step = min(need - r, r + 1, 63)`, which gives steps of 1, 2, 4 and so on.
     ///
     ///   ```text
-    ///   reach = 0:  {0}
-    ///   step  = 1:  {-1} U {0} U {+1}           = [-1..=1]   (reach = 1)
-    ///   step  = 2:  [-3..=-1] U [-1..=1] U [1..=3] = [-3..=3] (reach = 3, in 2 shifts!)
+    ///   reach 0              {0}
+    ///   step 1, reach 1      {-1} U {0} U {+1}               = [-1..=1]
+    ///   step 2, reach 3      [-3..=-1] U [-1..=1] U [1..=3]  = [-3..=3]
     ///   ```
     ///
-    ///   Keeping `step <= r + 1` ensures every distance `d in 0..=r + step` decomposes into two
-    ///   same-sign steps (`d = d1 + d2` with `0 <= d1 <= r`, `d2 in {0, step}`), so intermediate
-    ///   positions never step past `w`, get clipped by `tail_mask`, and fail to shift back inside.
-    /// - **Flat 1D slice vertical ORs:** Rather than a short per-row inner loop of length
-    ///   `stride` (`3..=8` words, too short for wide SIMD unrolling), `hits[..span]` and
-    ///   `morph_a[dy * stride..]` are combined as a single contiguous slice of `stride * (h - dy)`
-    ///   `u64` words, which LLVM unrolls into 512-cell-per-iteration SIMD `orr` instructions.
+    /// - Keeping `step <= r + 1` lets every distance `d` in `0..=r + step` be split as `d1 + d2`
+    ///   with `0 <= d1 <= r` and `d2` equal to `0` or `step`, both in the same direction. No path
+    ///   passes beyond `w` and comes back, so `tail_mask` never clears a bit that should return.
+    /// - The vertical ORs run over one flat slice. A row is at most 8 words wide, which is too
+    ///   short for LLVM to unroll well, so `hits[..span]` and `morph_a[dy * stride..]` are
+    ///   combined as one contiguous run of `stride * (h - dy)` words. LLVM then unrolls it into
+    ///   wide SIMD `orr` instructions that cover 512 cells per iteration.
     fn morphology_with(&self, radius: usize, dilate: bool, scratch: &mut Scratch) -> Self {
         let (w, h, stride) = (self.w, self.h, self.stride);
         if radius == 0 || w == 0 || h == 0 {
@@ -1659,24 +1664,26 @@ impl Mask {
     ///
     /// `DIAGONAL` selects eight-connectivity (`true`) vs. four-connectivity (`false`).
     ///
-    /// # Compiler & bithack optimization notes
+    /// # Optimization notes
     ///
-    /// - **Const generics (`TARGET`, `DIAGONAL`):** Monomorphizes away polarity and connectivity
-    ///   branches inside the hot DFS loop without duplicating source code.
-    /// - **Coordinate pairs `(y, x): (u32, u32)` on the stack:** Packing `(y, x)` in 8 bytes (the
-    ///   same footprint as one `usize`) avoids recovering `row = (p / w) * w` via a non-constant
-    ///   64-bit hardware `udiv` on every popped seed.
-    /// - **64-cell span expansion (`leading_zeros` / `trailing_zeros`) & parallel seed detection:**
-    ///   Instead of stepping `left -= 1` and `right += 1` cell-by-cell and scanning `start..end`
-    ///   with branchy `if hit && !in_run` state, bitwise operations find span endpoints and every
-    ///   neighboring run's leftmost seed across 64 cells at once:
+    /// - `TARGET` and `DIAGONAL` are const generics, so each combination is compiled separately and
+    ///   the polarity and connectivity checks disappear from the hot loop.
+    /// - The stack holds `(y, x)` as two `u32` values, which take 8 bytes, the same as one `usize`.
+    ///   A flat index would need `(p / w) * w` to recover the row, which is a 64 bit `udiv` by a
+    ///   variable for every popped seed.
+    /// - Span ends are found 64 cells at a time with `leading_zeros` and `trailing_zeros`,
+    ///   instead of moving `left` and `right` one cell at a time.
+    /// - Seeds on the neighbor rows are also found with word operations, instead of a scan that
+    ///   tracks an `in_run` flag. A cell starts a run when it is available and the cell to its left
+    ///   is not, and each start becomes one seed. The lowest bit of `avail << 1` is filled from bit
+    ///   63 of the previous word.
     ///
     ///   ```text
-    ///   avail          = 0011_1100_0110_0000   (unvisited target bits on neighbor row)
-    ///   avail << 1     = 0111_1000_1100_0000   (shifted by 1, carrying bit 63 of previous word)
-    ///   avail & !shift = 0000_0100_0010_0000   (`1` only at the start of each contiguous run!)
+    ///   avail             = 0011_1100_0110_0000   unvisited target cells
+    ///   avail << 1        = 0111_1000_1100_0000
+    ///   avail & !shifted  = 0000_0100_0010_0000   first cell of each run
     ///
-    ///   // Enumerate only set run-start bits via Kernighan's `bits &= bits - 1`:
+    ///   // Visit only the set bits, clearing the lowest one each time
     ///   while bits != 0 { push(bits.trailing_zeros()); bits &= bits - 1; }
     ///   ```
     fn flood_spans<const TARGET: bool, const DIAGONAL: bool>(
@@ -1983,19 +1990,19 @@ fn dilate_rows_horiz(src: &[u64], dst: &mut [u64], stride: usize, tail: u64, s: 
 /// - The rasterized ellipse is empty, has IoU below [`ELLIPSE_MIN_IOU`] with the component, or has
 ///   shadow containment below [`ELLIPSE_MIN_CONTAINMENT`].
 ///
-/// # Compiler optimization notes
+/// # Optimization notes
 ///
-/// - **Division-free moments with deterministic float summation:** A flat `cells: Vec<usize>`
-///   representation requires sorting hundreds of indices and computing `(p % w, p / w)` (`udiv`)
-///   twice per cell across the centroid and covariance passes. Because `flood_spans` emits
-///   disjoint maximal horizontal spans `(y, left, right)`, sorting ~10–30 spans ascending visits
-///   every `(x, y)` cell in the exact same row-major order — preserving bit-for-bit IEEE-754 sums
-///   with zero integer divisions.
-/// - **Side-effect-free inner scanline loop:** Pushing every rasterized cell index into a `Vec`
-///   and walking a two-pointer intersection slice inside the `for x` loop puts allocator calls and
-///   data-dependent branches on every pixel. Tracking `run_start` flushes at most one span per row
-///   on convex ellipses, computing row containment via hardware `popcnt` ([`count_bits_in_range`])
-///   and component overlap via `O(1)` interval intersection `[left, right) ∩ [sl, sr)`.
+/// - Moments are computed from the spans, with no integer division and a fixed summation order.
+///   A flat `Vec<usize>` of cells would mean sorting hundreds of indices and computing
+///   `(p % w, p / w)` with `udiv` for every cell in both the centroid and covariance passes.
+///   `flood_spans` emits disjoint maximal spans `(y, left, right)`, so sorting the spans visits
+///   the cells in row major order, and the float sums match that order bit for bit.
+/// - The rasterizing loop has no allocation and no data dependent branch for each cell. Pushing
+///   every painted cell into a `Vec` and intersecting it with the component inside the `for x`
+///   loop would put both on the hot path. Instead `run_start` tracks the current run and flushes
+///   it when the run ends, at most once per row for a convex ellipse. A flush counts shadow cells
+///   with `popcnt` through [`count_bits_in_range`] and adds the overlap with each component span
+///   on that row as one interval intersection.
 fn fit_component(mut spans: Vec<RowSpan>, area: usize, shadow: &Mask) -> Option<AcceptedFit> {
     if area < 5 {
         return None;
