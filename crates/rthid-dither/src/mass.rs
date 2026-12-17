@@ -374,15 +374,13 @@ impl MassStudy {
         let mut rgba = Vec::<[u8; 4]>::with_capacity(pixels);
         let buf = rgba.as_mut_ptr();
         let mut written = 0usize;
-        let mut cached_row: Option<(&[u8], usize)> = None;
+        let mut cached_row: Option<&[u8]> = None;
         for (sy, y_count) in scaled_runs(self.h, out_h) {
             let row = &self.indices[sy * self.w..(sy + 1) * self.w];
-            let (row_start, remaining) = match cached_row {
+            let remaining = match cached_row {
                 // When consecutive source rows are identical (common in flat 4-tone studies),
-                // `prev_start..written` already holds all previously painted copies of `row`
-                // contiguously, so `avail_pixels = written - row_start` starts at multiple rows
-                // instead of `1` row and often copies all `y_count` rows in a single `memcpy`.
-                Some((prev_row, prev_start)) if prev_row == row => (prev_start, y_count),
+                // the last painted output row already holds `row`, so every copy can reuse it.
+                Some(prev_row) if prev_row == row => y_count,
                 _ => {
                     let start = written;
                     assert!(start + out_w <= pixels);
@@ -396,23 +394,27 @@ impl MassStudy {
                     };
                     paint_scaled_row(out_row, row, &x_runs, &colors);
                     written += out_w;
-                    cached_row = Some((row, start));
-                    (start, y_count - 1)
+                    cached_row = Some(row);
+                    y_count - 1
                 }
             };
-            let mut rem_pixels = remaining * out_w;
-            assert!(written + rem_pixels <= pixels);
-            while rem_pixels > 0 {
-                let avail_pixels = written - row_start;
-                let batch = rem_pixels.min(avail_pixels);
-                // SAFETY: `row_start + batch <= row_start + avail_pixels == written`, so the
-                // source `row_start..row_start + batch` is already initialized and strictly
-                // precedes the destination `written..written + batch` within `rgba.capacity()`.
+            assert!(written + remaining * out_w <= pixels);
+            // Copy one row at a time from the row just written. Its source stays cache-hot,
+            // whereas copying ever-larger batches from the first painted copy reads cold memory
+            // and regressed CodSpeed's cache-simulated `mass_study_rgba[8]` ~2.7x for no
+            // wall-time gain.
+            for _ in 0..remaining {
+                // SAFETY: `written >= out_w` because a row was painted before any copy, so the
+                // source `written - out_w..written` is initialized and directly precedes the
+                // destination `written..written + out_w`, which fits in `rgba.capacity()`.
                 unsafe {
-                    std::ptr::copy_nonoverlapping(buf.add(row_start), buf.add(written), batch);
+                    std::ptr::copy_nonoverlapping(
+                        buf.add(written - out_w),
+                        buf.add(written),
+                        out_w,
+                    );
                 }
-                written += batch;
-                rem_pixels -= batch;
+                written += out_w;
             }
         }
 
