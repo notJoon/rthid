@@ -401,7 +401,7 @@ mod tests {
 #[cfg(test)]
 mod pty_tests {
     use super::*;
-    use crate::probe::TerminalEnvVars;
+    use crate::probe::TerminalKind;
     use std::{fs::File, io::Read, os::fd::FromRawFd, ptr, thread};
 
     fn open_pty() -> (File, File) {
@@ -432,7 +432,7 @@ mod pty_tests {
     }
 
     fn probe(mut slave: &File, timeout: Duration) -> ProbeStatus {
-        TerminalEnv::from_vars(TerminalEnvVars::default())
+        TerminalEnv::default()
             .probe_fds(
                 ProbeOptions::default().with_timeout(timeout),
                 slave.as_fd(),
@@ -476,12 +476,11 @@ mod pty_tests {
         let (_master, slave) = open_pty();
         let initial = input_modes(&slave);
         let (mut reader, mut writer) = io::pipe().unwrap();
-        let profile = TerminalEnv::from_vars(TerminalEnvVars::default().term_program("tmux"))
-            .probe_fds(
-                ProbeOptions::default().with_enable_tmux_passthrough(true),
-                slave.as_fd(),
-                &mut writer,
-            );
+        let profile = TerminalEnv::new(TerminalKind::Other, Passthrough::Tmux).probe_fds(
+            ProbeOptions::default().with_enable_tmux_passthrough(true),
+            slave.as_fd(),
+            &mut writer,
+        );
         assert_eq!(profile.status, ProbeStatus::Unavailable);
         assert_eq!(profile.tmux_passthrough_applied, None);
         assert_eq!(input_modes(&slave), initial);

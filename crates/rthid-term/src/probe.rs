@@ -6,15 +6,14 @@
 //! Pure classification without reading process environment variables or touching stdio:
 //!
 //! ```
-//! use rthid_term::probe::{TerminalEnv, TerminalEnvVars, TerminalKind};
+//! use rthid_term::probe::{TerminalEnv, TerminalKind};
 //!
-//! let env = TerminalEnv::from_vars(
-//!     TerminalEnvVars::default()
-//!         .term("tmux-256color")
-//!         .term_program("tmux")
-//!         .lc_terminal("iTerm2")
-//!         .tmux("/tmp/tmux-501/default,1,0"),
-//! );
+//! let env = TerminalEnv::from_vars([
+//!     ("TERM", "tmux-256color"),
+//!     ("TERM_PROGRAM", "tmux"),
+//!     ("LC_TERMINAL", "iTerm2"),
+//!     ("TMUX", "/tmp/tmux-501/default,1,0"),
+//! ]);
 //! assert_eq!(env.kind(), TerminalKind::Iterm2);
 //! assert!(env.passthrough().is_tmux());
 //! assert!(env.iterm2_hint());
@@ -79,78 +78,6 @@ pub enum TerminalKind {
     Other,
 }
 
-/// Snapshot of terminal-identifying environment variables for pure classification via
-/// [`TerminalEnv::from_vars`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct TerminalEnvVars<'a> {
-    /// Value of `TERM`.
-    pub term: Option<&'a str>,
-    /// Value of `TERM_PROGRAM`.
-    pub term_program: Option<&'a str>,
-    /// Value of `LC_TERMINAL`.
-    pub lc_terminal: Option<&'a str>,
-    /// Value of `TMUX`.
-    pub tmux: Option<&'a str>,
-    /// Value of `ITERM_SESSION_ID`.
-    pub iterm_session_id: Option<&'a str>,
-    /// Value of `WEZTERM_EXECUTABLE`.
-    pub wezterm_executable: Option<&'a str>,
-    /// Value of `KONSOLE_VERSION`.
-    pub konsole_version: Option<&'a str>,
-}
-
-impl<'a> TerminalEnvVars<'a> {
-    /// Sets `TERM`.
-    #[must_use]
-    pub const fn term(mut self, value: &'a str) -> Self {
-        self.term = Some(value);
-        self
-    }
-
-    /// Sets `TERM_PROGRAM`.
-    #[must_use]
-    pub const fn term_program(mut self, value: &'a str) -> Self {
-        self.term_program = Some(value);
-        self
-    }
-
-    /// Sets `LC_TERMINAL`.
-    #[must_use]
-    pub const fn lc_terminal(mut self, value: &'a str) -> Self {
-        self.lc_terminal = Some(value);
-        self
-    }
-
-    /// Sets `TMUX`.
-    #[must_use]
-    pub const fn tmux(mut self, value: &'a str) -> Self {
-        self.tmux = Some(value);
-        self
-    }
-
-    /// Sets `ITERM_SESSION_ID`.
-    #[must_use]
-    pub const fn iterm_session_id(mut self, value: &'a str) -> Self {
-        self.iterm_session_id = Some(value);
-        self
-    }
-
-    /// Sets `WEZTERM_EXECUTABLE`.
-    #[must_use]
-    pub const fn wezterm_executable(mut self, value: &'a str) -> Self {
-        self.wezterm_executable = Some(value);
-        self
-    }
-
-    /// Sets `KONSOLE_VERSION`.
-    #[must_use]
-    pub const fn konsole_version(mut self, value: &'a str) -> Self {
-        self.konsole_version = Some(value);
-        self
-    }
-}
-
 /// Environment-derived terminal identity and passthrough framing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TerminalEnv {
@@ -159,42 +86,59 @@ pub struct TerminalEnv {
     iterm2_hint: bool,
 }
 
+impl Default for TerminalEnv {
+    fn default() -> Self {
+        Self::new(TerminalKind::Other, Passthrough::Direct)
+    }
+}
+
 impl TerminalEnv {
+    /// Creates a terminal environment with the default iTerm2 inline-image hint for `kind`
+    /// (`true` for [`TerminalKind::Iterm2`], [`TerminalKind::WezTerm`], and
+    /// [`TerminalKind::Konsole`]; `false` otherwise).
+    #[must_use]
+    pub const fn new(kind: TerminalKind, passthrough: Passthrough) -> Self {
+        Self {
+            kind,
+            passthrough,
+            iterm2_hint: matches!(
+                kind,
+                TerminalKind::Iterm2 | TerminalKind::WezTerm | TerminalKind::Konsole
+            ),
+        }
+    }
+
     /// Inspects the current process environment (`TERM`, `TERM_PROGRAM`, `LC_TERMINAL`, `TMUX`,
     /// `ITERM_SESSION_ID`, `WEZTERM_EXECUTABLE`, and `KONSOLE_VERSION`).
     #[must_use]
     pub fn from_env() -> Self {
-        let term = env::var("TERM").ok();
-        let term_program = env::var("TERM_PROGRAM").ok();
-        let lc_terminal = env::var("LC_TERMINAL").ok();
-        let tmux = env::var("TMUX").ok();
-        let iterm_session_id = env::var("ITERM_SESSION_ID").ok();
-        let wezterm_executable = env::var("WEZTERM_EXECUTABLE").ok();
-        let konsole_version = env::var("KONSOLE_VERSION").ok();
-        Self::from_vars(TerminalEnvVars {
-            term: term.as_deref(),
-            term_program: term_program.as_deref(),
-            lc_terminal: lc_terminal.as_deref(),
-            tmux: tmux.as_deref(),
-            iterm_session_id: iterm_session_id.as_deref(),
-            wezterm_executable: wezterm_executable.as_deref(),
-            konsole_version: konsole_version.as_deref(),
-        })
+        Self::from_vars(
+            ENV_KEYS
+                .into_iter()
+                .filter_map(|key| env::var(key).ok().map(|value| (key, value))),
+        )
     }
 
-    /// Classifies a terminal purely from supplied environment variable values.
+    /// Classifies a terminal purely from `(name, value)` environment variable pairs.
+    ///
+    /// Unrecognized variable names are ignored, empty values are treated as unset, and later
+    /// pairs override earlier ones with the same name.
     ///
     /// Precedence for [`TerminalKind`]: `TERM_PROGRAM=Apple_Terminal` >
     /// `TERM_PROGRAM=iTerm.app` / `LC_TERMINAL=iTerm2` > non-empty `WEZTERM_EXECUTABLE` >
     /// non-empty `KONSOLE_VERSION` > [`TerminalKind::Other`].
     #[must_use]
-    pub fn from_vars(vars: TerminalEnvVars<'_>) -> Self {
-        let kind = classify_kind(vars);
-        Self {
-            kind,
-            passthrough: detect_passthrough(vars),
-            iterm2_hint: has_iterm2_hint(vars, kind),
-        }
+    pub fn from_vars<I, K, V>(vars: I) -> Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: AsRef<str>,
+        V: AsRef<str>,
+    {
+        vars.into_iter()
+            .fold(ParsedVars::default(), |parsed, (key, value)| {
+                parsed.with_var(key.as_ref(), value.as_ref())
+            })
+            .classify()
     }
 
     /// Recognized terminal family.
@@ -271,30 +215,35 @@ impl Default for ProbeOptions {
 impl ProbeOptions {
     /// Overrides the stdio response timeout.
     #[must_use]
-    pub const fn with_timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = timeout;
-        self
+    pub const fn with_timeout(self, timeout: Duration) -> Self {
+        Self { timeout, ..self }
     }
 
     /// Enables or disables the Kitty graphics query (`_Ga=q`).
     #[must_use]
-    pub const fn with_query_kitty(mut self, enabled: bool) -> Self {
-        self.query_kitty = enabled;
-        self
+    pub const fn with_query_kitty(self, query_kitty: bool) -> Self {
+        Self {
+            query_kitty,
+            ..self
+        }
     }
 
     /// Enables or disables the Primary Device Attributes (`CSI c`) Sixel query.
     #[must_use]
-    pub const fn with_query_sixel(mut self, enabled: bool) -> Self {
-        self.query_sixel = enabled;
-        self
+    pub const fn with_query_sixel(self, query_sixel: bool) -> Self {
+        Self {
+            query_sixel,
+            ..self
+        }
     }
 
     /// Enables or disables running `tmux set -p allow-passthrough on` before querying in tmux.
     #[must_use]
-    pub const fn with_enable_tmux_passthrough(mut self, enabled: bool) -> Self {
-        self.enable_tmux_passthrough = enabled;
-        self
+    pub const fn with_enable_tmux_passthrough(self, enable_tmux_passthrough: bool) -> Self {
+        Self {
+            enable_tmux_passthrough,
+            ..self
+        }
     }
 }
 
@@ -337,23 +286,23 @@ pub struct ProbedGraphics {
 impl ProbedGraphics {
     /// Sets whether Kitty graphics support was detected.
     #[must_use]
-    pub const fn with_kitty(mut self, kitty: bool) -> Self {
-        self.kitty = kitty;
-        self
+    pub const fn with_kitty(self, kitty: bool) -> Self {
+        Self { kitty, ..self }
     }
 
     /// Sets whether Sixel graphics support was detected.
     #[must_use]
-    pub const fn with_sixel(mut self, sixel: bool) -> Self {
-        self.sixel = sixel;
-        self
+    pub const fn with_sixel(self, sixel: bool) -> Self {
+        Self { sixel, ..self }
     }
 
     /// Sets whether environment variables hint at iTerm2 inline image support.
     #[must_use]
-    pub const fn with_iterm2_hint(mut self, iterm2_hint: bool) -> Self {
-        self.iterm2_hint = iterm2_hint;
-        self
+    pub const fn with_iterm2_hint(self, iterm2_hint: bool) -> Self {
+        Self {
+            iterm2_hint,
+            ..self
+        }
     }
 }
 
@@ -396,31 +345,33 @@ impl TerminalProfile {
 
     /// Sets the detected cell size (marking its source as [`CellSizeSource::TerminalQuery`]).
     #[must_use]
-    pub const fn with_cell_size(mut self, cell_size: CellSize) -> Self {
-        self.cell_size = Some(cell_size);
-        self.cell_size_source = Some(CellSizeSource::TerminalQuery);
-        self
+    pub const fn with_cell_size(self, cell_size: CellSize) -> Self {
+        Self {
+            cell_size: Some(cell_size),
+            cell_size_source: Some(CellSizeSource::TerminalQuery),
+            ..self
+        }
     }
 
     /// Overrides the reported source of [`Self::cell_size`].
     #[must_use]
-    pub const fn with_cell_size_source(mut self, source: CellSizeSource) -> Self {
-        self.cell_size_source = Some(source);
-        self
+    pub const fn with_cell_size_source(self, source: CellSizeSource) -> Self {
+        Self {
+            cell_size_source: Some(source),
+            ..self
+        }
     }
 
     /// Replaces the probed graphics capability flags.
     #[must_use]
-    pub const fn with_graphics(mut self, graphics: ProbedGraphics) -> Self {
-        self.graphics = graphics;
-        self
+    pub const fn with_graphics(self, graphics: ProbedGraphics) -> Self {
+        Self { graphics, ..self }
     }
 
     /// Sets the stdio probe status.
     #[must_use]
-    pub const fn with_status(mut self, status: ProbeStatus) -> Self {
-        self.status = status;
-        self
+    pub const fn with_status(self, status: ProbeStatus) -> Self {
+        Self { status, ..self }
     }
 }
 
@@ -443,6 +394,16 @@ pub fn probe_terminal_with_options(options: ProbeOptions) -> TerminalProfile {
     TerminalEnv::from_env().probe(options)
 }
 
+const ENV_KEYS: [&str; 7] = [
+    "TERM",
+    "TERM_PROGRAM",
+    "LC_TERMINAL",
+    "TMUX",
+    "ITERM_SESSION_ID",
+    "WEZTERM_EXECUTABLE",
+    "KONSOLE_VERSION",
+];
+
 /// `TERM_PROGRAM` substrings that indicate iTerm2 inline image protocol support.
 const ITERM2_TERM_PROGRAMS: &[&str] = &[
     "iTerm",
@@ -456,47 +417,148 @@ const ITERM2_TERM_PROGRAMS: &[&str] = &[
     "WarpTerminal",
 ];
 
-fn is_present(value: Option<&str>) -> bool {
-    value.is_some_and(|s| !s.is_empty())
+#[derive(Clone, Copy, Default)]
+enum TermProgram {
+    #[default]
+    Other,
+    AppleTerminal,
+    ItermApp,
+    Tmux,
+    Iterm2Compatible,
 }
 
-fn classify_kind(vars: TerminalEnvVars<'_>) -> TerminalKind {
-    if vars.term_program == Some("Apple_Terminal") {
-        TerminalKind::AppleTerminal
-    } else if vars.term_program == Some("iTerm.app") || vars.lc_terminal == Some("iTerm2") {
-        TerminalKind::Iterm2
-    } else if is_present(vars.wezterm_executable) {
-        TerminalKind::WezTerm
-    } else if is_present(vars.konsole_version) {
-        TerminalKind::Konsole
-    } else {
-        TerminalKind::Other
+impl TermProgram {
+    fn parse(value: &str) -> Self {
+        match value {
+            "Apple_Terminal" => Self::AppleTerminal,
+            "iTerm.app" => Self::ItermApp,
+            "tmux" => Self::Tmux,
+            _ if ITERM2_TERM_PROGRAMS
+                .iter()
+                .any(|needle| value.contains(needle)) =>
+            {
+                Self::Iterm2Compatible
+            }
+            _ => Self::Other,
+        }
     }
 }
 
-fn detect_passthrough(vars: TerminalEnvVars<'_>) -> Passthrough {
-    let is_tmux = is_present(vars.tmux)
-        || vars.term_program == Some("tmux")
-        || vars.term.is_some_and(|term| term.starts_with("tmux"));
-    if is_tmux {
-        Passthrough::Tmux
-    } else {
-        Passthrough::Direct
+#[derive(Clone, Copy, Default)]
+enum LcTerminal {
+    #[default]
+    Other,
+    Iterm2,
+    ItermCompatible,
+}
+
+impl LcTerminal {
+    fn parse(value: &str) -> Self {
+        match value {
+            "iTerm2" => Self::Iterm2,
+            _ if value.contains("iTerm") => Self::ItermCompatible,
+            _ => Self::Other,
+        }
     }
 }
 
-fn has_iterm2_hint(vars: TerminalEnvVars<'_>, kind: TerminalKind) -> bool {
-    match kind {
-        TerminalKind::AppleTerminal => false,
-        TerminalKind::Iterm2 | TerminalKind::WezTerm | TerminalKind::Konsole => true,
-        TerminalKind::Other => {
-            is_present(vars.iterm_session_id)
-                || vars.term_program.is_some_and(|program| {
-                    ITERM2_TERM_PROGRAMS
-                        .iter()
-                        .any(|needle| program.contains(needle))
-                })
-                || vars.lc_terminal.is_some_and(|term| term.contains("iTerm"))
+#[derive(Clone, Copy, Default)]
+struct ParsedVars {
+    term_tmux: bool,
+    term_program: TermProgram,
+    lc_terminal: LcTerminal,
+    tmux: bool,
+    iterm_session_id: bool,
+    wezterm_executable: bool,
+    konsole_version: bool,
+}
+
+impl ParsedVars {
+    fn with_var(self, key: &str, value: &str) -> Self {
+        match key {
+            "TERM" => Self {
+                term_tmux: value.starts_with("tmux"),
+                ..self
+            },
+            "TERM_PROGRAM" => Self {
+                term_program: TermProgram::parse(value),
+                ..self
+            },
+            "LC_TERMINAL" => Self {
+                lc_terminal: LcTerminal::parse(value),
+                ..self
+            },
+            "TMUX" => Self {
+                tmux: !value.is_empty(),
+                ..self
+            },
+            "ITERM_SESSION_ID" => Self {
+                iterm_session_id: !value.is_empty(),
+                ..self
+            },
+            "WEZTERM_EXECUTABLE" => Self {
+                wezterm_executable: !value.is_empty(),
+                ..self
+            },
+            "KONSOLE_VERSION" => Self {
+                konsole_version: !value.is_empty(),
+                ..self
+            },
+            _ => self,
+        }
+    }
+
+    fn classify(self) -> TerminalEnv {
+        let (kind, iterm2_hint) = match self {
+            Self {
+                term_program: TermProgram::AppleTerminal,
+                ..
+            } => (TerminalKind::AppleTerminal, false),
+            Self {
+                term_program: TermProgram::ItermApp,
+                ..
+            }
+            | Self {
+                lc_terminal: LcTerminal::Iterm2,
+                ..
+            } => (TerminalKind::Iterm2, true),
+            Self {
+                wezterm_executable: true,
+                ..
+            } => (TerminalKind::WezTerm, true),
+            Self {
+                konsole_version: true,
+                ..
+            } => (TerminalKind::Konsole, true),
+            Self {
+                iterm_session_id: true,
+                ..
+            }
+            | Self {
+                term_program: TermProgram::Iterm2Compatible,
+                ..
+            }
+            | Self {
+                lc_terminal: LcTerminal::ItermCompatible,
+                ..
+            } => (TerminalKind::Other, true),
+            _ => (TerminalKind::Other, false),
+        };
+        let passthrough = match self {
+            Self { tmux: true, .. }
+            | Self {
+                term_program: TermProgram::Tmux,
+                ..
+            }
+            | Self {
+                term_tmux: true, ..
+            } => Passthrough::Tmux,
+            _ => Passthrough::Direct,
+        };
+        TerminalEnv {
+            kind,
+            passthrough,
+            iterm2_hint,
         }
     }
 }
@@ -516,58 +578,51 @@ mod tests {
 
     #[test]
     fn terminal_env_classifies_emulators_and_tmux() {
-        let apple = TerminalEnv::from_vars(
-            TerminalEnvVars::default()
-                .term("xterm-256color")
-                .term_program("Apple_Terminal")
-                .lc_terminal("iTerm2")
-                .iterm_session_id("w0t0p0"),
-        );
+        let apple = TerminalEnv::from_vars([
+            ("TERM", "xterm-256color"),
+            ("TERM_PROGRAM", "Apple_Terminal"),
+            ("LC_TERMINAL", "iTerm2"),
+            ("ITERM_SESSION_ID", "w0t0p0"),
+        ]);
         assert_eq!(apple.kind(), TerminalKind::AppleTerminal);
         assert!(!apple.passthrough().is_tmux());
         assert!(!apple.iterm2_hint());
 
-        let iterm_tmux = TerminalEnv::from_vars(
-            TerminalEnvVars::default()
-                .term("tmux-256color")
-                .term_program("tmux")
-                .lc_terminal("iTerm2")
-                .tmux("/tmp/tmux-501/default,1,0")
-                .iterm_session_id("w0t0p0"),
-        );
+        let iterm_tmux = TerminalEnv::from_vars([
+            ("TERM", "tmux-256color"),
+            ("TERM_PROGRAM", "tmux"),
+            ("LC_TERMINAL", "iTerm2"),
+            ("TMUX", "/tmp/tmux-501/default,1,0"),
+            ("ITERM_SESSION_ID", "w0t0p0"),
+        ]);
         assert_eq!(iterm_tmux.kind(), TerminalKind::Iterm2);
         assert!(iterm_tmux.passthrough().is_tmux());
         assert!(iterm_tmux.iterm2_hint());
 
-        let wez = TerminalEnv::from_vars(
-            TerminalEnvVars::default()
-                .term("xterm-256color")
-                .term_program("WezTerm")
-                .wezterm_executable("/usr/bin/wezterm"),
-        );
+        let wez = TerminalEnv::from_vars([
+            ("TERM", "xterm-256color"),
+            ("TERM_PROGRAM", "WezTerm"),
+            ("WEZTERM_EXECUTABLE", "/usr/bin/wezterm"),
+        ]);
         assert_eq!(wez.kind(), TerminalKind::WezTerm);
         assert!(wez.iterm2_hint());
 
-        let konsole = TerminalEnv::from_vars(
-            TerminalEnvVars::default()
-                .term("xterm-256color")
-                .konsole_version("240800"),
-        );
+        let konsole =
+            TerminalEnv::from_vars([("TERM", "xterm-256color"), ("KONSOLE_VERSION", "240800")]);
         assert_eq!(konsole.kind(), TerminalKind::Konsole);
         assert!(konsole.iterm2_hint());
 
-        let vscode = TerminalEnv::from_vars(TerminalEnvVars::default().term_program("vscode"));
+        let vscode = TerminalEnv::from_vars([("TERM_PROGRAM", "vscode")]);
         assert_eq!(vscode.kind(), TerminalKind::Other);
         assert!(vscode.iterm2_hint());
 
-        let empty_vars = TerminalEnv::from_vars(
-            TerminalEnvVars::default()
-                .term("xterm-kitty")
-                .tmux("")
-                .wezterm_executable("")
-                .konsole_version("")
-                .iterm_session_id(""),
-        );
+        let empty_vars = TerminalEnv::from_vars([
+            ("TERM", "xterm-kitty"),
+            ("TMUX", ""),
+            ("WEZTERM_EXECUTABLE", ""),
+            ("KONSOLE_VERSION", ""),
+            ("ITERM_SESSION_ID", ""),
+        ]);
         assert_eq!(empty_vars.kind(), TerminalKind::Other);
         assert!(!empty_vars.passthrough().is_tmux());
         assert!(!empty_vars.iterm2_hint());
@@ -575,7 +630,7 @@ mod tests {
 
     #[test]
     fn synthetic_profile_builder_preserves_env_and_updates_fields() {
-        let env = TerminalEnv::from_vars(TerminalEnvVars::default().term_program("iTerm.app"));
+        let env = TerminalEnv::new(TerminalKind::Iterm2, Passthrough::Direct);
         let cell = CellSize::new(10, 20).unwrap();
         let profile = TerminalProfile::new(env)
             .with_cell_size(cell)

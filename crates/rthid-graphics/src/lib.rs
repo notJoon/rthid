@@ -251,14 +251,9 @@ mod tests {
 
     #[test]
     fn from_profile_and_debug_expose_protocol_and_tmux_framing() {
-        use rthid_term::probe::{TerminalEnv, TerminalEnvVars};
+        use rthid_term::probe::TerminalKind;
 
-        let env = TerminalEnv::from_vars(
-            TerminalEnvVars::default()
-                .term_program("tmux")
-                .lc_terminal("iTerm2")
-                .tmux("/tmp/tmux/default,1,0"),
-        );
+        let env = TerminalEnv::new(TerminalKind::Iterm2, Passthrough::Tmux);
         let missing_cell = TerminalProfile::new(env);
         assert!(Graphics::from_profile(&missing_cell).is_none());
 
