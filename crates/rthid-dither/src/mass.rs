@@ -44,7 +44,7 @@
 //! # Ok::<(), rthid_dither::MassError>(())
 //! ```
 
-use std::fmt;
+use std::{fmt, mem::MaybeUninit};
 
 use image::{ImageBuffer, Luma, imageops::FilterType};
 
@@ -172,7 +172,7 @@ pub fn tones_from_palette(palette: &[PaletteColor], options: &MassOptions) -> [P
         return MONO;
     }
     let mut sorted = palette.to_vec();
-    sorted.sort_by(|a, b| luma(a.rgb).total_cmp(&luma(b.rgb)));
+    sorted.sort_by_key(|color| luma(color.rgb));
     let last = sorted.len() - 1;
     std::array::from_fn(|i| {
         let step = if options.invert { i } else { 3 - i };
@@ -190,10 +190,11 @@ pub fn tones_from_palette(palette: &[PaletteColor], options: &MassOptions) -> [P
     })
 }
 
-/// Rec. 601 luma of stored sRGB bytes in [0, 1], shared by ink extraction and tone
-/// ordering so both agree on which color is darker.
-fn luma([r, g, b]: [u8; 3]) -> f32 {
-    (0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b)) / 255.0
+/// Exact scaled Rec. 601 luma (`299 R + 587 G + 114 B` in `0..=255_000`), shared by ink
+/// extraction and tone ordering so both agree on which color is darker without float rounding.
+#[inline]
+fn luma([r, g, b]: [u8; 3]) -> u32 {
+    299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b)
 }
 
 /// Settings for smoothing, ink polarity and the three cumulative ink masks of a
@@ -360,33 +361,142 @@ impl MassStudy {
         });
 
         if (out_w, out_h) == (self.w, self.h) {
-            return self
-                .indices
-                .iter()
-                .map(|&i| colors[usize::from(i)])
-                .collect::<Vec<_>>()
-                .into_flattened();
+            return paint_unscaled(&self.indices, &colors);
         }
 
-        let x_runs: Vec<_> = scaled_runs(self.w, out_w).collect();
-        let mut rgba = Vec::with_capacity(pixels);
+        assert_eq!(self.indices.len(), self.w * self.h);
+        // `scaled_runs` ends in `.filter(...)`, whose `Iterator::size_hint` lower bound is `0`.
+        // Calling `.collect()` directly would start from capacity 0 and reallocate (`4 -> 8 ->
+        // 16 -> ...`) on every call; preallocating `min(self.w, out_w)` reserves the exact bound.
+        let mut x_runs = Vec::with_capacity(self.w.min(out_w));
+        x_runs.extend(scaled_runs(self.w, out_w));
+
+        let mut rgba = Vec::<[u8; 4]>::with_capacity(pixels);
+        let buf = rgba.as_mut_ptr();
+        let mut written = 0usize;
         let mut cached_row: Option<(&[u8], usize)> = None;
         for (sy, y_count) in scaled_runs(self.h, out_h) {
             let row = &self.indices[sy * self.w..(sy + 1) * self.w];
             let (row_start, remaining) = match cached_row {
+                // When consecutive source rows are identical (common in flat 4-tone studies),
+                // `prev_start..written` already holds all previously painted copies of `row`
+                // contiguously, so `avail_pixels = written - row_start` starts at multiple rows
+                // instead of `1` row and often copies all `y_count` rows in a single `memcpy`.
                 Some((prev_row, prev_start)) if prev_row == row => (prev_start, y_count),
                 _ => {
-                    let start = rgba.len();
-                    paint_scaled_row(&mut rgba, row, &x_runs, &colors);
+                    let start = written;
+                    assert!(start + out_w <= pixels);
+                    // SAFETY: `start + out_w <= pixels <= rgba.capacity()`, and `0..start` does
+                    // not overlap `start..start + out_w`.
+                    let out_row = unsafe {
+                        std::slice::from_raw_parts_mut(
+                            buf.add(start).cast::<MaybeUninit<[u8; 4]>>(),
+                            out_w,
+                        )
+                    };
+                    paint_scaled_row(out_row, row, &x_runs, &colors);
+                    written += out_w;
                     cached_row = Some((row, start));
                     (start, y_count - 1)
                 }
             };
-            repeat_painted_row(&mut rgba, row_start, out_w, remaining);
+            let mut rem_pixels = remaining * out_w;
+            assert!(written + rem_pixels <= pixels);
+            while rem_pixels > 0 {
+                let avail_pixels = written - row_start;
+                let batch = rem_pixels.min(avail_pixels);
+                // SAFETY: `row_start + batch <= row_start + avail_pixels == written`, so the
+                // source `row_start..row_start + batch` is already initialized and strictly
+                // precedes the destination `written..written + batch` within `rgba.capacity()`.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(buf.add(row_start), buf.add(written), batch);
+                }
+                written += batch;
+                rem_pixels -= batch;
+            }
         }
 
+        assert_eq!(written, pixels);
+        // SAFETY: `written == pixels` elements of `rgba` have been initialized above.
+        unsafe {
+            rgba.set_len(pixels);
+        }
         rgba.into_flattened()
     }
+}
+
+/// Maps 1:1 tone `indices` in `0..=3` directly into an opaque RGBA byte buffer.
+///
+/// # Compiler optimization notes
+///
+/// 1. **Power-of-two LUT bitmasking (`i & 3`):** `MassStudy::indices` is stored as `Vec<u8>`, so
+///    across a struct field load LLVM only knows `i in 0..=255`, not the `0..=3` domain invariant.
+///    Because panicking inside a loop is an observable side effect, an unmasked lookup forces a
+///    per-pixel bounds branch and blocks auto-vectorization:
+///
+///    ```text
+///    // Naive: emits `cmp i, #4; b.hs panic_bounds_check` per pixel -> scalar loop only
+///    indices.iter().map(|&i| colors[usize::from(i)]).collect()
+///
+///    // Masked: `usize::from(i & 3)` is provably in `0..=3` -> 0 bounds checks, vectorizable
+///    slot.write(colors[usize::from(i & 3)]);
+///    ```
+///
+/// 2. **SIMD register LUT + interleaved store (`aarch64` NEON):** Four RGB entries fit inside a
+///    16-byte register. Three `vqtbl1q_u8` instructions translate 16 tone indices in parallel, and
+///    `vst4q_u8` interleaves `(R, G, B, 255)` into 64 output bytes (16 RGBA pixels) per iteration.
+///
+/// 3. **Direct uninitialized writes (`spare_capacity_mut`):** Writing straight into uninitialized
+///    `Vec<[u8; 4]>` capacity avoids zero-initializing the output buffer before overwriting it,
+///    and `Vec::into_flattened` reinterprets `Vec<[u8; 4]>` as `Vec<u8>` at zero cost.
+fn paint_unscaled(indices: &[u8], colors: &[[u8; 4]; 4]) -> Vec<u8> {
+    let n = indices.len();
+    let mut rgba = Vec::<[u8; 4]>::with_capacity(n);
+    let out = rgba.spare_capacity_mut();
+
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    let (tail_in, tail_out) = {
+        use std::arch::aarch64::*;
+        let (in_blocks, in_tail) = indices.as_chunks::<16>();
+        let (out_blocks, out_tail) = out.as_chunks_mut::<16>();
+        let table =
+            |channel: usize| -> [u8; 16] { std::array::from_fn(|i| colors[i & 3][channel]) };
+        let r_tbl = table(0);
+        let g_tbl = table(1);
+        let b_tbl = table(2);
+        // SAFETY: `r_tbl`, `g_tbl`, `b_tbl`, and each `block` are 16-byte arrays, and each `dst`
+        // points to 16 contiguous `MaybeUninit<[u8; 4]>` slots (64 writable bytes).
+        unsafe {
+            let rt = vld1q_u8(r_tbl.as_ptr());
+            let gt = vld1q_u8(g_tbl.as_ptr());
+            let bt = vld1q_u8(b_tbl.as_ptr());
+            let mask = vdupq_n_u8(3);
+            let alpha = vdupq_n_u8(255);
+            for (block, dst) in in_blocks.iter().zip(out_blocks) {
+                let idx = vandq_u8(vld1q_u8(block.as_ptr()), mask);
+                let px = uint8x16x4_t(
+                    vqtbl1q_u8(rt, idx),
+                    vqtbl1q_u8(gt, idx),
+                    vqtbl1q_u8(bt, idx),
+                    alpha,
+                );
+                vst4q_u8(dst.as_mut_ptr().cast::<u8>(), px);
+            }
+        }
+        (in_tail, out_tail)
+    };
+    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+    let (tail_in, tail_out) = (indices, out);
+
+    for (&i, slot) in tail_in.iter().zip(tail_out) {
+        slot.write(colors[usize::from(i & 3)]);
+    }
+
+    // SAFETY: Every element of `0..n` was initialized by the SIMD block loop or scalar tail loop.
+    unsafe {
+        rgba.set_len(n);
+    }
+    rgba.into_flattened()
 }
 
 /// Run-length pairs `(source_index, repeat_count)` for nearest-corner scaling `0..dst -> 0..src`.
@@ -416,12 +526,24 @@ fn scaled_runs(src: usize, dst: usize) -> impl Iterator<Item = (usize, usize)> {
         .filter(|&(_, count)| count > 0)
 }
 
-/// Appends one scaled scanline into `rgba` using precomputed horizontal `x_runs`.
+/// Writes one scaled scanline into `out_row` using precomputed horizontal `x_runs`.
 ///
 /// Adjacent runs whose source columns share the same tone index in `row` are merged into a single
-/// [`std::iter::repeat_n`] span so flat posterized regions write contiguous `[u8; 4]` blocks.
+/// contiguous fill so flat posterized regions write contiguous `[u8; 4]` blocks.
+///
+/// # Compiler optimization notes
+///
+/// - Once `(sx, count)` is stored in `x_runs: &[(usize, usize)]`, LLVM loses the link between
+///   `sx` and `row.len()`, so safe `row[sx]` checks bounds on every column. Similarly, pushing via
+///   `rgba.extend(repeat_n(...))` checks `Vec` capacity on every run even when `with_capacity`
+///   reserved the exact frame size.
+/// - Filling a pre-sliced `&mut [MaybeUninit<[u8; 4]>]` directly with `get_unchecked_mut(..).fill`
+///   lowers straight to wide SIMD stores / `memset_pattern4` with no capacity or bounds branches.
+///
+/// Requires every `(sx, _)` in `x_runs` to satisfy `sx < row.len()` and the counts in `x_runs` to
+/// sum to `out_row.len()`.
 fn paint_scaled_row(
-    rgba: &mut Vec<[u8; 4]>,
+    out_row: &mut [MaybeUninit<[u8; 4]>],
     row: &[u8],
     x_runs: &[(usize, usize)],
     colors: &[[u8; 4]; 4],
@@ -430,46 +552,28 @@ fn paint_scaled_row(
     let Some((first_sx, mut run_len)) = iter.next() else {
         return;
     };
-    let mut current_tone = row[first_sx];
+    // SAFETY: `x_runs` indices are generated from `0..row.len()`.
+    let mut current_tone = unsafe { *row.get_unchecked(first_sx) };
+    let mut offset = 0;
     for (sx, count) in iter {
-        let tone = row[sx];
+        // SAFETY: `sx < row.len()`.
+        let tone = unsafe { *row.get_unchecked(sx) };
         if tone == current_tone {
             run_len += count;
         } else {
-            rgba.extend(std::iter::repeat_n(
-                colors[usize::from(current_tone)],
-                run_len,
-            ));
+            let color = MaybeUninit::new(colors[usize::from(current_tone & 3)]);
+            // SAFETY: The cumulative sum of `x_runs` counts equals `out_row.len()`.
+            unsafe { out_row.get_unchecked_mut(offset..offset + run_len) }.fill(color);
+            offset += run_len;
             current_tone = tone;
             run_len = count;
         }
     }
 
-    rgba.extend(std::iter::repeat_n(
-        colors[usize::from(current_tone)],
-        run_len,
-    ));
-}
-
-/// Appends `copies` duplicates of the painted scanline at `rgba[row_start..row_start + row_width]`.
-///
-/// `row_start` must point to a contiguous block of at least one `row_width` scanline ending at
-/// `rgba.len()` (or an earlier identical block of `row_width` pixels). Each step copies up to
-/// `available` rows at once, doubling `available` (`1, 2, 4, ...`) so large upscale factors issue
-/// `O(log copies)` bulk copies instead of `copies` single-row copies.
-fn repeat_painted_row(
-    rgba: &mut Vec<[u8; 4]>,
-    row_start: usize,
-    row_width: usize,
-    mut copies: usize,
-) {
-    let mut available = 1;
-    while copies > 0 {
-        let batch = copies.min(available);
-        rgba.extend_from_within(row_start..row_start + batch * row_width);
-        copies -= batch;
-        available += batch;
-    }
+    let color = MaybeUninit::new(colors[usize::from(current_tone & 3)]);
+    debug_assert_eq!(offset + run_len, out_row.len());
+    // SAFETY: The final run finishes `out_row` (`offset + run_len == out_row.len()`).
+    unsafe { out_row.get_unchecked_mut(offset..offset + run_len) }.fill(color);
 }
 
 /// The error type for [`mass_study`], covering an empty source and invalid
@@ -640,13 +744,7 @@ pub fn mass_study(
         masks(&blurred, aw, ah, &options.thresholds, options.ellipses);
 
     // The masks are nested, so counting the ones that contain a cell gives its tone index.
-    let indices = base
-        .cells
-        .into_iter()
-        .zip(shadow.cells)
-        .zip(accent.cells)
-        .map(|((b, s), a)| u8::from(b) + u8::from(s) + u8::from(a))
-        .collect();
+    let indices = tone_indices(&base, &shadow, &accent);
 
     Ok(MassStudy {
         indices,
@@ -679,35 +777,74 @@ fn analysis_dimensions(w: usize, h: usize) -> (usize, usize) {
 /// visible pixels of equal luma), allowing [`mass_study`] to return an all-background study
 /// without allocating or blurring an ink buffer. Otherwise maps each pixel's contrast (`y - lo`
 /// when `invert` is `true`, `hi - y` when `false`) over `hi - lo`, weighted by `alpha / 255`.
+///
+/// # Compiler optimization notes
+///
+/// `extract_ink` runs at full source resolution `w * h` before downsampling, so its two passes
+/// must auto-vectorize cleanly:
+///
+/// 1. **Integer `min`/`max` reductions are associative; float ones are not:** IEEE-754 `f32::min`
+///    and `f32::max` depend on evaluation order for `NaN` and `-0.0`, so LLVM cannot vectorize a
+///    float `fold` without `-ffast-math`. Scaling Rec. 601 luma to exact integers
+///    `299 R + 587 G + 114 B` in `0..=255_000` makes `u32::min`/`u32::max` associative (unlocking
+///    SIMD `umin`/`umax`) and algebraically cancels `/ 255.0` from `(hi - y) / (hi - lo)`.
+///    Replacing `.filter(|p| p[3] > 0)` with branchless identity sentinels (`u32::MAX` for `lo`,
+///    `0` for `hi`) converts control flow into vector selects.
+///
+/// 2. **Hoisting IEEE-754 divisions and keeping Pass 2 branchless:** Rust never rewrites `x / d`
+///    into `x * (1.0 / d)` automatically because IEEE-754 reciprocal multiplication can differ by
+///    0.5–1 ULP. Furthermore, when an `else` branch contains expensive `fdiv` instructions, LLVM's
+///    `SimplifyCFG` refuses to speculate them into a branchless `select`:
+///
+///    ```text
+///    // Naive: 3 scalar `fdiv`s + conditional branch per pixel -> 0 SIMD instructions
+///    if a == 0 { 0.0 } else { (contrast / span) * (f32::from(a) / 255.0) }
+///
+///    // Hoisted f64 reciprocal: 0 branches, 0 inner `fdiv`s, exact `1.0_f32` at max contrast
+///    // Max numerator `255_000 * 255 = 65_025_000 < 2^26` fits in `u32` and is exact in `f64`,
+///    // while `a == 0` naturally multiplies by 0 to yield `+0.0_f32` without branching.
+///    let scale = 1.0 / (f64::from(hi - lo) * 255.0);
+///    ((contrast * u32::from(a)) as f64 * scale) as f32
+///    ```
+///
+///    Using `f64` (53-bit mantissa) rather than `f32` for `scale` avoids the 1-ULP shortfall where
+///    `x_f32 * (1.0_f32 / x_f32)` rounds to `0.99999994 < 1.0` (e.g. at `x = 49`), which would
+///    otherwise drop full-ink pixels below a `1.0` threshold. Hoisting `if invert` outside the
+///    loop removes the polarity branch from the inner body as well.
 fn extract_ink(rgba: &[u8], invert: bool) -> Option<Vec<f32>> {
     let pixels = rgba.as_chunks::<4>().0;
-    let (lo, hi) = pixels
-        .iter()
-        .filter(|pixel| pixel[3] > 0)
-        .map(|&[r, g, b, _]| luma([r, g, b]))
-        .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), y| {
-            (lo.min(y), hi.max(y))
-        });
+    let mut lo = u32::MAX;
+    let mut hi = 0u32;
+    for &[r, g, b, a] in pixels {
+        let y = luma([r, g, b]);
+        lo = lo.min(if a > 0 { y } else { u32::MAX });
+        hi = hi.max(if a > 0 { y } else { 0 });
+    }
 
     if hi <= lo {
         return None;
     }
 
-    let span = hi - lo;
-    Some(
-        pixels
-            .iter()
-            .map(|&[r, g, b, a]| {
-                if a == 0 {
-                    0.0
-                } else {
-                    let y = luma([r, g, b]);
-                    let contrast = if invert { y - lo } else { hi - y };
-                    contrast / span * (f32::from(a) / 255.0)
-                }
-            })
-            .collect(),
-    )
+    let scale = 1.0 / (f64::from(hi - lo) * 255.0);
+    let mut ink = Vec::with_capacity(pixels.len());
+    let out = ink.spare_capacity_mut();
+    if invert {
+        for (slot, &[r, g, b, a]) in out.iter_mut().zip(pixels) {
+            let contrast = luma([r, g, b]).saturating_sub(lo);
+            slot.write(((contrast * u32::from(a)) as f64 * scale) as f32);
+        }
+    } else {
+        for (slot, &[r, g, b, a]) in out.iter_mut().zip(pixels) {
+            let contrast = hi.saturating_sub(luma([r, g, b]));
+            slot.write(((contrast * u32::from(a)) as f64 * scale) as f32);
+        }
+    }
+    // SAFETY: `out` and `pixels` have equal length `pixels.len()`, and every slot in
+    // `0..pixels.len()` was initialized by the loop above.
+    unsafe {
+        ink.set_len(pixels.len());
+    }
+    Some(ink)
 }
 
 /// Mirrors an out of range position back inside `0..len` without repeating the edge cell.
@@ -732,10 +869,10 @@ fn reflect(position: i64, len: usize) -> usize {
 /// Blurs a row-major `w` by `h` density grid with a separable Gaussian of `sigma` cells,
 /// reusing and returning the `density` buffer.
 ///
-/// The kernel is cut off at four sigma and normalized via [`gaussian_kernel`], so a uniform field
-/// keeps its value. Each pass reads past the edges through [`reflect`]. Results are clamped to
-/// `[0.0, 1.0]` because float rounding can push density slightly past one. A zero `sigma` returns
-/// `density` untouched without allocating intermediate buffers.
+/// The kernel is cut off at four sigma and normalized via [`gaussian_half_kernel`], so a uniform
+/// field keeps its value. Each pass reads past the edges through [`reflect`]. Results are clamped
+/// to `[0.0, 1.0]` because float rounding can push density slightly past one. A zero `sigma`
+/// returns `density` untouched without allocating intermediate buffers.
 ///
 /// ```text
 /// weight[k] = exp(-k^2 / (2 sigma^2)) / sum,  k in -r..=r,  r = ceil(4 sigma)
@@ -746,34 +883,115 @@ fn reflect(position: i64, len: usize) -> usize {
 /// . . . . .         . . w . .
 /// x is the cell being computed and w its weighted neighbors
 /// ```
+///
+/// # Compiler optimization notes
+///
+/// - **Keeping `f64` accumulators for `f32` exactness:** Accumulating up to 37 `f32` taps drifts
+///   by 1–3 `f32` ULPs on uniform inputs (e.g. `0.75 -> 0.7499999`), whereas `f64`'s 53-bit
+///   mantissa keeps rounding noise `< 2e-15` so casting back `as f32` preserves uniform fields
+///   bit-for-bit.
+/// - **Symmetric folding + hardware FMA (`mul_add`):** Since `weight[-d] == weight[d]`, pairing
+///   neighbors before multiplying halves the tap count (`r` multiply-adds instead of `2r + 1`):
+///
+///   ```text
+///   // Unfolded: 2r + 1 multiplies + 2r + 1 separate `fadd` instructions (unfused in IEEE-754)
+///   for k in 0..=2 * r { sum[x] += kernel[k] * padded[x + k]; }
+///
+///   // Folded + FMA: seed from `d = 0`, then `r` hardware `fmla` instructions
+///   sum[x] = center * padded[r + x];
+///   for d in 1..=r { sum[x] = half[d - 1].mul_add(padded[r - d + x] + padded[r + d + x], sum[x]); }
+///   ```
+///
+///   Seeding `horizontal`'s uninitialized spare capacity and `sums` directly from the `d = 0`
+///   center tap also eliminates upfront `vec![0.0; w * h]` and per-row `sums.fill(0.0)` zeroing.
+/// - **Contiguous interior copy vs. border gather:** Gathering the entire padded row through an
+///   index table (`row[padded_x[i]]`) forces scalar loads and per-element bounds checks. Only the
+///   `r` left and `r` right border slots need indirect reflection; the interior `padded[r..r + w]`
+///   is a straight slice conversion (`f32 -> f64`) that vectorizes with wide SIMD widening.
+/// - **Precomputing `padded_y` row offsets:** `reflect` calls `rem_euclid` (a signed hardware
+///   division `sdiv`). Tabulating `reflect(y, h) * w` once for `-r..h + r` removes `h * (2r + 1)`
+///   divisions from the vertical pass.
 fn blur(mut density: Vec<f32>, w: usize, h: usize, sigma: f64) -> Vec<f32> {
     if sigma == 0.0 {
         return density;
     }
+    assert_eq!(density.len(), w * h);
     let radius = (4.0 * sigma).ceil() as i64;
-    let kernel = gaussian_kernel(sigma, radius);
-    let mut horizontal = vec![0.0; density.len()];
-    let padded_x: Vec<_> = (-radius..w as i64 + radius)
+    let r = radius as usize;
+    let (center, half) = gaussian_half_kernel(sigma, r);
+
+    let left_x: Vec<usize> = (-radius..0).map(|x| reflect(x, w)).collect();
+    let right_x: Vec<usize> = (w as i64..w as i64 + radius)
         .map(|x| reflect(x, w))
         .collect();
-    let mut padded = vec![0.0; padded_x.len()];
-    let mut sums = vec![0.0; w];
-    for (row, dest) in density.chunks_exact(w).zip(horizontal.chunks_exact_mut(w)) {
-        for (value, &x) in padded.iter_mut().zip(&padded_x) {
-            *value = f64::from(row[x]);
+    let mut padded = vec![0.0; w + 2 * r];
+    let mut horizontal = Vec::<f64>::with_capacity(density.len());
+
+    for (row, dest_uninit) in density
+        .chunks_exact(w)
+        .zip(horizontal.spare_capacity_mut().chunks_exact_mut(w))
+    {
+        for (slot, &x) in padded[..r].iter_mut().zip(&left_x) {
+            // SAFETY: `reflect(x, w) < w == row.len()`.
+            *slot = f64::from(unsafe { *row.get_unchecked(x) });
         }
-        for (k, &weight) in kernel.iter().enumerate() {
-            for (sum, &v) in dest.iter_mut().zip(&padded[k..k + w]) {
-                *sum += weight * v;
+        for (slot, &v) in padded[r..r + w].iter_mut().zip(row) {
+            *slot = f64::from(v);
+        }
+        for (slot, &x) in padded[r + w..].iter_mut().zip(&right_x) {
+            // SAFETY: `reflect(x, w) < w == row.len()`.
+            *slot = f64::from(unsafe { *row.get_unchecked(x) });
+        }
+
+        for (slot, &c) in dest_uninit.iter_mut().zip(&padded[r..r + w]) {
+            slot.write(center * c);
+        }
+        // SAFETY: All `w` elements of `dest_uninit` were just initialized above.
+        let dest =
+            unsafe { std::slice::from_raw_parts_mut(dest_uninit.as_mut_ptr().cast::<f64>(), w) };
+        for (d, &weight) in (1..=r).zip(&half) {
+            // SAFETY: `1 <= d <= r` and `padded.len() == w + 2 * r`, so both `r - d..r - d + w`
+            // and `r + d..r + d + w` lie within `0..padded.len()`.
+            let (left, right) = unsafe {
+                (
+                    padded.get_unchecked(r - d..r - d + w),
+                    padded.get_unchecked(r + d..r + d + w),
+                )
+            };
+            for ((sum, &l), &rv) in dest.iter_mut().zip(left).zip(right) {
+                *sum = weight.mul_add(l + rv, *sum);
             }
         }
     }
+    // SAFETY: `density.len() == w * h`, so `chunks_exact_mut(w)` initialized every element.
+    unsafe {
+        horizontal.set_len(density.len());
+    }
+
+    let padded_y: Vec<usize> = (-radius..h as i64 + radius)
+        .map(|y| reflect(y, h) * w)
+        .collect();
+    let mut sums = vec![0.0; w];
     for (y, row) in density.chunks_exact_mut(w).enumerate() {
-        sums.fill(0.0);
-        for (k, &weight) in kernel.iter().enumerate() {
-            let start = reflect(y as i64 + k as i64 - radius, h) * w;
-            for (sum, &v) in sums.iter_mut().zip(&horizontal[start..start + w]) {
-                *sum += weight * v;
+        let center_start = padded_y[y + r];
+        // SAFETY: `center_start = ry * w` with `ry < h`, and `horizontal.len() == w * h`.
+        let center_row = unsafe { horizontal.get_unchecked(center_start..center_start + w) };
+        for (sum, &c) in sums.iter_mut().zip(center_row) {
+            *sum = center * c;
+        }
+        for (d, &weight) in (1..=r).zip(&half) {
+            // SAFETY: `1 <= d <= r` and `y < h`, so `y + r - d` and `y + r + d` are in
+            // `0..h + 2 * r == padded_y.len()`, and each stored row offset `+ w <= w * h`.
+            let (top, bot) = unsafe {
+                let ts = *padded_y.get_unchecked(y + r - d);
+                let bs = *padded_y.get_unchecked(y + r + d);
+                (
+                    horizontal.get_unchecked(ts..ts + w),
+                    horizontal.get_unchecked(bs..bs + w),
+                )
+            };
+            for ((sum, &t), &b) in sums.iter_mut().zip(top).zip(bot) {
+                *sum = weight.mul_add(t + b, *sum);
             }
         }
         for (pixel, &sum) in row.iter_mut().zip(&sums) {
@@ -783,27 +1001,35 @@ fn blur(mut density: Vec<f32>, w: usize, h: usize, sigma: f64) -> Vec<f32> {
     density
 }
 
-/// Normalized 1D Gaussian weights over `-radius..=radius` (`2 * radius + 1` taps summing to 1).
-fn gaussian_kernel(sigma: f64, radius: i64) -> Vec<f64> {
-    let raw: Vec<f64> = (-radius..=radius)
-        .map(|offset| (-0.5 * (offset as f64 / sigma).powi(2)).exp())
+/// Normalized symmetric 1D Gaussian weights: `(center_weight, positive_offset_weights[1..=radius])`
+/// where `center_weight + 2 * sum(positive_offset_weights) == 1`.
+fn gaussian_half_kernel(sigma: f64, radius: usize) -> (f64, Vec<f64>) {
+    let inv_sigma = 1.0 / sigma;
+    let half_raw: Vec<f64> = (1..=radius)
+        .map(|offset| (-0.5 * (offset as f64 * inv_sigma).powi(2)).exp())
         .collect();
-    let sum: f64 = raw.iter().sum();
-    raw.into_iter().map(|weight| weight / sum).collect()
+    let inv_sum = 1.0 / (1.0 + 2.0 * half_raw.iter().sum::<f64>());
+    (
+        inv_sum,
+        half_raw
+            .into_iter()
+            .map(|weight| weight * inv_sum)
+            .collect(),
+    )
 }
 
 /// Cuts the blurred density at each threshold and returns the cleaned base, shadow and
 /// accent masks, each nested inside the one before it.
 ///
-/// Every tier goes through [`Mask::clean`] on its own raw threshold mask and is then
+/// Every tier goes through [`Mask::clean_with`] on its own raw threshold mask and is then
 /// clipped to the tier below. Closing radius is three cells at 450 columns, so grids of
 /// 75 columns or fewer skip closing. Regions smaller than 0.3 percent of the grid are
 /// dropped, and base, shadow and accent keep at most 3, 6 and 5 regions. Accent allows
 /// regions half as small so small dark accents survive. Holes up to 0.3 percent of the
 /// grid are filled in every tier.
 ///
-/// The accent cap applies before [`Mask::fit_ellipses`]. An ellipse can merge nearby blobs, so
-/// the count usually stays within the cap. It is not a hard bound, since clipping an
+/// The accent cap applies before [`Mask::fit_ellipses_with`]. An ellipse can merge nearby blobs,
+/// so the count usually stays within the cap. It is not a hard bound, since clipping an
 /// ellipse to the shadow tier could split it.
 ///
 /// ```text
@@ -825,12 +1051,14 @@ fn masks(
     // The minimum area rounds up and the hole limit rounds down, so both limits err
     // toward keeping the image as drawn.
     let max_hole = (0.003 * area).floor() as usize;
-    let clean_tier = |threshold: f32, min_share: f64, cap: usize| {
-        Mask::from_threshold(density, w, h, threshold).clean(
+    let mut scratch = Scratch::default();
+    let mut clean_tier = |threshold: f32, min_share: f64, cap: usize| {
+        Mask::from_threshold(density, w, h, threshold).clean_with(
             radius,
             (min_share * area).ceil() as usize,
             cap,
             max_hole,
+            &mut scratch,
         )
     };
 
@@ -841,7 +1069,7 @@ fn masks(
     let shadow = clean_tier(thresholds[1], 0.003, 6).clip(&base);
     let accent_clipped = clean_tier(thresholds[2], 0.0015, 5).clip(&shadow);
     let (accent, accepted) = if ellipses {
-        accent_clipped.fit_ellipses(&shadow)
+        accent_clipped.fit_ellipses_with(&shadow, &mut scratch)
     } else {
         (accent_clipped, Vec::new())
     };
@@ -849,11 +1077,233 @@ fn masks(
     ([base, shadow, accent], accepted)
 }
 
-/// Row-major `w` by `h` binary mask whose `cells` length always equals `w * h`.
+/// Unpacks 8 bits of `byte` into 8 little-endian `0`/`1` byte lanes of a `u64` (SWAR).
+///
+/// # How collision-free SWAR bit spreading works
+///
+/// Spreading all 8 bits in one multiply (`byte as u64 * M`) causes adjacent bit copies to overlap
+/// and carry into neighboring lanes when `byte == 0xFF`. Splitting `byte` into two 4-bit nibbles
+/// placed in the low and high 32-bit halves (`lo4 | (hi4 << 32)`) and multiplying by
+/// `0x0020_4081 = 1 + (1 << 7) + (1 << 14) + (1 << 21)` leaves 3 guaranteed zero bits between
+/// every shifted 4-bit copy so carries are impossible:
+///
+/// ```text
+/// nibble n = [b3 b2 b1 b0]  (occupies bits 0..=3)
+/// n * 0x0020_4081:
+///   bits  0..=3 : [b3 b2 b1 b0]  -> bit  0 holds b0
+///   bits  4..=6 : 000 (guard)
+///   bits  7..=10: [b3 b2 b1 b0]  -> bit  8 holds b1
+///   bits 11..=13: 000 (guard)
+///   bits 14..=17: [b3 b2 b1 b0]  -> bit 16 holds b2
+///   bits 18..=20: 000 (guard)
+///   bits 21..=24: [b3 b2 b1 b0]  -> bit 24 holds b3  (max bit 24 < 32, never spills into hi4)
+///
+/// Masking with `0x0101_0101_0101_0101` isolates `[b0, b1, b2, b3, b4, b5, b6, b7]` as 8 `u8`
+/// lanes inside one `u64`, so `unpack_byte(b) + unpack_byte(s) + unpack_byte(a)` sums 8 cells
+/// across all 3 masks in two 64-bit integer additions.
+/// ```
+#[inline]
+fn unpack_byte(byte: u8) -> u64 {
+    let split = u64::from(byte & 0x0F) | (u64::from(byte >> 4) << 32);
+    split.wrapping_mul(0x0020_4081) & 0x0101_0101_0101_0101
+}
+
+/// Sums the three nested bit-packed masks per cell into a row-major `w * h` tone index buffer.
+fn tone_indices(base: &Mask, shadow: &Mask, accent: &Mask) -> Vec<u8> {
+    let (w, h, stride) = (base.w, base.h, base.stride);
+    debug_assert_eq!((shadow.w, shadow.h), (w, h));
+    debug_assert_eq!((accent.w, accent.h), (w, h));
+    let len = w * h;
+    let mut indices = Vec::<u8>::with_capacity(len);
+    let out_ptr = indices.as_mut_ptr();
+    let full_words = w / 64;
+    let rem_cells = w % 64;
+    let rem_full_bytes = rem_cells / 8;
+    let rem_tail_bits = rem_cells % 8;
+
+    for y in 0..h {
+        let row_off = y * stride;
+        // SAFETY: `y < h` and each iteration writes `full_words * 64 + rem_full_bytes * 8 +
+        // rem_tail_bits == w` bytes into `y * w..(y + 1) * w` within `indices.capacity() == w * h`.
+        unsafe {
+            let mut dst = out_ptr.add(y * w);
+            for wi in 0..full_words {
+                let bb = (*base.words.get_unchecked(row_off + wi)).to_le_bytes();
+                let sb = (*shadow.words.get_unchecked(row_off + wi)).to_le_bytes();
+                let ab = (*accent.words.get_unchecked(row_off + wi)).to_le_bytes();
+                for k in 0..8 {
+                    let sum8 = (unpack_byte(bb[k]) + unpack_byte(sb[k]) + unpack_byte(ab[k]))
+                        .to_le_bytes();
+                    std::ptr::copy_nonoverlapping(sum8.as_ptr(), dst, 8);
+                    dst = dst.add(8);
+                }
+            }
+            if rem_cells > 0 {
+                let last = row_off + full_words;
+                let bb = (*base.words.get_unchecked(last)).to_le_bytes();
+                let sb = (*shadow.words.get_unchecked(last)).to_le_bytes();
+                let ab = (*accent.words.get_unchecked(last)).to_le_bytes();
+                for k in 0..rem_full_bytes {
+                    let sum8 = (unpack_byte(bb[k]) + unpack_byte(sb[k]) + unpack_byte(ab[k]))
+                        .to_le_bytes();
+                    std::ptr::copy_nonoverlapping(sum8.as_ptr(), dst, 8);
+                    dst = dst.add(8);
+                }
+                if rem_tail_bits > 0 {
+                    let k = rem_full_bytes;
+                    let sum8 = (unpack_byte(bb[k]) + unpack_byte(sb[k]) + unpack_byte(ab[k]))
+                        .to_le_bytes();
+                    std::ptr::copy_nonoverlapping(sum8.as_ptr(), dst, rem_tail_bits);
+                }
+            }
+        }
+    }
+
+    // SAFETY: Every row `0..h` initialized `w` bytes, totaling `w * h == len` bytes.
+    unsafe {
+        indices.set_len(len);
+    }
+    indices
+}
+
+/// Bitmask retaining the valid `w % 64` low bits in the last `u64` word of a row.
+#[inline]
+fn tail_mask(w: usize) -> u64 {
+    let rem = w & 63;
+    if rem == 0 {
+        u64::MAX
+    } else {
+        (1u64 << rem) - 1
+    }
+}
+
+/// Sets bits `left..right` (`0 <= left < right`) to `1` in a bit-packed row.
+#[inline]
+fn set_bit_range(row: &mut [u64], left: usize, right: usize) {
+    debug_assert!(left < right);
+    let (l_wi, l_bi) = (left >> 6, left & 63);
+    let (r_wi, r_bi) = ((right - 1) >> 6, (right - 1) & 63);
+    let lo_mask = !0u64 << l_bi;
+    let hi_mask = !0u64 >> (63 - r_bi);
+    if l_wi == r_wi {
+        row[l_wi] |= lo_mask & hi_mask;
+    } else {
+        row[l_wi] |= lo_mask;
+        row[l_wi + 1..r_wi].fill(u64::MAX);
+        row[r_wi] |= hi_mask;
+    }
+}
+
+/// Clears bits `left..right` (`0 <= left < right`) to `0` in a bit-packed row.
+#[inline]
+fn clear_bit_range(row: &mut [u64], left: usize, right: usize) {
+    debug_assert!(left < right);
+    let (l_wi, l_bi) = (left >> 6, left & 63);
+    let (r_wi, r_bi) = ((right - 1) >> 6, (right - 1) & 63);
+    let lo_mask = !0u64 << l_bi;
+    let hi_mask = !0u64 >> (63 - r_bi);
+    if l_wi == r_wi {
+        row[l_wi] &= !(lo_mask & hi_mask);
+    } else {
+        row[l_wi] &= !lo_mask;
+        row[l_wi + 1..r_wi].fill(0);
+        row[r_wi] &= !hi_mask;
+    }
+}
+
+/// Sets bits `left..right` in `row` where `shadow_row` also has `1` bits.
+#[inline]
+fn set_bit_range_clipped(row: &mut [u64], shadow_row: &[u64], left: usize, right: usize) {
+    debug_assert!(left < right);
+    let (l_wi, l_bi) = (left >> 6, left & 63);
+    let (r_wi, r_bi) = ((right - 1) >> 6, (right - 1) & 63);
+    let lo_mask = !0u64 << l_bi;
+    let hi_mask = !0u64 >> (63 - r_bi);
+    if l_wi == r_wi {
+        row[l_wi] |= shadow_row[l_wi] & lo_mask & hi_mask;
+    } else {
+        row[l_wi] |= shadow_row[l_wi] & lo_mask;
+        for (dst, &s) in row[l_wi + 1..r_wi]
+            .iter_mut()
+            .zip(&shadow_row[l_wi + 1..r_wi])
+        {
+            *dst |= s;
+        }
+        row[r_wi] |= shadow_row[r_wi] & hi_mask;
+    }
+}
+
+/// Counts `1` bits in `left..right` (`0 <= left < right`) within a bit-packed row.
+#[inline]
+fn count_bits_in_range(row: &[u64], left: usize, right: usize) -> usize {
+    debug_assert!(left < right);
+    let (l_wi, l_bi) = (left >> 6, left & 63);
+    let (r_wi, r_bi) = ((right - 1) >> 6, (right - 1) & 63);
+    let lo_mask = !0u64 << l_bi;
+    let hi_mask = !0u64 >> (63 - r_bi);
+    if l_wi == r_wi {
+        (row[l_wi] & lo_mask & hi_mask).count_ones() as usize
+    } else {
+        let mut total = (row[l_wi] & lo_mask).count_ones() as usize;
+        for &word in &row[l_wi + 1..r_wi] {
+            total += word.count_ones() as usize;
+        }
+        total + (row[r_wi] & hi_mask).count_ones() as usize
+    }
+}
+
+/// Horizontal half-open span `(y, left, right)` within row `y`.
+type RowSpan = (u32, u32, u32);
+
+/// Reusable scratch buffers shared across morphology, component filtering, and hole filling.
+///
+/// Sharing one `Scratch` across all three tiers (`base`, `shadow`, `accent`) replaces ~140
+/// short-lived `Vec` allocations per [`mass_study`] call (6 morphology passes + 3 component passes
+/// + 3 hole-fill passes + ellipse fitting) with a single set of L1-cache-resident buffers.
+#[derive(Default)]
+struct Scratch {
+    /// Cached `(radius, half_widths)` table for disk morphology.
+    extents: Option<(usize, Vec<usize>)>,
+    /// Working bitset buffer A for horizontal dilation doubling.
+    morph_a: Vec<u64>,
+    /// Working bitset buffer B for horizontal dilation doubling.
+    morph_b: Vec<u64>,
+    /// Visited bitset for scanline flood fills.
+    seen: Vec<u64>,
+    /// DFS seed stack `(y, x)` for scanline flood fills.
+    stack: Vec<(u32, u32)>,
+    /// Flat `(y, left, right)` span arena across components or holes.
+    spans: Vec<RowSpan>,
+    /// Metadata for candidate foreground components meeting `min_area`.
+    regions: Vec<RegionMeta>,
+}
+
+/// Metadata for one eight-connected foreground component stored in [`Scratch::spans`].
+struct RegionMeta {
+    /// Total cell count across all horizontal spans of the component.
+    area: usize,
+    /// Row-major index `y * w + x` of the component's topmost-leftmost cell.
+    first: usize,
+    /// Start index in [`Scratch::spans`].
+    span_start: usize,
+    /// End index (exclusive) in [`Scratch::spans`].
+    span_end: usize,
+}
+
+/// Row-padded `w` by `h` binary mask packed into 64-bit words (`stride = w.div_ceil(64)`).
+///
+/// Bit `x & 63` of `words[y * stride + (x >> 6)]` is `1` for foreground (`true`). Unused trailing
+/// bits in the final word of each row are always `0`, preserving direct `PartialEq` comparison.
+///
+/// Packing 1 bit per cell instead of `Vec<bool>` (1 byte per cell) shrinks a `450 x 250` mask from
+/// `112.5 KB` to `16 KB` (fitting in L1 data cache) and lets bitwise operations, shifts, `popcnt`,
+/// and `trailing_zeros` / `leading_zeros` process 64 cells per register instruction.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Mask {
-    /// Foreground (`true`) / background (`false`) flags in row-major order.
-    cells: Vec<bool>,
+    /// Row-padded foreground bitset.
+    words: Vec<u64>,
+    /// Number of `u64` words per row (`w.div_ceil(64)`).
+    stride: usize,
     /// Grid width in cells.
     w: usize,
     /// Grid height in cells.
@@ -862,87 +1312,175 @@ struct Mask {
 
 /// One accent component accepted for moment-ellipse replacement by [`fit_component`].
 struct AcceptedFit {
-    /// Sorted cell indices of the original accent component, cleared before painting any ellipses
-    /// so a later component's removal never erases cells painted by an earlier ellipse.
-    original: Vec<usize>,
-    /// Cell indices covered by the rasterized ellipse prior to clipping against the shadow mask.
-    painted: Vec<usize>,
+    /// Row-sorted `(y, left, right)` spans of the original accent component, cleared before
+    /// painting any ellipses so a later removal never erases cells painted by an earlier ellipse.
+    original: Vec<RowSpan>,
+    /// `(y, left, right)` spans covered by the rasterized ellipse prior to shadow clipping.
+    painted: Vec<RowSpan>,
     /// Geometric ellipse parameters recorded in [`MassStudy::ellipses`].
     ellipse: Ellipse,
 }
 
 impl Mask {
-    /// Wraps `cells` as a `w` by `h` mask. In debug builds, asserts `cells.len() == w * h`.
-    fn new(cells: Vec<bool>, w: usize, h: usize) -> Self {
-        debug_assert_eq!(w * h, cells.len());
-        Self { cells, w, h }
-    }
-
-    /// Builds a `w` by `h` mask marking every cell whose `density` is at least `threshold`.
-    fn from_threshold(density: &[f32], w: usize, h: usize, threshold: f32) -> Self {
-        Self::new(
-            density.iter().map(|&value| value >= threshold).collect(),
+    /// Allocates an all-background (`false`) `w` by `h` mask.
+    fn empty(w: usize, h: usize) -> Self {
+        let stride = w.div_ceil(64);
+        Self {
+            words: vec![0u64; stride * h],
+            stride,
             w,
             h,
-        )
+        }
     }
 
-    /// Simplifies one threshold mask into a few solid regions.
+    /// Builds a `w` by `h` bit-packed mask marking every cell whose `density >= threshold`.
+    fn from_threshold(density: &[f32], w: usize, h: usize, threshold: f32) -> Self {
+        assert_eq!(density.len(), w * h);
+        let stride = w.div_ceil(64);
+        if stride == 0 || h == 0 {
+            return Self {
+                words: Vec::new(),
+                stride,
+                w,
+                h,
+            };
+        }
+        let mut words = vec![0u64; stride * h];
+        for (density_row, word_row) in density.chunks_exact(w).zip(words.chunks_exact_mut(stride)) {
+            for (chunk, slot) in density_row.chunks(64).zip(word_row.iter_mut()) {
+                *slot = pack_threshold_chunk(chunk, threshold);
+            }
+        }
+        Self {
+            words,
+            stride,
+            w,
+            h,
+        }
+    }
+
+    /// Simplifies one threshold mask into a few solid regions using shared `scratch` buffers.
     ///
     /// Closing (dilate, then erode by the same disk) bridges gaps narrower than the disk.
     /// Then the largest eight-connected regions of at least `min_area` cells are kept, up to
     /// `cap` of them. Last, four-connected background holes of at most `max_hole` cells that
     /// do not touch the border are filled. Dropped islands inside a kept region become part
     /// of its hole and can be filled.
-    fn clean(self, radius: usize, min_area: usize, cap: usize, max_hole: usize) -> Self {
-        self.close(radius)
-            .keep_largest(min_area, cap)
-            .fill_small_holes(max_hole)
+    fn clean_with(
+        self,
+        radius: usize,
+        min_area: usize,
+        cap: usize,
+        max_hole: usize,
+        scratch: &mut Scratch,
+    ) -> Self {
+        self.close_with(radius, scratch)
+            .keep_largest_with(min_area, cap, scratch)
+            .fill_small_holes_with(max_hole, scratch)
     }
 
     /// Closes narrow gaps by dilating and then eroding with the same disk `radius`.
     /// Returns `self` without allocating when `radius == 0`.
-    fn close(self, radius: usize) -> Self {
+    fn close_with(self, radius: usize, scratch: &mut Scratch) -> Self {
         if radius != 0 {
-            return self.dilate(radius).erode(radius);
+            return self
+                .morphology_with(radius, true, scratch)
+                .morphology_with(radius, false, scratch);
         }
         self
     }
 
-    /// Grows foreground (`true`) regions by a Euclidean disk of `radius` cells.
-    fn dilate(&self, radius: usize) -> Self {
-        self.morphology(radius, true)
-    }
-
-    /// Shrinks foreground (`true`) regions by a Euclidean disk of `radius` cells, clamping out-of-
-    /// bounds reads to the nearest border cell so border-touching masses are not eroded from
-    /// outside the frame.
-    fn erode(&self, radius: usize) -> Self {
-        self.morphology(radius, false)
-    }
-
     /// Retains up to `cap` largest eight-connected foreground regions of at least `min_area`
     /// cells, breaking area ties by earliest cell index in row-major scan order.
-    fn keep_largest(self, min_area: usize, cap: usize) -> Self {
-        let mut regions = self.foreground_components();
-        regions.sort_by_key(|cells| (std::cmp::Reverse(cells.len()), cells[0]));
-        let mut cells = vec![false; self.cells.len()];
-        for p in regions
-            .into_iter()
-            .filter(|region| region.len() >= min_area)
-            .take(cap)
-            .flatten()
-        {
-            cells[p] = true;
+    ///
+    /// # Compiler & algorithmic optimization notes
+    ///
+    /// 1. **Flat span arena + `O(1)` speckle rewind:** Instead of allocating a `Vec<usize>` of
+    ///    every cell index for every 1-pixel noise speckle (`Vec<Vec<usize>>`), horizontal spans
+    ///    append into `scratch.spans`. Components smaller than `min_area` simply call
+    ///    `scratch.spans.truncate(span_start)`, reclaiming memory in `O(1)` with zero heap churn.
+    ///
+    /// 2. **`O(K)` unstable partial selection (`select_nth_unstable_by_key`):**
+    ///
+    ///    ```text
+    ///    // Naive: full O(K log K) stable driftsort (allocates merge scratch + ~8k lines of asm)
+    ///    regions.sort_by_key(|r| (Reverse(r.area), r.first));
+    ///    regions.truncate(cap);
+    ///
+    ///    // Partial selection: `r.first` is unique per disjoint region, so keys never tie and
+    ///    // sort stability is redundant; introselect partitions the top `cap` (3..=6) in O(K).
+    ///    regions.select_nth_unstable_by_key(cap - 1, |r| (Reverse(r.area), r.first));
+    ///    regions.truncate(cap);
+    ///    ```
+    fn keep_largest_with(self, min_area: usize, cap: usize, scratch: &mut Scratch) -> Self {
+        let (w, h, stride) = (self.w, self.h, self.stride);
+        if cap == 0 || w == 0 || h == 0 {
+            return Self::empty(w, h);
         }
-        Self::new(cells, self.w, self.h)
+        scratch.seen.clear();
+        scratch.seen.resize(stride * h, 0);
+        scratch.spans.clear();
+        scratch.regions.clear();
+
+        for y in 0..h {
+            let row_off = y * stride;
+            for wi in 0..stride {
+                let mut avail = self.words[row_off + wi] & !scratch.seen[row_off + wi];
+                while avail != 0 {
+                    let x = (wi << 6) + avail.trailing_zeros() as usize;
+                    let span_start = scratch.spans.len();
+                    let mut area = 0usize;
+                    self.flood_spans::<true, true>(
+                        y,
+                        x,
+                        &mut scratch.seen,
+                        &mut scratch.stack,
+                        |sy, left, right| {
+                            area += right - left;
+                            scratch.spans.push((sy as u32, left as u32, right as u32));
+                        },
+                    );
+                    if area >= min_area {
+                        scratch.regions.push(RegionMeta {
+                            area,
+                            first: y * w + x,
+                            span_start,
+                            span_end: scratch.spans.len(),
+                        });
+                    } else {
+                        scratch.spans.truncate(span_start);
+                    }
+                    avail = self.words[row_off + wi] & !scratch.seen[row_off + wi];
+                }
+            }
+        }
+
+        if scratch.regions.len() > cap {
+            scratch
+                .regions
+                .select_nth_unstable_by_key(cap - 1, |r| (std::cmp::Reverse(r.area), r.first));
+            scratch.regions.truncate(cap);
+        }
+
+        let mut out = Self::empty(w, h);
+        for region in &scratch.regions {
+            for &(sy, left, right) in &scratch.spans[region.span_start..region.span_end] {
+                let sy = sy as usize;
+                set_bit_range(
+                    &mut out.words[sy * stride..(sy + 1) * stride],
+                    left as usize,
+                    right as usize,
+                );
+            }
+        }
+        out
     }
 
     /// Intersects `self` with `parent` in place and returns the clipped mask.
     fn clip(mut self, parent: &Self) -> Self {
         debug_assert_eq!((self.w, self.h), (parent.w, parent.h));
-        for (cell, &p) in self.cells.iter_mut().zip(&parent.cells) {
-            *cell &= p;
+        for (word, &p) in self.words.iter_mut().zip(&parent.words) {
+            *word &= p;
         }
         self
     }
@@ -965,24 +1503,36 @@ impl Mask {
     ///       and  |E and C| / |E or C|  >= 0.74   (E ellipse cells, C component)
     ///       and  |E and shadow| / |E|  >= 0.98
     /// ```
-    fn fit_ellipses(mut self, shadow: &Self) -> (Self, Vec<Ellipse>) {
+    fn fit_ellipses_with(mut self, shadow: &Self, scratch: &mut Scratch) -> (Self, Vec<Ellipse>) {
         debug_assert_eq!((self.w, self.h), (shadow.w, shadow.h));
         let accepted: Vec<AcceptedFit> = self
-            .foreground_components()
+            .component_spans(scratch)
             .into_iter()
-            .filter_map(|cells| fit_component(cells, shadow))
+            .filter_map(|(spans, area)| fit_component(spans, area, shadow))
             .collect();
+        let stride = self.stride;
         // Clear every accepted component before painting so later fits cannot erase earlier ellipses.
         for fit in &accepted {
-            for &p in &fit.original {
-                self.cells[p] = false;
+            for &(y, left, right) in &fit.original {
+                let y = y as usize;
+                clear_bit_range(
+                    &mut self.words[y * stride..(y + 1) * stride],
+                    left as usize,
+                    right as usize,
+                );
             }
         }
         let fits = accepted
             .into_iter()
             .map(|fit| {
-                for p in fit.painted {
-                    self.cells[p] = shadow.cells[p];
+                for (y, left, right) in fit.painted {
+                    let y = y as usize;
+                    set_bit_range_clipped(
+                        &mut self.words[y * stride..(y + 1) * stride],
+                        &shadow.words[y * stride..(y + 1) * stride],
+                        left as usize,
+                        right as usize,
+                    );
                 }
                 fit.ellipse
             })
@@ -994,229 +1544,431 @@ impl Mask {
     ///
     /// A cell turns on under dilation when any cell of the disk around it is `true`, and turns
     /// off under erosion when any cell of the disk around it is `false`. Both reduce to testing
-    /// whether the disk covers at least one target cell (`cell == dilate`), flipping the resulting
-    /// hit map once at the end for erosion.
+    /// whether the disk covers at least one target bit (`cell == dilate`), flipping the resulting
+    /// hit bitset once at the end for erosion.
     ///
-    /// Positions past the left or right edge clamp to the nearest edge cell, which never changes
-    /// whether a chord `[x - e, x + e]` contains a hit because `x = 0` or `x = w - 1` already lies
-    /// inside the chord. Padding each row's prefix-sum array with `radius + 1` leading zeros and
-    /// `radius` trailing copies of the row total makes every chord difference in-bounds without
-    /// per-column clamping. A zero `radius` returns a clone unchanged.
+    /// # Compiler & SWAR optimization notes
     ///
-    /// ```text
-    /// radius r = 2 disk     row half-width e = round_ties_even(sqrt(r^2 - dy^2))
-    /// . . # . .
-    /// # # # # #             padded prefix row (stride = w + 2r + 1):
-    /// # # # # #               [0 ..= r: 0] [r + 1 ..= r + w: prefix sums] [r + w + 1 ..: total]
-    /// # # # # #             chord [x - e, x + e] hit <=> row[r + e + 1 + x] != row[r - e + x]
-    /// . . # . .
-    /// ```
-    fn morphology(&self, radius: usize, dilate: bool) -> Self {
-        let (w, h) = (self.w, self.h);
-        if radius == 0 || self.cells.is_empty() {
+    /// - **Zero-padding equals edge clamping:** Clamping `x + dx` outside `0..w` lands on `0` or
+    ///   `w - 1`, which already belong to `[x - e, x + e]` for any `x in 0..w` and `e >= 0`.
+    ///   Zero-filled shifts therefore produce the exact same hits without border replication.
+    /// - **Incremental binary-doubling horizontal shifts:** Stepping `dy` backwards from
+    ///   `min(radius, h - 1)` down to `0` visits nondecreasing chord half-widths `e`. Instead of
+    ///   recomputing `[x - e, x + e]` from scratch for each `dy`, `morph_a` expands its horizontal
+    ///   reach `r -> r + step` incrementally via `step = min(need - r, r + 1, 63)` (`1, 2, 4, ...`):
+    ///
+    ///   ```text
+    ///   reach = 0:  {0}
+    ///   step  = 1:  {-1} U {0} U {+1}           = [-1..=1]   (reach = 1)
+    ///   step  = 2:  [-3..=-1] U [-1..=1] U [1..=3] = [-3..=3] (reach = 3, in 2 shifts!)
+    ///   ```
+    ///
+    ///   Keeping `step <= r + 1` ensures every distance `d in 0..=r + step` decomposes into two
+    ///   same-sign steps (`d = d1 + d2` with `0 <= d1 <= r`, `d2 in {0, step}`), so intermediate
+    ///   positions never step past `w`, get clipped by `tail_mask`, and fail to shift back inside.
+    /// - **Flat 1D slice vertical ORs:** Rather than a short per-row inner loop of length
+    ///   `stride` (`3..=8` words, too short for wide SIMD unrolling), `hits[..span]` and
+    ///   `morph_a[dy * stride..]` are combined as a single contiguous slice of `stride * (h - dy)`
+    ///   `u64` words, which LLVM unrolls into 512-cell-per-iteration SIMD `orr` instructions.
+    fn morphology_with(&self, radius: usize, dilate: bool, scratch: &mut Scratch) -> Self {
+        let (w, h, stride) = (self.w, self.h, self.stride);
+        if radius == 0 || w == 0 || h == 0 {
             return self.clone();
         }
-        // Disk symmetry means `|-dy| == |dy|`, so compute each row half-width once.
-        let r2 = radius * radius;
-        let extents: Vec<usize> = (0..=radius)
-            .map(|dy| ((r2 - dy * dy) as f64).sqrt().round_ties_even() as usize)
-            .collect();
-
-        // Prefix counts of target cells (`cell == dilate`), padded by `radius` repeated edge
-        // counts on both sides so every chord reads two in-bounds slots without clamping.
-        let stride = w + 2 * radius + 1;
-        let mut prefix = vec![0u32; stride * h];
-        for (mask_row, prefix_row) in self
-            .cells
-            .chunks_exact(w)
-            .zip(prefix.chunks_exact_mut(stride))
+        let tail = tail_mask(w);
+        if scratch
+            .extents
+            .as_ref()
+            .is_none_or(|&(cached_r, _)| cached_r != radius)
         {
-            let mut count = 0u32;
-            for (&cell, slot) in mask_row.iter().zip(&mut prefix_row[radius + 1..]) {
-                count += u32::from(cell == dilate);
-                *slot = count;
-            }
-            prefix_row[radius + 1 + w..].fill(count);
+            let r2 = radius * radius;
+            let table = (0..=radius)
+                .map(|dy| ((r2 - dy * dy) as f64).sqrt().round_ties_even() as usize)
+                .collect();
+            scratch.extents = Some((radius, table));
         }
-        let prefix_row = |y: usize| &prefix[y * stride..(y + 1) * stride];
+        let extents = &scratch.extents.as_ref().unwrap().1;
 
-        // A hit means the disk around the cell covers at least one target cell.
-        let mut hits = vec![false; self.cells.len()];
-        for (y, hit_row) in hits.chunks_exact_mut(w).enumerate() {
-            // Every disk includes its own center, so a full center row hits everywhere.
-            if prefix_row(y)[stride - 1] == w as u32 {
-                hit_row.fill(true);
-                continue;
+        let total_words = stride * h;
+        scratch.morph_a.clear();
+        if dilate {
+            scratch.morph_a.extend_from_slice(&self.words);
+        } else {
+            scratch.morph_a.resize(total_words, 0);
+            for (src_row, dst_row) in self
+                .words
+                .chunks_exact(stride)
+                .zip(scratch.morph_a.chunks_exact_mut(stride))
+            {
+                for (d, &s) in dst_row[..stride - 1].iter_mut().zip(&src_row[..stride - 1]) {
+                    *d = !s;
+                }
+                dst_row[stride - 1] = !src_row[stride - 1] & tail;
             }
-            // Rows past the grid are skipped: clamping would land on row `0` or `h - 1`, which
-            // the disk already visits with a wider chord.
-            for (offset, &extent) in extents.iter().enumerate() {
-                let below = (offset > 0 && y + offset < h).then_some(y + offset);
-                for ny in [y.checked_sub(offset), below].into_iter().flatten() {
-                    let row = prefix_row(ny);
-                    if row[stride - 1] == 0 {
-                        continue;
-                    }
-                    let right = &row[radius + extent + 1..][..w];
-                    let left = &row[radius - extent..][..w];
-                    for ((hit, &r), &l) in hit_row.iter_mut().zip(right).zip(left) {
-                        *hit |= r != l;
-                    }
+        }
+        scratch.morph_b.resize(total_words, 0);
+
+        let mut hits = vec![0u64; total_words];
+        let mut reach = 0usize;
+        for dy in (0..=radius.min(h - 1)).rev() {
+            let need = extents[dy];
+            while reach < need {
+                let step = (need - reach).min(reach + 1).min(63);
+                dilate_rows_horiz(&scratch.morph_a, &mut scratch.morph_b, stride, tail, step);
+                std::mem::swap(&mut scratch.morph_a, &mut scratch.morph_b);
+                reach += step;
+            }
+            if dy == 0 {
+                for (hit, &c) in hits.iter_mut().zip(&scratch.morph_a) {
+                    *hit |= c;
+                }
+            } else {
+                let span = (h - dy) * stride;
+                let off = dy * stride;
+                for (hit, &c) in hits[..span].iter_mut().zip(&scratch.morph_a[off..]) {
+                    *hit |= c;
+                }
+                for (hit, &c) in hits[off..].iter_mut().zip(&scratch.morph_a[..span]) {
+                    *hit |= c;
                 }
             }
         }
 
         if !dilate {
-            hits.iter_mut().for_each(|hit| *hit = !*hit);
+            for row in hits.chunks_exact_mut(stride) {
+                for word in &mut row[..stride - 1] {
+                    *word = !*word;
+                }
+                row[stride - 1] = !row[stride - 1] & tail;
+            }
         }
 
-        Self::new(hits, w, h)
+        Self {
+            words: hits,
+            stride,
+            w,
+            h,
+        }
     }
 
-    /// Scanline flood fill from `first` over cells equal to `target`, calling
-    /// `on_span(row, left, right)` once for each maximal horizontal span `left..right` (within the
-    /// row starting at `row = y * w`) belonging to the connected component.
+    /// Bit-parallel scanline flood fill from `(first_y, first_x)` over cells equal to `TARGET`,
+    /// calling `on_span(y, left, right)` once for each maximal horizontal span `left..right` in
+    /// row `y`.
     ///
-    /// `diagonal` selects eight-connectivity (`true`) vs. four-connectivity (`false`):
+    /// `DIAGONAL` selects eight-connectivity (`true`) vs. four-connectivity (`false`).
     ///
-    /// ```text
-    /// diagonal = true (8-connected)    diagonal = false (4-connected)
-    ///   n n n                            . n .
-    ///   n p n                            n p n
-    ///   n n n                            . n .
-    /// ```
+    /// # Compiler & bithack optimization notes
     ///
-    /// Callers must pass an unvisited `first` cell matching `target`, a `seen` slice of length
-    /// `self.cells.len()`, and an empty `stack` (which is drained back to empty before returning).
-    fn flood_spans(
+    /// - **Const generics (`TARGET`, `DIAGONAL`):** Monomorphizes away polarity and connectivity
+    ///   branches inside the hot DFS loop without duplicating source code.
+    /// - **Coordinate pairs `(y, x): (u32, u32)` on the stack:** Packing `(y, x)` in 8 bytes (the
+    ///   same footprint as one `usize`) avoids recovering `row = (p / w) * w` via a non-constant
+    ///   64-bit hardware `udiv` on every popped seed.
+    /// - **64-cell span expansion (`leading_zeros` / `trailing_zeros`) & parallel seed detection:**
+    ///   Instead of stepping `left -= 1` and `right += 1` cell-by-cell and scanning `start..end`
+    ///   with branchy `if hit && !in_run` state, bitwise operations find span endpoints and every
+    ///   neighboring run's leftmost seed across 64 cells at once:
+    ///
+    ///   ```text
+    ///   avail          = 0011_1100_0110_0000   (unvisited target bits on neighbor row)
+    ///   avail << 1     = 0111_1000_1100_0000   (shifted by 1, carrying bit 63 of previous word)
+    ///   avail & !shift = 0000_0100_0010_0000   (`1` only at the start of each contiguous run!)
+    ///
+    ///   // Enumerate only set run-start bits via Kernighan's `bits &= bits - 1`:
+    ///   while bits != 0 { push(bits.trailing_zeros()); bits &= bits - 1; }
+    ///   ```
+    fn flood_spans<const TARGET: bool, const DIAGONAL: bool>(
         &self,
-        first: usize,
-        target: bool,
-        diagonal: bool,
-        seen: &mut [bool],
-        stack: &mut Vec<usize>,
+        first_y: usize,
+        first_x: usize,
+        seen: &mut [u64],
+        stack: &mut Vec<(u32, u32)>,
         mut on_span: impl FnMut(usize, usize, usize),
     ) {
-        let (w, len) = (self.w, self.cells.len());
-        let pad = usize::from(diagonal);
+        let (w, h, stride) = (self.w, self.h, self.stride);
+        let tail = tail_mask(w);
+        let pad = usize::from(DIAGONAL);
+        let word_at = |row: &[u64], wi: usize| -> u64 {
+            // SAFETY: Callers only pass `wi < stride == row.len()`.
+            let v = unsafe { *row.get_unchecked(wi) };
+            if TARGET {
+                v
+            } else if wi + 1 == stride {
+                !v & tail
+            } else {
+                !v
+            }
+        };
 
-        stack.push(first);
-        while let Some(p) = stack.pop() {
-            if seen[p] {
+        stack.push((first_y as u32, first_x as u32));
+        while let Some((y_u32, x_u32)) = stack.pop() {
+            let (y, x) = (y_u32 as usize, x_u32 as usize);
+            let row_off = y * stride;
+            let (wi, bi) = (x >> 6, x & 63);
+            if (seen[row_off + wi] >> bi) & 1 != 0 {
                 continue;
             }
-            let row = p / w * w;
-            let row_end = row + w;
-            let mut left = p;
-            let mut right = p + 1;
-            while left > row && self.cells[left - 1] == target {
-                left -= 1;
-            }
-            while right < row_end && self.cells[right] == target {
-                right += 1;
-            }
-            seen[left..right].fill(true);
-            on_span(row, left, right);
-            let start = (left - row).saturating_sub(pad);
-            let end = (right - row + pad).min(w);
-            // One seed is enough for each overlapping run on the adjacent rows.
-            for neighbor in [row.checked_sub(w), (row_end < len).then_some(row_end)]
+            let mask_row = &self.words[row_off..row_off + stride];
+            let w0 = word_at(mask_row, wi);
+
+            let left_run = ((!w0) << (63 - bi)).leading_zeros() as usize;
+            let left = if left_run <= bi {
+                (wi << 6) + bi + 1 - left_run
+            } else {
+                let mut cur_wi = wi;
+                loop {
+                    if cur_wi == 0 {
+                        break 0;
+                    }
+                    cur_wi -= 1;
+                    let pw = word_at(mask_row, cur_wi);
+                    if pw != u64::MAX {
+                        break (cur_wi << 6) + 64 - (!pw).leading_zeros() as usize;
+                    }
+                }
+            };
+
+            let right_shifted = (!w0) >> bi;
+            let right = if right_shifted != 0 {
+                (wi << 6) + bi + right_shifted.trailing_zeros() as usize
+            } else {
+                let mut cur_wi = wi + 1;
+                loop {
+                    if cur_wi == stride {
+                        break w;
+                    }
+                    let nw = word_at(mask_row, cur_wi);
+                    if nw != u64::MAX {
+                        break (cur_wi << 6) + (!nw).trailing_zeros() as usize;
+                    }
+                    cur_wi += 1;
+                }
+            };
+
+            set_bit_range(&mut seen[row_off..row_off + stride], left, right);
+            on_span(y, left, right);
+
+            let start = left.saturating_sub(pad);
+            let end = (right + pad).min(w);
+            let (s_wi, s_bi) = (start >> 6, start & 63);
+            let (e_wi, e_bi) = ((end - 1) >> 6, (end - 1) & 63);
+            let s_mask = !0u64 << s_bi;
+            let e_mask = !0u64 >> (63 - e_bi);
+
+            for ny in [y.checked_sub(1), (y + 1 < h).then_some(y + 1)]
                 .into_iter()
                 .flatten()
             {
-                let mut in_run = false;
-                for q in neighbor + start..neighbor + end {
-                    let hit = !seen[q] && self.cells[q] == target;
-                    if hit && !in_run {
-                        stack.push(q);
+                let n_off = ny * stride;
+                let n_mask = &self.words[n_off..n_off + stride];
+                let n_seen = &seen[n_off..n_off + stride];
+                let mut prev_hi = 0u64;
+                for n_wi in s_wi..=e_wi {
+                    // SAFETY: `e_wi = (end - 1) >> 6 < stride == n_seen.len()`.
+                    let mut avail = word_at(n_mask, n_wi) & !unsafe { *n_seen.get_unchecked(n_wi) };
+                    if n_wi == s_wi {
+                        avail &= s_mask;
                     }
-                    in_run = hit;
+                    if n_wi == e_wi {
+                        avail &= e_mask;
+                    }
+                    let starts = avail & !((avail << 1) | prev_hi);
+                    prev_hi = avail >> 63;
+                    let mut bits = starts;
+                    while bits != 0 {
+                        let bx = (n_wi << 6) + bits.trailing_zeros() as usize;
+                        stack.push((ny as u32, bx as u32));
+                        bits &= bits - 1;
+                    }
                 }
             }
         }
     }
 
-    /// Returns eight-connected foreground (`true`) regions as cell index lists in scan order.
-    ///
-    /// Each region's first cell is its topmost, then leftmost cell, which gives a stable key for
-    /// ordering. The other cells follow in no particular order.
-    fn foreground_components(&self) -> Vec<Vec<usize>> {
-        let mut seen = vec![false; self.cells.len()];
-        let mut stack = Vec::new();
+    /// Returns eight-connected foreground (`true`) regions as `(spans, area)` pairs in row-major
+    /// scan order of each region's topmost-leftmost cell.
+    fn component_spans(&self, scratch: &mut Scratch) -> Vec<(Vec<RowSpan>, usize)> {
+        let (h, stride) = (self.h, self.stride);
+        scratch.seen.clear();
+        scratch.seen.resize(stride * h, 0);
         let mut result = Vec::new();
-        for first in 0..self.cells.len() {
-            if seen[first] || !self.cells[first] {
-                continue;
+        for y in 0..h {
+            let row_off = y * stride;
+            for wi in 0..stride {
+                let mut avail = self.words[row_off + wi] & !scratch.seen[row_off + wi];
+                while avail != 0 {
+                    let x = (wi << 6) + avail.trailing_zeros() as usize;
+                    let mut spans = Vec::new();
+                    let mut area = 0usize;
+                    self.flood_spans::<true, true>(
+                        y,
+                        x,
+                        &mut scratch.seen,
+                        &mut scratch.stack,
+                        |sy, left, right| {
+                            area += right - left;
+                            spans.push((sy as u32, left as u32, right as u32));
+                        },
+                    );
+                    result.push((spans, area));
+                    avail = self.words[row_off + wi] & !scratch.seen[row_off + wi];
+                }
             }
-            let mut cells = Vec::new();
-            self.flood_spans(
-                first,
-                true,
-                true,
-                &mut seen,
-                &mut stack,
-                |_, left, right| {
-                    cells.extend(left..right);
-                },
-            );
-            result.push(cells);
         }
         result
     }
 
     /// Fills four-connected `false` components of at most `max_hole` cells that do not touch the
-    /// grid border, reusing one bounded scratch vector instead of allocating exterior background
-    /// regions.
+    /// grid border, reusing `scratch` instead of allocating exterior background regions.
     ///
     /// Seeds are only started on interior cells (`1..w - 1`, `1..h - 1`): background components
     /// without interior cells lie entirely on the border and cannot be enclosed holes, while
     /// interior-seeded components that reach the border or exceed `max_hole` clear `enclosed` and
-    /// stop buffering indices while [`Self::flood_spans`] finishes marking `seen`.
-    ///
-    /// Holes use four-neighbor links while foreground regions use eight, so a diagonal gap never
-    /// counts as both a region link and a way out of a hole.
-    fn fill_small_holes(mut self, max_hole: usize) -> Self {
-        let (w, h) = (self.w, self.h);
+    /// stop buffering spans while [`Self::flood_spans`] finishes marking `seen`.
+    fn fill_small_holes_with(mut self, max_hole: usize, scratch: &mut Scratch) -> Self {
+        let (w, h, stride) = (self.w, self.h, self.stride);
         if max_hole == 0 || w < 3 || h < 3 {
             return self;
         }
-        let len = self.cells.len();
-        let mut seen = vec![false; len];
-        let mut stack = Vec::new();
-        let mut hole = Vec::with_capacity(max_hole);
+        scratch.seen.clear();
+        scratch.seen.resize(stride * h, 0);
+
+        let interior_end = w - 1;
+        let last_wi = (interior_end - 1) >> 6;
+        let last_mask = !0u64 >> (63 - ((interior_end - 1) & 63));
 
         for y in 1..h - 1 {
-            let row_start = y * w;
-            for first in row_start + 1..row_start + w - 1 {
-                if seen[first] || self.cells[first] {
-                    continue;
+            let row_off = y * stride;
+            for wi in 0..=last_wi {
+                let mut col_mask = u64::MAX;
+                if wi == 0 {
+                    col_mask &= !1u64;
                 }
-                hole.clear();
-                let mut enclosed = true;
-                self.flood_spans(
-                    first,
-                    false,
-                    false,
-                    &mut seen,
-                    &mut stack,
-                    |row, left, right| {
-                        let on_border =
-                            row == 0 || row + w == len || left == row || right == row + w;
-                        if enclosed && (on_border || hole.len() + right - left > max_hole) {
-                            enclosed = false;
-                        } else if enclosed {
-                            hole.extend(left..right);
+                if wi == last_wi {
+                    col_mask &= last_mask;
+                }
+                let mut avail = !self.words[row_off + wi] & !scratch.seen[row_off + wi] & col_mask;
+                while avail != 0 {
+                    let first_x = (wi << 6) + avail.trailing_zeros() as usize;
+                    scratch.spans.clear();
+                    let mut hole_area = 0usize;
+                    let mut enclosed = true;
+                    self.flood_spans::<false, false>(
+                        y,
+                        first_x,
+                        &mut scratch.seen,
+                        &mut scratch.stack,
+                        |sy, left, right| {
+                            let on_border = sy == 0 || sy + 1 == h || left == 0 || right == w;
+                            hole_area += right - left;
+                            if enclosed && (on_border || hole_area > max_hole) {
+                                enclosed = false;
+                            } else if enclosed {
+                                scratch.spans.push((sy as u32, left as u32, right as u32));
+                            }
+                        },
+                    );
+                    if enclosed {
+                        for &(sy, left, right) in &scratch.spans {
+                            let sy = sy as usize;
+                            set_bit_range(
+                                &mut self.words[sy * stride..(sy + 1) * stride],
+                                left as usize,
+                                right as usize,
+                            );
                         }
-                    },
-                );
-                if enclosed {
-                    for &p in &hole {
-                        self.cells[p] = true;
                     }
+                    avail = !self.words[row_off + wi] & !scratch.seen[row_off + wi] & col_mask;
                 }
             }
         }
         self
+    }
+}
+
+/// Packs up to 64 `f32` values into a `u64` bitmask (`bit i = 1` iff `chunk[i] >= threshold`).
+///
+/// # SIMD bit-packing pattern (`aarch64` NEON)
+///
+/// A scalar `word |= u64::from(v >= threshold) << i` loop has a loop-variant shift count that
+/// AArch64 LLVM frequently leaves scalar. On NEON (which lacks x86's single-instruction
+/// `movmskps`), 16 floats are packed in parallel by narrowing four `vcgeq_f32` masks
+/// (`0xFFFF_FFFF` / `0`) down to bytes via `vuzp1q_u16` + `vuzp1q_u8`, masking with powers of two
+/// `[1, 2, 4, 8, 16, 32, 64, 128]`, and horizontally summing each 8-byte half with `vaddv_u8`.
+#[inline]
+fn pack_threshold_chunk(chunk: &[f32], threshold: f32) -> u64 {
+    debug_assert!(chunk.len() <= 64);
+    let mut word = 0u64;
+
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    let (bit_base, tail) = {
+        use std::arch::aarch64::*;
+        const WEIGHTS: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
+        let (blocks, tail) = chunk.as_chunks::<16>();
+        // SAFETY: `WEIGHTS` has 16 bytes, and each `block` is a 16-element `[f32; 16]` array
+        // allowing four 4-float loads at offsets `0, 4, 8, 12`.
+        unsafe {
+            let thresh = vdupq_n_f32(threshold);
+            let weights = vld1q_u8(WEIGHTS.as_ptr());
+            for (b_idx, block) in blocks.iter().enumerate() {
+                let ptr = block.as_ptr();
+                let c0 = vcgeq_f32(vld1q_f32(ptr), thresh);
+                let c1 = vcgeq_f32(vld1q_f32(ptr.add(4)), thresh);
+                let c2 = vcgeq_f32(vld1q_f32(ptr.add(8)), thresh);
+                let c3 = vcgeq_f32(vld1q_f32(ptr.add(12)), thresh);
+                let h01 = vuzp1q_u16(vreinterpretq_u16_u32(c0), vreinterpretq_u16_u32(c1));
+                let h23 = vuzp1q_u16(vreinterpretq_u16_u32(c2), vreinterpretq_u16_u32(c3));
+                let bytes = vuzp1q_u8(vreinterpretq_u8_u16(h01), vreinterpretq_u8_u16(h23));
+                let masked = vandq_u8(bytes, weights);
+                let lo = vaddv_u8(vget_low_u8(masked));
+                let hi = vaddv_u8(vget_high_u8(masked));
+                let mask16 = u64::from(lo) | (u64::from(hi) << 8);
+                word |= mask16 << (b_idx * 16);
+            }
+        }
+        (blocks.len() * 16, tail)
+    };
+    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+    let (bit_base, tail) = (0usize, chunk);
+
+    for (i, &value) in tail.iter().enumerate() {
+        word |= u64::from(value >= threshold) << (bit_base + i);
+    }
+    word
+}
+
+/// Horizontally dilates every `stride`-word bit-row in `src` by `[-s..=s]` (`1 <= s <= 63`) into
+/// `dst`, clearing trailing bits past `w` via `tail`.
+fn dilate_rows_horiz(src: &[u64], dst: &mut [u64], stride: usize, tail: u64, s: usize) {
+    debug_assert!((1..64).contains(&s));
+    if stride == 1 {
+        for (&cur, slot) in src.iter().zip(dst.iter_mut()) {
+            *slot = ((cur << s) | cur | (cur >> s)) & tail;
+        }
+        return;
+    }
+    let inv_s = 64 - s;
+    for (row, out) in src.chunks_exact(stride).zip(dst.chunks_exact_mut(stride)) {
+        let mut prev = 0u64;
+        for i in 0..stride {
+            // SAFETY: `row.len() == out.len() == stride` and `i < stride`.
+            let cur = unsafe { *row.get_unchecked(i) };
+            let next = if i + 1 < stride {
+                unsafe { *row.get_unchecked(i + 1) }
+            } else {
+                0
+            };
+            let shl = (cur << s) | (prev >> inv_s);
+            let shr = (cur >> s) | (next << inv_s);
+            unsafe {
+                *out.get_unchecked_mut(i) = shl | cur | shr;
+            }
+            prev = cur;
+        }
+        // SAFETY: `stride > 1`.
+        unsafe {
+            *out.get_unchecked_mut(stride - 1) &= tail;
+        }
     }
 }
 
@@ -1226,48 +1978,66 @@ impl Mask {
 /// - It has fewer than 5 cells.
 /// - Any cell lies on the grid border (`x == 0`, `x == w - 1`, `y == 0`, or `y == h - 1`).
 /// - Its covariance minor eigenvalue is nonpositive or `major / minor > ELLIPSE_MAX_ASPECT_SQUARED`.
-/// - The rasterized ellipse is empty, has IoU below [`ELLIPSE_MIN_IOU`] with `cells`, or has
+/// - The rasterized ellipse is empty, has IoU below [`ELLIPSE_MIN_IOU`] with the component, or has
 ///   shadow containment below [`ELLIPSE_MIN_CONTAINMENT`].
 ///
-/// Sorting `cells` ascending fixes floating-point summation order for deterministic centroids and
-/// covariances, and allows linear two-pointer intersection counting as `p = y * w + x` advances
-/// monotonically across the ellipse's axis-aligned bounding window.
-fn fit_component(mut cells: Vec<usize>, shadow: &Mask) -> Option<AcceptedFit> {
-    if cells.len() < 5 {
+/// # Compiler optimization notes
+///
+/// - **Division-free moments with deterministic float summation:** A flat `cells: Vec<usize>`
+///   representation requires sorting hundreds of indices and computing `(p % w, p / w)` (`udiv`)
+///   twice per cell across the centroid and covariance passes. Because `flood_spans` emits
+///   disjoint maximal horizontal spans `(y, left, right)`, sorting ~10–30 spans ascending visits
+///   every `(x, y)` cell in the exact same row-major order — preserving bit-for-bit IEEE-754 sums
+///   with zero integer divisions.
+/// - **Side-effect-free inner scanline loop:** Pushing every rasterized cell index into a `Vec`
+///   and walking a two-pointer intersection slice inside the `for x` loop puts allocator calls and
+///   data-dependent branches on every pixel. Tracking `run_start` flushes at most one span per row
+///   on convex ellipses, computing row containment via hardware `popcnt` ([`count_bits_in_range`])
+///   and component overlap via `O(1)` interval intersection `[left, right) ∩ [sl, sr)`.
+fn fit_component(mut spans: Vec<RowSpan>, area: usize, shadow: &Mask) -> Option<AcceptedFit> {
+    if area < 5 {
         return None;
     }
     let (w, h) = (shadow.w, shadow.h);
-    // Sorted cells fix summation order and allow a linear merge check for intersections below.
-    cells.sort_unstable();
-    let min_y = cells[0] / w;
-    let max_y = cells[cells.len() - 1] / w;
+    spans.sort_unstable();
+    let min_y = spans[0].0 as usize;
+    let max_y = spans[spans.len() - 1].0 as usize;
     if min_y == 0 || max_y == h - 1 {
         return None;
     }
-    let (min_x, max_x, sum_x, sum_y) =
-        cells
-            .iter()
-            .fold((w, 0, 0.0, 0.0), |(min_x, max_x, sum_x, sum_y), &p| {
-                let (x, y) = (p % w, p / w);
-                (
-                    min_x.min(x),
-                    max_x.max(x),
-                    sum_x + (x as f64 + 0.5),
-                    sum_y + (y as f64 + 0.5),
-                )
-            });
+
+    let mut min_x = w;
+    let mut max_x = 0usize;
+    let mut sum_x = 0.0;
+    let mut sum_y = 0.0;
+    for &(y_u32, l_u32, r_u32) in &spans {
+        let (l, r) = (l_u32 as usize, r_u32 as usize);
+        min_x = min_x.min(l);
+        max_x = max_x.max(r - 1);
+        let yf = y_u32 as f64 + 0.5;
+        for x in l_u32..r_u32 {
+            sum_x += x as f64 + 0.5;
+            sum_y += yf;
+        }
+    }
     // A component cut by the border is a crop, so its moments do not describe its shape.
     if min_x == 0 || max_x == w - 1 {
         return None;
     }
 
-    let n = cells.len() as f64;
+    let n = area as f64;
     let (cx, cy) = (sum_x / n, sum_y / n);
-    let (sum_xx, sum_xy, sum_yy) = cells.iter().fold((0.0, 0.0, 0.0), |(sxx, sxy, syy), &p| {
-        let dx = (p % w) as f64 + 0.5 - cx;
-        let dy = (p / w) as f64 + 0.5 - cy;
-        (sxx + dx * dx, sxy + dx * dy, syy + dy * dy)
-    });
+    let (mut sum_xx, mut sum_xy, mut sum_yy) = (0.0, 0.0, 0.0);
+    for &(y_u32, l_u32, r_u32) in &spans {
+        let dy = y_u32 as f64 + 0.5 - cy;
+        let dy2 = dy * dy;
+        for x in l_u32..r_u32 {
+            let dx = x as f64 + 0.5 - cx;
+            sum_xx += dx * dx;
+            sum_xy += dx * dy;
+            sum_yy += dy2;
+        }
+    }
     let (sxx, sxy, syy) = (sum_xx / n, sum_xy / n, sum_yy / n);
 
     // Eigenvalues of the covariance matrix are the variances along the major and minor axes.
@@ -1304,33 +2074,61 @@ fn fit_component(mut cells: Vec<usize>, shadow: &Mask) -> Option<AcceptedFit> {
     let y_end = ((cy + hy).ceil() as usize).min(h - 1);
 
     let mut painted = Vec::new();
-    let (mut intersection, mut contained) = (0usize, 0usize);
-    let mut remaining = cells.as_slice();
+    let (mut painted_area, mut intersection, mut contained) = (0usize, 0usize, 0usize);
+    let mut rem_spans = spans.as_slice();
+
     for y in y_start..=y_end {
+        while rem_spans.first().is_some_and(|s| (s.0 as usize) < y) {
+            rem_spans = &rem_spans[1..];
+        }
         let dy = y as f64 + 0.5 - cy;
+        let dy_vy = dy * vy;
+        let dy_vx = dy * vx;
+        let mut run_start: Option<usize> = None;
+
+        let mut flush_run = |left: usize, right: usize| {
+            painted.push((y as u32, left as u32, right as u32));
+            painted_area += right - left;
+            let shadow_row = &shadow.words[y * shadow.stride..(y + 1) * shadow.stride];
+            contained += count_bits_in_range(shadow_row, left, right);
+            for &(sy, sl, sr) in rem_spans {
+                if sy as usize != y {
+                    break;
+                }
+                let overlap_l = left.max(sl as usize);
+                let overlap_r = right.min(sr as usize);
+                if overlap_l < overlap_r {
+                    intersection += overlap_r - overlap_l;
+                }
+            }
+        };
+
         for x in x_start..=x_end {
             let dx = x as f64 + 0.5 - cx;
-            let u = dx * vx + dy * vy;
-            let t = -dx * vy + dy * vx;
-            if (u / a).powi(2) + (t / b).powi(2) <= 1.0 {
-                let p = y * w + x;
-                painted.push(p);
-                while remaining.first().is_some_and(|&c| c < p) {
-                    remaining = &remaining[1..];
+            let u = dx * vx + dy_vy;
+            let t = dy_vx - dx * vy;
+            let inside = (u / a).powi(2) + (t / b).powi(2) <= 1.0;
+            match (run_start, inside) {
+                (None, true) => run_start = Some(x),
+                (Some(left), false) => {
+                    flush_run(left, x);
+                    run_start = None;
                 }
-                intersection += usize::from(remaining.first() == Some(&p));
-                contained += usize::from(shadow.cells[p]);
+                _ => {}
             }
         }
+        if let Some(left) = run_start {
+            flush_run(left, x_end + 1);
+        }
     }
-    if painted.is_empty() {
+    if painted_area == 0 {
         return None;
     }
 
-    let iou = intersection as f64 / (painted.len() + cells.len() - intersection) as f64;
-    let containment = contained as f64 / painted.len() as f64;
+    let iou = intersection as f64 / (painted_area + area - intersection) as f64;
+    let containment = contained as f64 / painted_area as f64;
     (iou >= ELLIPSE_MIN_IOU && containment >= ELLIPSE_MIN_CONTAINMENT).then(|| AcceptedFit {
-        original: cells,
+        original: spans,
         painted,
         ellipse: Ellipse {
             center: [cx, cy],
@@ -1338,6 +2136,76 @@ fn fit_component(mut cells: Vec<usize>, shadow: &Mask) -> Option<AcceptedFit> {
             angle: vy.atan2(vx),
         },
     })
+}
+
+#[cfg(test)]
+impl Mask {
+    fn new(cells: Vec<bool>, w: usize, h: usize) -> Self {
+        assert_eq!(w * h, cells.len());
+        let stride = w.div_ceil(64);
+        if stride == 0 || h == 0 {
+            return Self {
+                words: Vec::new(),
+                stride,
+                w,
+                h,
+            };
+        }
+        let mut words = vec![0u64; stride * h];
+        for (cell_row, word_row) in cells.chunks_exact(w).zip(words.chunks_exact_mut(stride)) {
+            for (x, &cell) in cell_row.iter().enumerate() {
+                word_row[x >> 6] |= u64::from(cell) << (x & 63);
+            }
+        }
+        Self {
+            words,
+            stride,
+            w,
+            h,
+        }
+    }
+
+    fn to_bools(&self) -> Vec<bool> {
+        let mut out = Vec::with_capacity(self.w * self.h);
+        for y in 0..self.h {
+            let row = &self.words[y * self.stride..(y + 1) * self.stride];
+            for x in 0..self.w {
+                out.push((row[x >> 6] >> (x & 63)) & 1 != 0);
+            }
+        }
+        out
+    }
+
+    fn clean(self, radius: usize, min_area: usize, cap: usize, max_hole: usize) -> Self {
+        self.clean_with(radius, min_area, cap, max_hole, &mut Scratch::default())
+    }
+
+    fn dilate(&self, radius: usize) -> Self {
+        self.morphology_with(radius, true, &mut Scratch::default())
+    }
+
+    fn morphology(&self, radius: usize, dilate: bool) -> Self {
+        self.morphology_with(radius, dilate, &mut Scratch::default())
+    }
+
+    fn fit_ellipses(self, shadow: &Self) -> (Self, Vec<Ellipse>) {
+        self.fit_ellipses_with(shadow, &mut Scratch::default())
+    }
+
+    fn foreground_components(&self) -> Vec<Vec<usize>> {
+        let w = self.w;
+        self.component_spans(&mut Scratch::default())
+            .into_iter()
+            .map(|(spans, area)| {
+                let mut cells = Vec::with_capacity(area);
+                for (y, left, right) in spans {
+                    let row = y as usize * w;
+                    cells.extend(row + left as usize..row + right as usize);
+                }
+                cells
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -1387,16 +2255,37 @@ mod tests {
                                 state >> 24 < density
                             })
                             .collect();
-                        let mask = Mask::new(cells, w, h);
+                        let mask = Mask::new(cells.clone(), w, h);
                         for radius in (0..=6).chain([big + 1, big + 3]) {
                             for dilate in [false, true] {
                                 assert_eq!(
-                                    mask.morphology(radius, dilate).cells,
-                                    morphology_naive(&mask.cells, w, h, radius, dilate),
+                                    mask.morphology(radius, dilate).to_bools(),
+                                    morphology_naive(&cells, w, h, radius, dilate),
                                     "{w}x{h}, density {density}, sample {sample}, radius {radius}, dilate {dilate}"
                                 );
                             }
                         }
+                    }
+                }
+            }
+        }
+        // Multi-word rows (`stride >= 2` and `stride >= 3`) exercise cross-64-bit-word shifts.
+        for (w, h) in [(63, 5), (64, 5), (65, 5), (145, 6)] {
+            for density in [0, 64, 192, 256] {
+                let cells: Vec<bool> = (0..w * h)
+                    .map(|_| {
+                        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                        state >> 24 < density
+                    })
+                    .collect();
+                let mask = Mask::new(cells.clone(), w, h);
+                for radius in [1, 3, 8, 66] {
+                    for dilate in [false, true] {
+                        assert_eq!(
+                            mask.morphology(radius, dilate).to_bools(),
+                            morphology_naive(&cells, w, h, radius, dilate),
+                            "{w}x{h}, density {density}, radius {radius}, dilate {dilate}"
+                        );
                     }
                 }
             }
@@ -1408,7 +2297,7 @@ mod tests {
         Mask::new(accent.to_vec(), w, h)
             .fit_ellipses(&shadow)
             .0
-            .cells
+            .to_bools()
     }
 
     fn tone_counts(study: &MassStudy) -> [usize; 4] {
@@ -1462,7 +2351,7 @@ mod tests {
             ("upright ellipse", 40, 40, 8.0, 16.0, 0.0),
         ] {
             let accent = drawn_ellipse(w, h, w as f64 / 2.0, h as f64 / 2.0, a, b, angle);
-            let shadow = Mask::new(accent.clone(), w, h).dilate(2).cells;
+            let shadow = Mask::new(accent.clone(), w, h).dilate(2).to_bools();
             assert_eq!(fitted(&accent, &shadow, w, h), accent, "{name}");
             // A missing interior cell makes acceptance observable without changing the outline.
             let mut chipped = accent.clone();
@@ -1478,7 +2367,7 @@ mod tests {
     #[test]
     fn fits_an_upright_ellipse_off_the_pixel_grid() {
         let accent = drawn_ellipse(40, 40, 20.0, 20.2, 8.0, 16.0, 0.0);
-        let shadow = Mask::new(accent.clone(), 40, 40).dilate(2).cells;
+        let shadow = Mask::new(accent.clone(), 40, 40).dilate(2).to_bools();
         let mut chipped = accent.clone();
         chipped[12 * 40 + 19] = false;
         chipped[12 * 40 + 20] = false;
@@ -1592,7 +2481,7 @@ mod tests {
                 accent[y * w + x] = false;
             }
         }
-        let shadow = Mask::new(accent.clone(), w, h).dilate(2).cells;
+        let shadow = Mask::new(accent.clone(), w, h).dilate(2).to_bools();
         let mut rgba = Vec::new();
         let mut expected = Vec::new();
         for p in 0..accent.len() {
@@ -1859,7 +2748,7 @@ mod tests {
             assert_eq!(
                 Mask::new(grid(rows), w, h)
                     .clean(radius, min_area, cap, max_hole)
-                    .cells,
+                    .to_bools(),
                 grid(expected),
                 "{name}"
             );
@@ -1879,7 +2768,7 @@ mod tests {
         let (masks, _) = masks(&density, 100, 100, &[0.25, 0.72, 0.90], false);
         assert_eq!(masks[0].foreground_components().len(), 3);
         assert_eq!(masks[0], masks[1]);
-        assert!(masks[2].cells.iter().all(|&cell| !cell));
+        assert!(masks[2].words.iter().all(|&word| word == 0));
     }
 
     #[test]
