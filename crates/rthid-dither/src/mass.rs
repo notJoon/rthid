@@ -166,31 +166,32 @@ pub fn tones_from_palette(palette: &[PaletteColor], options: &MassOptions) -> [P
     if palette.len() < 2 {
         return MONO;
     }
-    let mut palette = palette.to_vec();
-    palette.sort_by(|a, b| luma(&a.rgb).total_cmp(&luma(&b.rgb)));
-    let mut tones = std::array::from_fn(|i| {
-        let position = i as f64 * (palette.len() - 1) as f64 / 3.0;
+    let mut sorted = palette.to_vec();
+    sorted.sort_by(|a, b| luma(a.rgb).total_cmp(&luma(b.rgb)));
+    let last = sorted.len() - 1;
+    std::array::from_fn(|i| {
+        let step = if options.invert { i } else { 3 - i };
+        let position = (step * last) as f64 / 3.0;
         let lower = position.floor() as usize;
-        let upper = (lower + 1).min(palette.len() - 1);
         let fraction = position - lower as f64;
+        if fraction == 0.0 {
+            return sorted[lower];
+        }
+        let upper = (lower + 1).min(last);
         PaletteColor {
             rgb: std::array::from_fn(|channel| {
-                let a = f64::from(palette[lower].rgb[channel]);
-                let b = f64::from(palette[upper].rgb[channel]);
+                let a = f64::from(sorted[lower].rgb[channel]);
+                let b = f64::from(sorted[upper].rgb[channel]);
                 (a + (b - a) * fraction).round() as u8
             }),
         }
-    });
-    if !options.invert {
-        tones.reverse();
-    }
-    tones
+    })
 }
 
 /// Rec. 601 luma of stored sRGB bytes in [0, 1], shared by ink extraction and tone
 /// ordering so both agree on which color is darker.
-fn luma(rgb: &[u8; 3]) -> f32 {
-    (0.299 * rgb[0] as f32 + 0.587 * rgb[1] as f32 + 0.114 * rgb[2] as f32) / 255.0
+fn luma([r, g, b]: [u8; 3]) -> f32 {
+    (0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b)) / 255.0
 }
 
 /// Settings for smoothing, ink polarity and the three cumulative ink masks of a
@@ -338,11 +339,11 @@ impl MassStudy {
     /// ```
     #[track_caller]
     pub fn rgba(&self, out_w: usize, out_h: usize, tones: &[PaletteColor; 4]) -> Vec<u8> {
-        let len = out_w
+        let pixels = out_w
             .checked_mul(out_h)
-            .and_then(|n| n.checked_mul(4))
+            .filter(|n| n.checked_mul(4).is_some())
             .unwrap_or_else(|| panic!("output {out_w}x{out_h}x4 exceeds {} bytes", usize::MAX));
-        if len == 0 {
+        if pixels == 0 {
             return Vec::new();
         }
         let colors = tones.map(|tone| {
@@ -357,22 +358,92 @@ impl MassStudy {
                 .collect::<Vec<_>>()
                 .into_flattened();
         }
-        let columns: Vec<_> = (0..out_w)
-            .map(|x| (x as u128 * self.w as u128 / out_w as u128) as usize)
-            .collect();
-        let mut rgba = Vec::with_capacity(len / 4);
-        let mut previous = None;
-        for y in 0..out_h {
-            let sy = (y as u128 * self.h as u128 / out_h as u128) as usize;
-            if previous == Some(sy) {
-                rgba.extend_from_within(rgba.len() - out_w..);
-            } else {
-                let row = &self.indices[sy * self.w..(sy + 1) * self.w];
-                rgba.extend(columns.iter().map(|&x| colors[usize::from(row[x])]));
-                previous = Some(sy);
-            }
+        let x_runs: Vec<_> = scaled_runs(self.w, out_w).collect();
+        let mut rgba = Vec::with_capacity(pixels);
+        let mut cached_row: Option<(&[u8], usize)> = None;
+        for (sy, y_count) in scaled_runs(self.h, out_h) {
+            let row = &self.indices[sy * self.w..(sy + 1) * self.w];
+            let (row_start, remaining) = match cached_row {
+                Some((prev_row, prev_start)) if prev_row == row => (prev_start, y_count),
+                _ => {
+                    let start = rgba.len();
+                    paint_scaled_row(&mut rgba, row, &x_runs, &colors);
+                    cached_row = Some((row, start));
+                    (start, y_count - 1)
+                }
+            };
+            repeat_painted_row(&mut rgba, row_start, out_w, remaining);
         }
         rgba.into_flattened()
+    }
+}
+
+/// Run-length pairs `(source_index, repeat_count)` for nearest-corner scaling `0..dst -> 0..src`.
+///
+/// Matches `(i * src) / dst` for every `i in 0..dst` using pure `usize` remainder stepping with
+/// no wide-integer casts and at most `src` iterations.
+fn scaled_runs(src: usize, dst: usize) -> impl Iterator<Item = (usize, usize)> {
+    let (q, r) = (dst / src, dst % src);
+    let wrap = src - r;
+    (0..src)
+        .scan(src - 1, move |rem, index| {
+            let count = if *rem >= wrap {
+                *rem -= wrap;
+                q + 1
+            } else {
+                *rem += r;
+                q
+            };
+            Some((index, count))
+        })
+        .filter(|&(_, count)| count > 0)
+}
+
+/// Appends one scaled scanline into `rgba`, coalescing adjacent columns that share a tone index.
+fn paint_scaled_row(
+    rgba: &mut Vec<[u8; 4]>,
+    row: &[u8],
+    x_runs: &[(usize, usize)],
+    colors: &[[u8; 4]; 4],
+) {
+    let mut iter = x_runs.iter().copied();
+    let Some((first_sx, mut run_len)) = iter.next() else {
+        return;
+    };
+    let mut current_tone = row[first_sx];
+    for (sx, count) in iter {
+        let tone = row[sx];
+        if tone == current_tone {
+            run_len += count;
+        } else {
+            rgba.extend(std::iter::repeat_n(
+                colors[usize::from(current_tone)],
+                run_len,
+            ));
+            current_tone = tone;
+            run_len = count;
+        }
+    }
+    rgba.extend(std::iter::repeat_n(
+        colors[usize::from(current_tone)],
+        run_len,
+    ));
+}
+
+/// Appends `copies` duplicates of `rgba[row_start..row_start + row_width]` by doubling already
+/// written rows so large upscale factors issue `O(log copies)` bulk copies instead of `copies`.
+fn repeat_painted_row(
+    rgba: &mut Vec<[u8; 4]>,
+    row_start: usize,
+    row_width: usize,
+    mut copies: usize,
+) {
+    let mut available = 1;
+    while copies > 0 {
+        let batch = copies.min(available);
+        rgba.extend_from_within(row_start..row_start + batch * row_width);
+        copies -= batch;
+        available += batch;
     }
 }
 
@@ -489,10 +560,9 @@ pub fn mass_study(
     if w == 0 || h == 0 {
         return Err(MassError::EmptyImage);
     }
-    let n = w
+    let bytes = w
         .checked_mul(h)
-        .unwrap_or_else(|| panic!("image {w}x{h} exceeds {} pixels", usize::MAX));
-    let bytes = n
+        .unwrap_or_else(|| panic!("image {w}x{h} exceeds {} pixels", usize::MAX))
         .checked_mul(4)
         .unwrap_or_else(|| panic!("image {w}x{h}x4 exceeds {} bytes", usize::MAX));
     assert!(
@@ -500,88 +570,106 @@ pub fn mass_study(
         "rgba has {} bytes, expected {w}x{h}x4 = {bytes}",
         rgba.len()
     );
-    if !options.sigma.is_finite() || options.sigma < 0.0 {
+    if !(options.sigma.is_finite() && options.sigma >= 0.0) {
         return Err(MassError::InvalidSigma {
             sigma: options.sigma,
         });
     }
-    let mut previous = 0.0;
-    for &threshold in &options.thresholds {
-        if !threshold.is_finite() || threshold <= previous || threshold > 1.0 {
-            return Err(MassError::InvalidThresholds {
-                thresholds: options.thresholds,
-            });
-        }
-        previous = threshold;
+    let [base_t, shadow_t, accent_t] = options.thresholds;
+    if !(0.0 < base_t && base_t < shadow_t && shadow_t < accent_t && accent_t <= 1.0) {
+        return Err(MassError::InvalidThresholds {
+            thresholds: options.thresholds,
+        });
     }
+    let w_u32 =
+        u32::try_from(w).unwrap_or_else(|_| panic!("image width {w} exceeds {} pixels", u32::MAX));
+    let h_u32 =
+        u32::try_from(h).unwrap_or_else(|_| panic!("image height {h} exceeds {} pixels", u32::MAX));
+
     // Images are only shrunk, never enlarged. Ties go to even so results do not depend on
     // float noise, and very wide images still keep one row.
-    let aw = w.min(ANALYSIS_WIDTH as usize);
-    let ah = ((h as f64 * aw as f64 / w as f64).round_ties_even() as usize).max(1);
-    // Ink is measured against the darkest and lightest visible pixels so every image uses
-    // the full density range. Transparent pixels add no ink and do not affect the range.
-    // Alpha then thins partly transparent ink.
-    let mut ink = Vec::with_capacity(n);
-    let mut lo = f32::INFINITY;
-    let mut hi = f32::NEG_INFINITY;
-    for pixel in rgba.as_chunks::<4>().0 {
-        let luma = luma(&[pixel[0], pixel[1], pixel[2]]);
-        if pixel[3] > 0 {
-            lo = lo.min(luma);
-            hi = hi.max(luma);
-        }
-        ink.push(luma);
-    }
-    for (value, pixel) in ink.iter_mut().zip(rgba.as_chunks::<4>().0) {
-        *value = if hi > lo && pixel[3] > 0 {
-            let contrast = if options.invert {
-                *value - lo
-            } else {
-                hi - *value
-            };
-            contrast / (hi - lo) * (pixel[3] as f32 / 255.0)
-        } else {
-            0.0
-        };
-    }
-    let source = ImageBuffer::<Luma<f32>, _>::from_raw(
-        u32::try_from(w).unwrap_or_else(|_| panic!("image width {w} exceeds {} pixels", u32::MAX)),
-        u32::try_from(h).unwrap_or_else(|_| panic!("image height {h} exceeds {} pixels", u32::MAX)),
-        ink,
-    )
-    .expect("validated image dimensions");
+    let (aw, ah) = analysis_dimensions(w, h);
+    let Some(ink) = extract_ink(rgba, options.invert) else {
+        return Ok(MassStudy {
+            indices: vec![0; aw * ah],
+            w: aw,
+            h: ah,
+            ellipses: Vec::new(),
+        });
+    };
+
     // Averaging on the way down turns thin dark lines into lower density instead of
-    // dropping them. The triangle filter widens with the scale factor, so every source
-    // pixel contributes.
-    let mut density = image::imageops::resize(
-        &source,
-        aw as u32,
-        u32::try_from(ah)
-            .unwrap_or_else(|_| panic!("analysis height {ah} exceeds {} pixels", u32::MAX)),
-        FilterType::Triangle,
-    )
-    .into_raw();
+    // dropping them. When the source already fits the analysis grid, reuse `ink` directly.
+    let density = if (aw, ah) == (w, h) {
+        ink
+    } else {
+        let source =
+            ImageBuffer::<Luma<f32>, _>::from_raw(w_u32, h_u32, ink).expect("validated dimensions");
+        image::imageops::resize(&source, aw as u32, ah as u32, FilterType::Triangle).into_raw()
+    };
+
     // Scale the blur to the grid width so it covers the same share of the image at any size.
-    blur(
-        &mut density,
-        aw,
-        ah,
-        options.sigma as f64 * aw as f64 / ANALYSIS_WIDTH as f64,
-    );
-    let (masks, ellipses) = masks(&density, aw, ah, &options.thresholds, options.ellipses);
+    let scaled_sigma = f64::from(options.sigma) * aw as f64 / f64::from(ANALYSIS_WIDTH);
+    let blurred = blur(density, aw, ah, scaled_sigma);
+    let ([base, shadow, accent], ellipses) =
+        masks(&blurred, aw, ah, &options.thresholds, options.ellipses);
+
     // The masks are nested, so counting the ones that contain a cell gives its tone index.
-    let mut indices = vec![0; aw * ah];
-    for mask in masks {
-        for (index, foreground) in indices.iter_mut().zip(mask) {
-            *index += u8::from(foreground);
-        }
-    }
+    let indices = base
+        .into_iter()
+        .zip(shadow)
+        .zip(accent)
+        .map(|((b, s), a)| u8::from(b) + u8::from(s) + u8::from(a))
+        .collect();
+
     Ok(MassStudy {
         indices,
         w: aw,
         h: ah,
         ellipses,
     })
+}
+
+/// Computes the capped analysis grid dimensions `(aw, ah)` preserving source aspect ratio.
+fn analysis_dimensions(w: usize, h: usize) -> (usize, usize) {
+    let max_w = ANALYSIS_WIDTH as usize;
+    if w <= max_w {
+        (w, h)
+    } else {
+        let ah = ((h as f64 * max_w as f64 / w as f64).round_ties_even() as usize).max(1);
+        (max_w, ah)
+    }
+}
+
+/// Stretches visible pixel luma to `[0, 1]` and scales by alpha, returning `None` when the image
+/// has no visible luma contrast (uniform or fully transparent).
+fn extract_ink(rgba: &[u8], invert: bool) -> Option<Vec<f32>> {
+    let pixels = rgba.as_chunks::<4>().0;
+    let (lo, hi) = pixels
+        .iter()
+        .filter(|pixel| pixel[3] > 0)
+        .map(|&[r, g, b, _]| luma([r, g, b]))
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), y| {
+            (lo.min(y), hi.max(y))
+        });
+    if hi <= lo {
+        return None;
+    }
+    let span = hi - lo;
+    Some(
+        pixels
+            .iter()
+            .map(|&[r, g, b, a]| {
+                if a == 0 {
+                    0.0
+                } else {
+                    let y = luma([r, g, b]);
+                    let contrast = if invert { y - lo } else { hi - y };
+                    contrast / span * (f32::from(a) / 255.0)
+                }
+            })
+            .collect(),
+    )
 }
 
 /// Mirrors an out of range position back inside `0..len` without repeating the edge cell.
@@ -618,19 +706,12 @@ fn reflect(position: i64, len: usize) -> usize {
 /// . . . . .         . . w . .
 /// x is the cell being computed and w its weighted neighbors
 /// ```
-fn blur(density: &mut [f32], w: usize, h: usize, sigma: f64) {
+fn blur(mut density: Vec<f32>, w: usize, h: usize, sigma: f64) -> Vec<f32> {
     if sigma == 0.0 {
-        return;
+        return density;
     }
     let radius = (4.0 * sigma).ceil() as i64;
-    let mut kernel = Vec::new();
-    for offset in -radius..=radius {
-        kernel.push((-0.5 * (offset as f64 / sigma).powi(2)).exp());
-    }
-    let sum: f64 = kernel.iter().sum();
-    for weight in &mut kernel {
-        *weight /= sum;
-    }
+    let kernel = gaussian_kernel(sigma, radius);
     let mut horizontal = vec![0.0; density.len()];
     let padded_x: Vec<_> = (-radius..w as i64 + radius)
         .map(|x| reflect(x, w))
@@ -642,7 +723,7 @@ fn blur(density: &mut [f32], w: usize, h: usize, sigma: f64) {
             *value = f64::from(row[x]);
         }
         for (k, &weight) in kernel.iter().enumerate() {
-            for (sum, &v) in dest.iter_mut().zip(&padded[k..]) {
+            for (sum, &v) in dest.iter_mut().zip(&padded[k..k + w]) {
                 *sum += weight * v;
             }
         }
@@ -651,7 +732,7 @@ fn blur(density: &mut [f32], w: usize, h: usize, sigma: f64) {
         sums.fill(0.0);
         for (k, &weight) in kernel.iter().enumerate() {
             let start = reflect(y as i64 + k as i64 - radius, h) * w;
-            for (sum, &v) in sums.iter_mut().zip(&horizontal[start..]) {
+            for (sum, &v) in sums.iter_mut().zip(&horizontal[start..start + w]) {
                 *sum += weight * v;
             }
         }
@@ -659,6 +740,16 @@ fn blur(density: &mut [f32], w: usize, h: usize, sigma: f64) {
             *pixel = sum.clamp(0.0, 1.0) as f32;
         }
     }
+    density
+}
+
+/// Normalized 1D Gaussian weights over `-radius..=radius`.
+fn gaussian_kernel(sigma: f64, radius: i64) -> Vec<f64> {
+    let raw: Vec<f64> = (-radius..=radius)
+        .map(|offset| (-0.5 * (offset as f64 / sigma).powi(2)).exp())
+        .collect();
+    let sum: f64 = raw.iter().sum();
+    raw.into_iter().map(|weight| weight / sum).collect()
 }
 
 /// Cuts the blurred density at each threshold and returns the cleaned base, shadow and
@@ -688,40 +779,51 @@ fn masks(
     h: usize,
     thresholds: &[f32; 3],
     ellipses: bool,
-) -> (Vec<Vec<bool>>, Vec<Ellipse>) {
-    let radius = (3.0 * w as f64 / ANALYSIS_WIDTH as f64).round_ties_even() as isize;
-    let mut result: Vec<Vec<bool>> = Vec::new();
-    let mut accepted = Vec::new();
-    for i in 0..3 {
-        let mut raw = Vec::with_capacity(density.len());
-        for &value in density {
-            raw.push(value >= thresholds[i]);
-        }
-        // The minimum area rounds up and the hole limit rounds down, so both limits err
-        // toward keeping the image as drawn.
-        let mut mask = clean_mask(
+) -> ([Vec<bool>; 3], Vec<Ellipse>) {
+    let area = (w * h) as f64;
+    let radius = (3.0 * w as f64 / f64::from(ANALYSIS_WIDTH)).round_ties_even() as usize;
+    // The minimum area rounds up and the hole limit rounds down, so both limits err
+    // toward keeping the image as drawn.
+    let max_hole = (0.003 * area).floor() as usize;
+    let clean_tier = |threshold: f32, min_share: f64, cap: usize| {
+        let raw: Vec<bool> = density.iter().map(|&value| value >= threshold).collect();
+        clean_mask(
             &raw,
             w,
             h,
             radius,
-            ([0.003, 0.003, 0.0015][i] * (w * h) as f64).ceil() as usize,
-            [3, 6, 5][i],
-            (0.003 * (w * h) as f64).floor() as usize,
-        );
-        // Each tier is cleaned on its own threshold before it is clipped to the tier below.
-        // The region cap counts regions of the tier itself. Clipping only removes cells,
-        // which keeps the tiers nested.
-        if let Some(parent) = result.last() {
-            for (cell, &p) in mask.iter_mut().zip(parent) {
-                *cell &= p;
-            }
-            if i == 2 && ellipses {
-                (mask, accepted) = fit_ellipses(&mask, parent, w, h);
-            }
-        }
-        result.push(mask);
+            (min_share * area).ceil() as usize,
+            cap,
+            max_hole,
+        )
+    };
+
+    // Each tier is cleaned on its own threshold before it is clipped to the tier below.
+    // The region cap counts regions of the tier itself. Clipping only removes cells,
+    // which keeps the tiers nested.
+    let base = clean_tier(thresholds[0], 0.003, 3);
+    let shadow = clip_mask(clean_tier(thresholds[1], 0.003, 6), &base);
+    let accent_clipped = clip_mask(clean_tier(thresholds[2], 0.0015, 5), &shadow);
+    let (accent, accepted) = if ellipses {
+        fit_ellipses(&accent_clipped, &shadow, w, h)
+    } else {
+        (accent_clipped, Vec::new())
+    };
+    ([base, shadow, accent], accepted)
+}
+
+/// Intersects `mask` with `parent` in place and returns the clipped mask.
+fn clip_mask(mut mask: Vec<bool>, parent: &[bool]) -> Vec<bool> {
+    for (cell, &p) in mask.iter_mut().zip(parent) {
+        *cell &= p;
     }
-    (result, accepted)
+    mask
+}
+
+struct AcceptedFit {
+    original: Vec<usize>,
+    painted: Vec<usize>,
+    ellipse: Ellipse,
 }
 
 /// Replaces each compact accent component with its moment ellipse when the ellipse is a
@@ -743,116 +845,140 @@ fn masks(
 ///       and  |E and shadow| / |E|  >= 0.98
 /// ```
 fn fit_ellipses(accent: &[bool], shadow: &[bool], w: usize, h: usize) -> (Vec<bool>, Vec<Ellipse>) {
+    let accepted: Vec<AcceptedFit> = components(accent, w, h, true, true)
+        .into_iter()
+        .filter_map(|cells| fit_component(cells, shadow, w, h))
+        .collect();
     let mut out = accent.to_vec();
-    let mut accepted = Vec::new();
-    for mut cells in components(accent, w, h, true, true) {
-        if cells.len() < 5 {
-            continue;
-        }
-        // Sorted cells allow a binary search for the intersection count below.
-        cells.sort_unstable();
-        let (mut min_x, mut min_y, mut max_x, mut max_y) = (w, h, 0, 0);
-        let (mut cx, mut cy) = (0.0, 0.0);
-        for &p in &cells {
-            let (x, y) = (p % w, p / w);
-            min_x = min_x.min(x);
-            min_y = min_y.min(y);
-            max_x = max_x.max(x);
-            max_y = max_y.max(y);
-            cx += x as f64 + 0.5;
-            cy += y as f64 + 0.5;
-        }
-        // A component cut by the border is a crop, so its moments do not describe its shape.
-        if min_x == 0 || min_y == 0 || max_x == w - 1 || max_y == h - 1 {
-            continue;
-        }
-        let n = cells.len() as f64;
-        cx /= n;
-        cy /= n;
-        let (mut sxx, mut sxy, mut syy) = (0.0, 0.0, 0.0);
-        for &p in &cells {
-            let dx = (p % w) as f64 + 0.5 - cx;
-            let dy = (p / w) as f64 + 0.5 - cy;
-            sxx += dx * dx;
-            sxy += dx * dy;
-            syy += dy * dy;
-        }
-        sxx /= n;
-        sxy /= n;
-        syy /= n;
-        // Eigenvalues of the covariance matrix are the variances along the major and minor
-        // axes.
-        let m = (sxx + syy) / 2.0;
-        let d = (((sxx - syy) / 2.0).powi(2) + sxy * sxy).sqrt();
-        let (major, minor) = (m + d, m - d);
-        if minor <= 0.0 || major > ELLIPSE_MAX_ASPECT_SQUARED * minor {
-            continue;
-        }
-        // A filled ellipse with semi axis s has variance s^2 / 4 along it, so twice the
-        // standard deviation gives the semi axes of the uniform ellipse with these moments.
-        let (a, b) = (2.0 * major.sqrt(), 2.0 * minor.sqrt());
-        let (mut vx, mut vy) = if d < 1e-9 {
-            (1.0, 0.0)
-        } else {
-            // atan2 avoids eigenvector cancellation to noise when the major axis is vertical.
-            let theta = 0.5 * (2.0 * sxy).atan2(sxx - syy);
-            (theta.cos(), theta.sin())
-        };
-        // Pick one of the two opposite axis directions so the fit is deterministic.
-        if vx < 0.0 || (vx == 0.0 && vy < 0.0) {
-            vx = -vx;
-            vy = -vy;
-        }
-        // The center lies inside the bounding box, so this window holds every cell within
-        // the semi major axis of it. Cells past the grid edge are not counted.
-        let padding = a.ceil() as usize + 1;
-        let mut ellipse = Vec::new();
-        let (mut intersection, mut contained) = (0, 0);
-        for y in min_y.saturating_sub(padding)..=max_y.saturating_add(padding).min(h - 1) {
-            for x in min_x.saturating_sub(padding)..=max_x.saturating_add(padding).min(w - 1) {
-                let dx = x as f64 + 0.5 - cx;
-                let dy = y as f64 + 0.5 - cy;
-                let u = dx * vx + dy * vy;
-                let t = -dx * vy + dy * vx;
-                if (u / a).powi(2) + (t / b).powi(2) <= 1.0 {
-                    let p = y * w + x;
-                    ellipse.push(p);
-                    intersection += usize::from(cells.binary_search(&p).is_ok());
-                    contained += usize::from(shadow[p]);
-                }
-            }
-        }
-        if ellipse.is_empty() {
-            continue;
-        }
-        let iou = intersection as f64 / (ellipse.len() + cells.len() - intersection) as f64;
-        let containment = contained as f64 / ellipse.len() as f64;
-        if iou >= ELLIPSE_MIN_IOU && containment >= ELLIPSE_MIN_CONTAINMENT {
-            accepted.push((
-                cells,
-                ellipse,
-                Ellipse {
-                    center: [cx, cy],
-                    radii: [a, b],
-                    angle: vy.atan2(vx),
-                },
-            ));
-        }
-    }
     // Clear every accepted component before painting so later fits cannot erase earlier ellipses.
-    for (cells, _, _) in &accepted {
-        for &p in cells {
+    for fit in &accepted {
+        for &p in &fit.original {
             out[p] = false;
         }
     }
-    let mut fits = Vec::with_capacity(accepted.len());
-    for (_, ellipse, fit) in accepted {
-        for p in ellipse {
-            out[p] = shadow[p];
-        }
-        fits.push(fit);
-    }
+    let fits = accepted
+        .into_iter()
+        .map(|fit| {
+            for p in fit.painted {
+                out[p] = shadow[p];
+            }
+            fit.ellipse
+        })
+        .collect();
     (out, fits)
+}
+
+/// Attempts to fit a moment ellipse to one connected accent component.
+fn fit_component(
+    mut cells: Vec<usize>,
+    shadow: &[bool],
+    w: usize,
+    h: usize,
+) -> Option<AcceptedFit> {
+    if cells.len() < 5 {
+        return None;
+    }
+    // Sorted cells fix summation order and allow a linear merge check for intersections below.
+    cells.sort_unstable();
+    let min_y = cells[0] / w;
+    let max_y = cells[cells.len() - 1] / w;
+    if min_y == 0 || max_y == h - 1 {
+        return None;
+    }
+    let (min_x, max_x, sum_x, sum_y) =
+        cells
+            .iter()
+            .fold((w, 0, 0.0, 0.0), |(min_x, max_x, sum_x, sum_y), &p| {
+                let (x, y) = (p % w, p / w);
+                (
+                    min_x.min(x),
+                    max_x.max(x),
+                    sum_x + (x as f64 + 0.5),
+                    sum_y + (y as f64 + 0.5),
+                )
+            });
+    // A component cut by the border is a crop, so its moments do not describe its shape.
+    if min_x == 0 || max_x == w - 1 {
+        return None;
+    }
+
+    let n = cells.len() as f64;
+    let (cx, cy) = (sum_x / n, sum_y / n);
+    let (sum_xx, sum_xy, sum_yy) = cells.iter().fold((0.0, 0.0, 0.0), |(sxx, sxy, syy), &p| {
+        let dx = (p % w) as f64 + 0.5 - cx;
+        let dy = (p / w) as f64 + 0.5 - cy;
+        (sxx + dx * dx, sxy + dx * dy, syy + dy * dy)
+    });
+    let (sxx, sxy, syy) = (sum_xx / n, sum_xy / n, sum_yy / n);
+
+    // Eigenvalues of the covariance matrix are the variances along the major and minor axes.
+    let m = (sxx + syy) / 2.0;
+    let d = (((sxx - syy) / 2.0).powi(2) + sxy * sxy).sqrt();
+    let (major, minor) = (m + d, m - d);
+    if minor <= 0.0 || major > ELLIPSE_MAX_ASPECT_SQUARED * minor {
+        return None;
+    }
+
+    // A filled ellipse with semi axis s has variance s^2 / 4 along it, so twice the
+    // standard deviation gives the semi axes of the uniform ellipse with these moments.
+    let (a, b) = (2.0 * major.sqrt(), 2.0 * minor.sqrt());
+    let (raw_vx, raw_vy) = if d < 1e-9 {
+        (1.0, 0.0)
+    } else {
+        // atan2 avoids eigenvector cancellation to noise when the major axis is vertical.
+        let theta = 0.5 * (2.0 * sxy).atan2(sxx - syy);
+        (theta.cos(), theta.sin())
+    };
+    // Pick one of the two opposite axis directions so the fit is deterministic.
+    let (vx, vy) = if raw_vx < 0.0 || (raw_vx == 0.0 && raw_vy < 0.0) {
+        (-raw_vx, -raw_vy)
+    } else {
+        (raw_vx, raw_vy)
+    };
+
+    // Tight axis-aligned half-extents of the rotated ellipse, padded by 1 cell against float ULP.
+    let hx = (a * a * vx * vx + b * b * vy * vy).sqrt() + 1.0;
+    let hy = (a * a * vy * vy + b * b * vx * vx).sqrt() + 1.0;
+    let x_start = (cx - hx).floor().max(0.0) as usize;
+    let x_end = ((cx + hx).ceil() as usize).min(w - 1);
+    let y_start = (cy - hy).floor().max(0.0) as usize;
+    let y_end = ((cy + hy).ceil() as usize).min(h - 1);
+
+    let mut painted = Vec::new();
+    let (mut intersection, mut contained) = (0usize, 0usize);
+    let mut remaining = cells.as_slice();
+    for y in y_start..=y_end {
+        let dy = y as f64 + 0.5 - cy;
+        for x in x_start..=x_end {
+            let dx = x as f64 + 0.5 - cx;
+            let u = dx * vx + dy * vy;
+            let t = -dx * vy + dy * vx;
+            if (u / a).powi(2) + (t / b).powi(2) <= 1.0 {
+                let p = y * w + x;
+                painted.push(p);
+                while remaining.first().is_some_and(|&c| c < p) {
+                    remaining = &remaining[1..];
+                }
+                intersection += usize::from(remaining.first() == Some(&p));
+                contained += usize::from(shadow[p]);
+            }
+        }
+    }
+    if painted.is_empty() {
+        return None;
+    }
+
+    let iou = intersection as f64 / (painted.len() + cells.len() - intersection) as f64;
+    let containment = contained as f64 / painted.len() as f64;
+    (iou >= ELLIPSE_MIN_IOU && containment >= ELLIPSE_MIN_CONTAINMENT).then(|| AcceptedFit {
+        original: cells,
+        painted,
+        ellipse: Ellipse {
+            center: [cx, cy],
+            radii: [a, b],
+            angle: vy.atan2(vx),
+        },
+    })
 }
 
 /// Grows (`dilate`) or shrinks the mask by a disk of the given radius.
@@ -870,42 +996,127 @@ fn fit_ellipses(accent: &[bool], shadow: &[bool], w: usize, h: usize) -> (Vec<bo
 /// # # # # #         row half width = round(sqrt(r^2 - dy^2)), ties to even
 /// . . # . .
 /// ```
-fn morphology(mask: &[bool], w: usize, h: usize, radius: isize, dilate: bool) -> Vec<bool> {
-    // The half width per row keeps the shape round instead of square.
-    let extents = (-radius..=radius)
-        .map(|dy| {
-            ((radius * radius - dy * dy) as f64)
-                .sqrt()
-                .round_ties_even() as isize
-        })
-        .collect::<Vec<isize>>();
+fn morphology(mask: &[bool], w: usize, h: usize, radius: usize, dilate: bool) -> Vec<bool> {
+    if radius == 0 || mask.is_empty() {
+        return mask.to_vec();
+    }
+    // Disk symmetry means `|-dy| == |dy|`, so compute each row half-width once.
+    let r2 = radius * radius;
+    let extents: Vec<usize> = (0..=radius)
+        .map(|dy| ((r2 - dy * dy) as f64).sqrt().round_ties_even() as usize)
+        .collect();
+
     let stride = w + 1;
     let mut prefix = vec![0u32; stride * h];
-    for y in 0..h {
-        let row = &mut prefix[y * stride..(y + 1) * stride];
-        let mut count = 0;
-        for x in 0..w {
-            count += u32::from(mask[y * w + x] == dilate);
-            row[x + 1] = count;
+    for (mask_row, prefix_row) in mask.chunks_exact(w).zip(prefix.chunks_exact_mut(stride)) {
+        let mut count = 0u32;
+        for (&cell, slot) in mask_row.iter().zip(&mut prefix_row[1..]) {
+            count += u32::from(cell == dilate);
+            *slot = count;
         }
     }
+
     let mut out = vec![!dilate; mask.len()];
-    for y in 0..h {
-        for x in 0..w {
-            for (dy, &extent) in (-radius..=radius).zip(&extents) {
-                let ny = (y as isize + dy).clamp(0, h as isize - 1) as usize;
-                // Repeated edge cells do not change whether the disk row contains a hit.
-                let left = (x as isize - extent).max(0) as usize;
-                let right = (x as isize + extent).min(w as isize - 1) as usize;
+    let mut active = Vec::with_capacity(2 * radius + 1);
+    for (y, out_row) in out.chunks_exact_mut(w).enumerate() {
+        let center_row = &prefix[y * stride..(y + 1) * stride];
+        // Every cell's disk includes `(x, y)` itself; if the whole center row matches `dilate`,
+        // the entire output row flips to `dilate` without per-column checks.
+        if center_row[w] == w as u32 {
+            out_row.fill(dilate);
+            continue;
+        }
+
+        // Check `dy = 0` (widest chord) first, and skip clamped out-of-bounds offsets because
+        // they collapse onto row `0` or `h - 1` with a narrower extent than the in-bounds visit.
+        active.clear();
+        if center_row[w] > 0 {
+            active.push((center_row, extents[0]));
+        }
+        for (offset, &extent) in extents.iter().enumerate().skip(1) {
+            if let Some(ny) = y.checked_sub(offset) {
                 let row = &prefix[ny * stride..(ny + 1) * stride];
-                if row[right + 1] != row[left] {
-                    out[y * w + x] = dilate;
-                    break;
+                if row[w] > 0 {
+                    active.push((row, extent));
+                }
+            }
+            if y + offset < h {
+                let ny = y + offset;
+                let row = &prefix[ny * stride..(ny + 1) * stride];
+                if row[w] > 0 {
+                    active.push((row, extent));
                 }
             }
         }
+        // When no disk row contains any target cell, `out_row` stays `!dilate`.
+        if active.is_empty() {
+            continue;
+        }
+
+        for &(row, extent) in &active {
+            apply_disk_chord(out_row, row, extent, dilate);
+        }
     }
     out
+}
+
+/// Updates one output scanline with hits from a single disk chord of half-width `extent`.
+///
+/// Splitting the interior `extent..w - extent` from the clamped borders removes per-cell bounds
+/// clamping so the bulk comparison vectorizes over contiguous slices.
+fn apply_disk_chord(out_row: &mut [bool], prefix_row: &[u32], extent: usize, dilate: bool) {
+    let w = out_row.len();
+    let update = |cell: &mut bool, hit: bool| {
+        if dilate {
+            *cell |= hit;
+        } else {
+            *cell &= !hit;
+        }
+    };
+    if 2 * extent >= w {
+        for (x, cell) in out_row.iter_mut().enumerate() {
+            let hit = prefix_row[(x + extent + 1).min(w)] != prefix_row[x.saturating_sub(extent)];
+            update(cell, hit);
+        }
+        return;
+    }
+
+    let left_base = prefix_row[0];
+    for (cell, &r) in out_row[..extent]
+        .iter_mut()
+        .zip(&prefix_row[extent + 1..2 * extent + 1])
+    {
+        update(cell, r != left_base);
+    }
+
+    let mid_len = w - 2 * extent;
+    let left_slice = &prefix_row[..mid_len];
+    let right_slice = &prefix_row[2 * extent + 1..w + 1];
+    if dilate {
+        for ((cell, &l), &r) in out_row[extent..w - extent]
+            .iter_mut()
+            .zip(left_slice)
+            .zip(right_slice)
+        {
+            *cell |= r != l;
+        }
+    } else {
+        for ((cell, &l), &r) in out_row[extent..w - extent]
+            .iter_mut()
+            .zip(left_slice)
+            .zip(right_slice)
+        {
+            *cell &= r == l;
+        }
+    }
+
+    let right_base = prefix_row[w];
+    for (cell, &l) in out_row[w - extent..]
+        .iter_mut()
+        .zip(&prefix_row[w - 2 * extent..w - extent])
+    {
+        update(cell, right_base != l);
+    }
 }
 
 /// Returns the connected regions of cells equal to `foreground`, as cell index lists in
@@ -979,13 +1190,6 @@ fn components(
     result
 }
 
-/// Whether any of `cells` lies on the grid border.
-fn touches_border(cells: &[usize], w: usize, h: usize) -> bool {
-    cells
-        .iter()
-        .any(|&p| p % w == 0 || p % w == w - 1 || p / w == 0 || p / w == h - 1)
-}
-
 /// Simplifies one threshold mask into a few solid regions.
 ///
 /// Closing (dilate, then erode by the same disk) bridges gaps narrower than the disk.
@@ -997,37 +1201,104 @@ fn clean_mask(
     mask: &[bool],
     w: usize,
     h: usize,
-    radius: isize,
+    radius: usize,
     min_area: usize,
     cap: usize,
     max_hole: usize,
 ) -> Vec<bool> {
-    let closed = morphology(&morphology(mask, w, h, radius, true), w, h, radius, false);
-    let mut regions = components(&closed, w, h, true, true);
+    let mut regions = if radius == 0 {
+        components(mask, w, h, true, true)
+    } else {
+        let dilated = morphology(mask, w, h, radius, true);
+        let closed = morphology(&dilated, w, h, radius, false);
+        components(&closed, w, h, true, true)
+    };
     // Larger regions win. Equal areas go to the region that starts first in row major
     // order, so the result is the same on every run.
     regions.sort_by_key(|cells| (std::cmp::Reverse(cells.len()), cells[0]));
     let mut out = vec![false; mask.len()];
-    for cells in regions
-        .iter()
+    for p in regions
+        .into_iter()
         .filter(|cells| cells.len() >= min_area)
         .take(cap)
+        .flatten()
     {
-        for &p in cells {
-            out[p] = true;
-        }
+        out[p] = true;
     }
     // Holes use four neighbor links while regions use eight. A diagonal gap then never counts
     // as both a region link and a way out of a hole.
-    for hole in components(&out, w, h, false, false) {
-        // Background that reaches the border is outside space, not a hole.
-        if hole.len() <= max_hole && !touches_border(&hole, w, h) {
-            for p in hole {
-                out[p] = true;
+    fill_small_holes(out, w, h, max_hole)
+}
+
+/// Fills four-connected `false` components of at most `max_hole` cells that do not touch the grid
+/// border, reusing one bounded scratch vector instead of allocating exterior background regions.
+fn fill_small_holes(mut mask: Vec<bool>, w: usize, h: usize, max_hole: usize) -> Vec<bool> {
+    if max_hole == 0 || w < 3 || h < 3 {
+        return mask;
+    }
+    let len = mask.len();
+    let mut seen = vec![false; len];
+    let mut stack = Vec::new();
+    let mut hole = Vec::with_capacity(max_hole);
+
+    for y in 1..h - 1 {
+        let row_start = y * w;
+        for first in row_start + 1..row_start + w - 1 {
+            if seen[first] || mask[first] {
+                continue;
+            }
+            hole.clear();
+            let mut enclosed = true;
+            stack.push(first);
+            while let Some(p) = stack.pop() {
+                if seen[p] {
+                    continue;
+                }
+                let row = p / w * w;
+                let row_end = row + w;
+                let mut left = p;
+                let mut right = p + 1;
+                while left > row && !mask[left - 1] {
+                    left -= 1;
+                }
+                while right < row_end && !mask[right] {
+                    right += 1;
+                }
+                seen[left..right].fill(true);
+
+                let span_len = right - left;
+                let on_border = row == 0 || row_end == len || left == row || right == row_end;
+                if enclosed {
+                    if on_border || hole.len() + span_len > max_hole {
+                        enclosed = false;
+                    } else {
+                        hole.extend(left..right);
+                    }
+                }
+
+                let (start, end) = (left - row, right - row);
+                for neighbor in [row.checked_sub(w), (row_end < len).then_some(row_end)]
+                    .into_iter()
+                    .flatten()
+                {
+                    let mut in_run = false;
+                    for q in neighbor + start..neighbor + end {
+                        let hit = !seen[q] && !mask[q];
+                        if hit && !in_run {
+                            stack.push(q);
+                        }
+                        in_run = hit;
+                    }
+                }
+            }
+            if enclosed {
+                for &p in &hole {
+                    mask[p] = true;
+                }
             }
         }
     }
-    out
+    mask
 }
 
 #[cfg(test)]
@@ -1038,9 +1309,10 @@ mod tests {
         mask: &[bool],
         w: usize,
         h: usize,
-        radius: isize,
+        radius: usize,
         dilate: bool,
     ) -> Vec<bool> {
+        let radius = radius as isize;
         let mut out = vec![!dilate; mask.len()];
         for y in 0..h {
             for x in 0..w {
@@ -1067,7 +1339,7 @@ mod tests {
         let mut state = 42u32;
         for h in 0usize..=12 {
             for w in 0usize..=12 {
-                let big = w.max(h) as isize;
+                let big = w.max(h);
                 for density in [0, 16, 64, 128, 192, 240, 256] {
                     for sample in 0..3 {
                         let mask: Vec<bool> = (0..w * h)
@@ -1565,12 +1837,10 @@ mod tests {
             (0..7).map(|i| reflect(i - 2, 3)).collect::<Vec<_>>(),
             [2, 1, 0, 1, 2, 1, 0]
         );
-        let mut field = vec![0.0, 1.0, 0.0];
-        blur(&mut field, 3, 1, 0.5);
+        let field = blur(vec![0.0, 1.0, 0.0], 3, 1, 0.5);
         assert!((field[0] - field[2]).abs() < 1e-6);
         assert!(field[0] > 0.2 && field[0] < 0.22);
-        let mut singleton = vec![0.75];
-        blur(&mut singleton, 1, 1, 4.5);
+        let singleton = blur(vec![0.75], 1, 1, 4.5);
         assert_eq!(singleton, [0.75]);
     }
 
