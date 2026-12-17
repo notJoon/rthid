@@ -11,6 +11,10 @@ run = "cargo test --workspace"
 [tasks.bench]
 run = "cargo bench -p rthid-dither -p rthid-graphics -p rthid-render -p rthid-term"
 
+# Renders API docs, including private items such as the optimization notes. Add --open to view them.
+[tasks.doc]
+run = "cargo doc --workspace --no-deps --document-private-items"
+
 [tasks.lint]
 run = ["cargo fmt --all --check", "cargo clippy --workspace --all-targets -- -D warnings"]
 
