@@ -57,13 +57,18 @@ pub use contour::{Ring, rasterize};
 pub use smooth::{PathCommand, RoundedRing};
 
 /// An accepted moment ellipse fitted to an accent component, in analysis cells.
+///
+/// Returned by [`MassStudy::ellipses`] when [`MassOptions::ellipses`] is enabled. Coordinates put
+/// `(0.0, 0.0)` at the top-left corner of cell `(0, 0)`, so cell `(x, y)` has center
+/// `[x as f64 + 0.5, y as f64 + 0.5]`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ellipse {
-    /// Cell-center coordinates of the ellipse center.
+    /// Cell-center coordinates `[cx, cy]` of the ellipse center.
     pub center: [f64; 2],
-    /// Major and minor semi-axis lengths.
+    /// Semi-axis lengths `[major, minor]` in analysis cells (`major >= minor > 0`).
     pub radii: [f64; 2],
-    /// Major-axis angle in radians in the y-down analysis coordinate system.
+    /// Major-axis angle in radians in the y-down analysis coordinate system, normalized to
+    /// `(-pi / 2, pi / 2]` so opposite axis directions map to one canonical angle.
     pub angle: f64,
 }
 
@@ -174,9 +179,6 @@ pub fn tones_from_palette(palette: &[PaletteColor], options: &MassOptions) -> [P
         let position = (step * last) as f64 / 3.0;
         let lower = position.floor() as usize;
         let fraction = position - lower as f64;
-        if fraction == 0.0 {
-            return sorted[lower];
-        }
         let upper = (lower + 1).min(last);
         PaletteColor {
             rgb: std::array::from_fn(|channel| {
@@ -306,7 +308,11 @@ impl MassStudy {
         &self.indices
     }
 
-    /// Returns accepted accent ellipses in component acceptance order.
+    /// Returns accepted accent ellipses in component acceptance order (ordered by each source
+    /// component's topmost, then leftmost cell).
+    ///
+    /// Empty when [`MassOptions::ellipses`] is `false` or no accent component passes the size,
+    /// border, aspect-ratio, IoU, and shadow-containment checks.
     pub fn ellipses(&self) -> &[Ellipse] {
         &self.ellipses
     }
@@ -343,13 +349,16 @@ impl MassStudy {
             .checked_mul(out_h)
             .filter(|n| n.checked_mul(4).is_some())
             .unwrap_or_else(|| panic!("output {out_w}x{out_h}x4 exceeds {} bytes", usize::MAX));
+
         if pixels == 0 {
             return Vec::new();
         }
+
         let colors = tones.map(|tone| {
             let [r, g, b] = tone.rgb;
             [r, g, b, 255]
         });
+
         if (out_w, out_h) == (self.w, self.h) {
             return self
                 .indices
@@ -358,6 +367,7 @@ impl MassStudy {
                 .collect::<Vec<_>>()
                 .into_flattened();
         }
+
         let x_runs: Vec<_> = scaled_runs(self.w, out_w).collect();
         let mut rgba = Vec::with_capacity(pixels);
         let mut cached_row: Option<(&[u8], usize)> = None;
@@ -374,14 +384,21 @@ impl MassStudy {
             };
             repeat_painted_row(&mut rgba, row_start, out_w, remaining);
         }
+
         rgba.into_flattened()
     }
 }
 
 /// Run-length pairs `(source_index, repeat_count)` for nearest-corner scaling `0..dst -> 0..src`.
 ///
-/// Matches `(i * src) / dst` for every `i in 0..dst` using pure `usize` remainder stepping with
-/// no wide-integer casts and at most `src` iterations.
+/// Output coordinate `i in 0..dst` maps to `(i * src) / dst`, so `source_index = s` covers
+/// `ceil(s * dst / src) .. ceil((s + 1) * dst / src)`. Writing `ceil(a / src)` as
+/// `(a + src - 1) / src` and seeding the remainder accumulator at `src - 1` steps through all
+/// `s in 0..src` using Euclidean `(q, r) = (dst / src, dst % src)` with no wide-integer casts,
+/// no per-pixel division, and at most `src` iterations. Zero-length runs (when `dst < src`) are
+/// filtered out, and the emitted `repeat_count` values sum to `dst`.
+///
+/// Requires `src > 0` and `dst > 0`.
 fn scaled_runs(src: usize, dst: usize) -> impl Iterator<Item = (usize, usize)> {
     let (q, r) = (dst / src, dst % src);
     let wrap = src - r;
@@ -399,7 +416,10 @@ fn scaled_runs(src: usize, dst: usize) -> impl Iterator<Item = (usize, usize)> {
         .filter(|&(_, count)| count > 0)
 }
 
-/// Appends one scaled scanline into `rgba`, coalescing adjacent columns that share a tone index.
+/// Appends one scaled scanline into `rgba` using precomputed horizontal `x_runs`.
+///
+/// Adjacent runs whose source columns share the same tone index in `row` are merged into a single
+/// [`std::iter::repeat_n`] span so flat posterized regions write contiguous `[u8; 4]` blocks.
 fn paint_scaled_row(
     rgba: &mut Vec<[u8; 4]>,
     row: &[u8],
@@ -424,14 +444,19 @@ fn paint_scaled_row(
             run_len = count;
         }
     }
+
     rgba.extend(std::iter::repeat_n(
         colors[usize::from(current_tone)],
         run_len,
     ));
 }
 
-/// Appends `copies` duplicates of `rgba[row_start..row_start + row_width]` by doubling already
-/// written rows so large upscale factors issue `O(log copies)` bulk copies instead of `copies`.
+/// Appends `copies` duplicates of the painted scanline at `rgba[row_start..row_start + row_width]`.
+///
+/// `row_start` must point to a contiguous block of at least one `row_width` scanline ending at
+/// `rgba.len()` (or an earlier identical block of `row_width` pixels). Each step copies up to
+/// `available` rows at once, doubling `available` (`1, 2, 4, ...`) so large upscale factors issue
+/// `O(log copies)` bulk copies instead of `copies` single-row copies.
 fn repeat_painted_row(
     rgba: &mut Vec<[u8; 4]>,
     row_start: usize,
@@ -616,9 +641,10 @@ pub fn mass_study(
 
     // The masks are nested, so counting the ones that contain a cell gives its tone index.
     let indices = base
+        .cells
         .into_iter()
-        .zip(shadow)
-        .zip(accent)
+        .zip(shadow.cells)
+        .zip(accent.cells)
         .map(|((b, s), a)| u8::from(b) + u8::from(s) + u8::from(a))
         .collect();
 
@@ -630,19 +656,29 @@ pub fn mass_study(
     })
 }
 
-/// Computes the capped analysis grid dimensions `(aw, ah)` preserving source aspect ratio.
+/// Computes the capped analysis grid dimensions `(aw, ah)` for a non-empty `w` by `h` source.
+///
+/// Sources with `w <= ANALYSIS_WIDTH` keep `(w, h)` verbatim so [`mass_study`] can skip triangle
+/// resampling. Wider sources clamp `aw` to [`ANALYSIS_WIDTH`] and scale `ah` proportionally using
+/// `round_ties_even()`, clamping to at least `1` row for extreme aspect ratios.
 fn analysis_dimensions(w: usize, h: usize) -> (usize, usize) {
     let max_w = ANALYSIS_WIDTH as usize;
-    if w <= max_w {
-        (w, h)
-    } else {
+    if max_w < w {
         let ah = ((h as f64 * max_w as f64 / w as f64).round_ties_even() as usize).max(1);
-        (max_w, ah)
+        return (max_w, ah);
     }
+
+    (w, h)
 }
 
-/// Stretches visible pixel luma to `[0, 1]` and scales by alpha, returning `None` when the image
-/// has no visible luma contrast (uniform or fully transparent).
+/// Extracts normalized straight-alpha ink density in `[0, 1]` for each RGBA pixel.
+///
+/// The first pass folds Rec. 601 [`luma`] over visible pixels (`alpha > 0`) to find the image's
+/// own `[lo, hi]` luma range; fully transparent pixels (`alpha == 0`) are ignored so they neither
+/// widen the range nor add ink. Returns `None` when `hi <= lo` (all pixels transparent or all
+/// visible pixels of equal luma), allowing [`mass_study`] to return an all-background study
+/// without allocating or blurring an ink buffer. Otherwise maps each pixel's contrast (`y - lo`
+/// when `invert` is `true`, `hi - y` when `false`) over `hi - lo`, weighted by `alpha / 255`.
 fn extract_ink(rgba: &[u8], invert: bool) -> Option<Vec<f32>> {
     let pixels = rgba.as_chunks::<4>().0;
     let (lo, hi) = pixels
@@ -652,9 +688,11 @@ fn extract_ink(rgba: &[u8], invert: bool) -> Option<Vec<f32>> {
         .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), y| {
             (lo.min(y), hi.max(y))
         });
+
     if hi <= lo {
         return None;
     }
+
     let span = hi - lo;
     Some(
         pixels
@@ -685,17 +723,19 @@ fn reflect(position: i64, len: usize) -> usize {
     if len == 1 {
         return 0;
     }
+
     let period = 2 * (len as i64 - 1);
     let p = position.rem_euclid(period);
     p.min(period - p) as usize
 }
 
-/// Blurs a row major density grid in place with a separable Gaussian of the given sigma
-/// in cells.
+/// Blurs a row-major `w` by `h` density grid with a separable Gaussian of `sigma` cells,
+/// reusing and returning the `density` buffer.
 ///
-/// The kernel is cut off at four sigma and normalized, so a uniform field keeps its value.
-/// Each pass reads past the edges through [`reflect`]. Results are clamped because
-/// rounding can push density slightly past one. A zero sigma leaves the grid unchanged.
+/// The kernel is cut off at four sigma and normalized via [`gaussian_kernel`], so a uniform field
+/// keeps its value. Each pass reads past the edges through [`reflect`]. Results are clamped to
+/// `[0.0, 1.0]` because float rounding can push density slightly past one. A zero `sigma` returns
+/// `density` untouched without allocating intermediate buffers.
 ///
 /// ```text
 /// weight[k] = exp(-k^2 / (2 sigma^2)) / sum,  k in -r..=r,  r = ceil(4 sigma)
@@ -743,7 +783,7 @@ fn blur(mut density: Vec<f32>, w: usize, h: usize, sigma: f64) -> Vec<f32> {
     density
 }
 
-/// Normalized 1D Gaussian weights over `-radius..=radius`.
+/// Normalized 1D Gaussian weights over `-radius..=radius` (`2 * radius + 1` taps summing to 1).
 fn gaussian_kernel(sigma: f64, radius: i64) -> Vec<f64> {
     let raw: Vec<f64> = (-radius..=radius)
         .map(|offset| (-0.5 * (offset as f64 / sigma).powi(2)).exp())
@@ -755,14 +795,14 @@ fn gaussian_kernel(sigma: f64, radius: i64) -> Vec<f64> {
 /// Cuts the blurred density at each threshold and returns the cleaned base, shadow and
 /// accent masks, each nested inside the one before it.
 ///
-/// Every tier goes through [`clean_mask`] on its own raw threshold mask and is then
+/// Every tier goes through [`Mask::clean`] on its own raw threshold mask and is then
 /// clipped to the tier below. Closing radius is three cells at 450 columns, so grids of
 /// 75 columns or fewer skip closing. Regions smaller than 0.3 percent of the grid are
 /// dropped, and base, shadow and accent keep at most 3, 6 and 5 regions. Accent allows
 /// regions half as small so small dark accents survive. Holes up to 0.3 percent of the
 /// grid are filled in every tier.
 ///
-/// The accent cap applies before [`fit_ellipses`]. An ellipse can merge nearby blobs, so
+/// The accent cap applies before [`Mask::fit_ellipses`]. An ellipse can merge nearby blobs, so
 /// the count usually stays within the cap. It is not a hard bound, since clipping an
 /// ellipse to the shadow tier could split it.
 ///
@@ -779,18 +819,14 @@ fn masks(
     h: usize,
     thresholds: &[f32; 3],
     ellipses: bool,
-) -> ([Vec<bool>; 3], Vec<Ellipse>) {
+) -> ([Mask; 3], Vec<Ellipse>) {
     let area = (w * h) as f64;
     let radius = (3.0 * w as f64 / f64::from(ANALYSIS_WIDTH)).round_ties_even() as usize;
     // The minimum area rounds up and the hole limit rounds down, so both limits err
     // toward keeping the image as drawn.
     let max_hole = (0.003 * area).floor() as usize;
     let clean_tier = |threshold: f32, min_share: f64, cap: usize| {
-        let raw: Vec<bool> = density.iter().map(|&value| value >= threshold).collect();
-        clean_mask(
-            &raw,
-            w,
-            h,
+        Mask::from_threshold(density, w, h, threshold).clean(
             radius,
             (min_share * area).ceil() as usize,
             cap,
@@ -802,82 +838,405 @@ fn masks(
     // The region cap counts regions of the tier itself. Clipping only removes cells,
     // which keeps the tiers nested.
     let base = clean_tier(thresholds[0], 0.003, 3);
-    let shadow = clip_mask(clean_tier(thresholds[1], 0.003, 6), &base);
-    let accent_clipped = clip_mask(clean_tier(thresholds[2], 0.0015, 5), &shadow);
+    let shadow = clean_tier(thresholds[1], 0.003, 6).clip(&base);
+    let accent_clipped = clean_tier(thresholds[2], 0.0015, 5).clip(&shadow);
     let (accent, accepted) = if ellipses {
-        fit_ellipses(&accent_clipped, &shadow, w, h)
+        accent_clipped.fit_ellipses(&shadow)
     } else {
         (accent_clipped, Vec::new())
     };
+
     ([base, shadow, accent], accepted)
 }
 
-/// Intersects `mask` with `parent` in place and returns the clipped mask.
-fn clip_mask(mut mask: Vec<bool>, parent: &[bool]) -> Vec<bool> {
-    for (cell, &p) in mask.iter_mut().zip(parent) {
-        *cell &= p;
-    }
-    mask
+/// Row-major `w` by `h` binary mask whose `cells` length always equals `w * h`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Mask {
+    /// Foreground (`true`) / background (`false`) flags in row-major order.
+    cells: Vec<bool>,
+    /// Grid width in cells.
+    w: usize,
+    /// Grid height in cells.
+    h: usize,
 }
 
+/// One accent component accepted for moment-ellipse replacement by [`fit_component`].
 struct AcceptedFit {
+    /// Sorted cell indices of the original accent component, cleared before painting any ellipses
+    /// so a later component's removal never erases cells painted by an earlier ellipse.
     original: Vec<usize>,
+    /// Cell indices covered by the rasterized ellipse prior to clipping against the shadow mask.
     painted: Vec<usize>,
+    /// Geometric ellipse parameters recorded in [`MassStudy::ellipses`].
     ellipse: Ellipse,
 }
 
-/// Replaces each compact accent component with its moment ellipse when the ellipse is a
-/// close fit, and returns the new accent mask.
-///
-/// The ellipse has the same centroid and covariance as the component's cell centers.
-/// Components with fewer than five cells, touching the border, or with zero minor axis
-/// variance are kept as drawn. Accepted ellipses are painted clipped to `shadow`, so the
-/// masks stay nested. Rejected components keep their cells.
-///
-/// ```text
-///   . # # # .       center = mean of cell centers
-///   # # # # #       a = 2 sqrt(major variance), b = 2 sqrt(minor variance)
-///   # # . # #  ->   major axis at theta = atan2(2 sxy, sxx - syy) / 2
-///   . # # # .
-///
-/// accept if  a / b <= 3
-///       and  |E and C| / |E or C|  >= 0.74   (E ellipse cells, C component)
-///       and  |E and shadow| / |E|  >= 0.98
-/// ```
-fn fit_ellipses(accent: &[bool], shadow: &[bool], w: usize, h: usize) -> (Vec<bool>, Vec<Ellipse>) {
-    let accepted: Vec<AcceptedFit> = components(accent, w, h, true, true)
-        .into_iter()
-        .filter_map(|cells| fit_component(cells, shadow, w, h))
-        .collect();
-    let mut out = accent.to_vec();
-    // Clear every accepted component before painting so later fits cannot erase earlier ellipses.
-    for fit in &accepted {
-        for &p in &fit.original {
-            out[p] = false;
+impl Mask {
+    /// Wraps `cells` as a `w` by `h` mask. In debug builds, asserts `cells.len() == w * h`.
+    fn new(cells: Vec<bool>, w: usize, h: usize) -> Self {
+        debug_assert_eq!(w * h, cells.len());
+        Self { cells, w, h }
+    }
+
+    /// Builds a `w` by `h` mask marking every cell whose `density` is at least `threshold`.
+    fn from_threshold(density: &[f32], w: usize, h: usize, threshold: f32) -> Self {
+        Self::new(
+            density.iter().map(|&value| value >= threshold).collect(),
+            w,
+            h,
+        )
+    }
+
+    /// Simplifies one threshold mask into a few solid regions.
+    ///
+    /// Closing (dilate, then erode by the same disk) bridges gaps narrower than the disk.
+    /// Then the largest eight-connected regions of at least `min_area` cells are kept, up to
+    /// `cap` of them. Last, four-connected background holes of at most `max_hole` cells that
+    /// do not touch the border are filled. Dropped islands inside a kept region become part
+    /// of its hole and can be filled.
+    fn clean(self, radius: usize, min_area: usize, cap: usize, max_hole: usize) -> Self {
+        self.close(radius)
+            .keep_largest(min_area, cap)
+            .fill_small_holes(max_hole)
+    }
+
+    /// Closes narrow gaps by dilating and then eroding with the same disk `radius`.
+    /// Returns `self` without allocating when `radius == 0`.
+    fn close(self, radius: usize) -> Self {
+        if radius != 0 {
+            return self.dilate(radius).erode(radius);
+        }
+        self
+    }
+
+    /// Grows foreground (`true`) regions by a Euclidean disk of `radius` cells.
+    fn dilate(&self, radius: usize) -> Self {
+        self.morphology(radius, true)
+    }
+
+    /// Shrinks foreground (`true`) regions by a Euclidean disk of `radius` cells, clamping out-of-
+    /// bounds reads to the nearest border cell so border-touching masses are not eroded from
+    /// outside the frame.
+    fn erode(&self, radius: usize) -> Self {
+        self.morphology(radius, false)
+    }
+
+    /// Retains up to `cap` largest eight-connected foreground regions of at least `min_area`
+    /// cells, breaking area ties by earliest cell index in row-major scan order.
+    fn keep_largest(self, min_area: usize, cap: usize) -> Self {
+        let mut regions = self.foreground_components();
+        regions.sort_by_key(|cells| (std::cmp::Reverse(cells.len()), cells[0]));
+        let mut cells = vec![false; self.cells.len()];
+        for p in regions
+            .into_iter()
+            .filter(|region| region.len() >= min_area)
+            .take(cap)
+            .flatten()
+        {
+            cells[p] = true;
+        }
+        Self::new(cells, self.w, self.h)
+    }
+
+    /// Intersects `self` with `parent` in place and returns the clipped mask.
+    fn clip(mut self, parent: &Self) -> Self {
+        debug_assert_eq!((self.w, self.h), (parent.w, parent.h));
+        for (cell, &p) in self.cells.iter_mut().zip(&parent.cells) {
+            *cell &= p;
+        }
+        self
+    }
+
+    /// Replaces each compact accent component with its moment ellipse when the ellipse is a
+    /// close fit, and returns the updated accent mask and accepted fits.
+    ///
+    /// The ellipse has the same centroid and covariance as the component's cell centers.
+    /// Components with fewer than five cells, touching the border, or with zero minor axis
+    /// variance are kept as drawn. Accepted ellipses are painted clipped to `shadow`, so the
+    /// masks stay nested. Rejected components keep their cells.
+    ///
+    /// ```text
+    ///   . # # # .       center = mean of cell centers
+    ///   # # # # #       a = 2 sqrt(major variance), b = 2 sqrt(minor variance)
+    ///   # # . # #  ->   major axis at theta = atan2(2 sxy, sxx - syy) / 2
+    ///   . # # # .
+    ///
+    /// accept if  a / b <= 3
+    ///       and  |E and C| / |E or C|  >= 0.74   (E ellipse cells, C component)
+    ///       and  |E and shadow| / |E|  >= 0.98
+    /// ```
+    fn fit_ellipses(mut self, shadow: &Self) -> (Self, Vec<Ellipse>) {
+        debug_assert_eq!((self.w, self.h), (shadow.w, shadow.h));
+        let accepted: Vec<AcceptedFit> = self
+            .foreground_components()
+            .into_iter()
+            .filter_map(|cells| fit_component(cells, shadow))
+            .collect();
+        // Clear every accepted component before painting so later fits cannot erase earlier ellipses.
+        for fit in &accepted {
+            for &p in &fit.original {
+                self.cells[p] = false;
+            }
+        }
+        let fits = accepted
+            .into_iter()
+            .map(|fit| {
+                for p in fit.painted {
+                    self.cells[p] = shadow.cells[p];
+                }
+                fit.ellipse
+            })
+            .collect();
+        (self, fits)
+    }
+
+    /// Grows (`dilate = true`) or shrinks (`dilate = false`) the mask by a disk of `radius` cells.
+    ///
+    /// A cell turns on under dilation when any cell of the disk around it is `true`, and turns
+    /// off under erosion when any cell of the disk around it is `false`. Both reduce to testing
+    /// whether the disk covers at least one target cell (`cell == dilate`), flipping the resulting
+    /// hit map once at the end for erosion.
+    ///
+    /// Positions past the left or right edge clamp to the nearest edge cell, which never changes
+    /// whether a chord `[x - e, x + e]` contains a hit because `x = 0` or `x = w - 1` already lies
+    /// inside the chord. Padding each row's prefix-sum array with `radius + 1` leading zeros and
+    /// `radius` trailing copies of the row total makes every chord difference in-bounds without
+    /// per-column clamping. A zero `radius` returns a clone unchanged.
+    ///
+    /// ```text
+    /// radius r = 2 disk     row half-width e = round_ties_even(sqrt(r^2 - dy^2))
+    /// . . # . .
+    /// # # # # #             padded prefix row (stride = w + 2r + 1):
+    /// # # # # #               [0 ..= r: 0] [r + 1 ..= r + w: prefix sums] [r + w + 1 ..: total]
+    /// # # # # #             chord [x - e, x + e] hit <=> row[r + e + 1 + x] != row[r - e + x]
+    /// . . # . .
+    /// ```
+    fn morphology(&self, radius: usize, dilate: bool) -> Self {
+        let (w, h) = (self.w, self.h);
+        if radius == 0 || self.cells.is_empty() {
+            return self.clone();
+        }
+        // Disk symmetry means `|-dy| == |dy|`, so compute each row half-width once.
+        let r2 = radius * radius;
+        let extents: Vec<usize> = (0..=radius)
+            .map(|dy| ((r2 - dy * dy) as f64).sqrt().round_ties_even() as usize)
+            .collect();
+
+        // Prefix counts of target cells (`cell == dilate`), padded by `radius` repeated edge
+        // counts on both sides so every chord reads two in-bounds slots without clamping.
+        let stride = w + 2 * radius + 1;
+        let mut prefix = vec![0u32; stride * h];
+        for (mask_row, prefix_row) in self
+            .cells
+            .chunks_exact(w)
+            .zip(prefix.chunks_exact_mut(stride))
+        {
+            let mut count = 0u32;
+            for (&cell, slot) in mask_row.iter().zip(&mut prefix_row[radius + 1..]) {
+                count += u32::from(cell == dilate);
+                *slot = count;
+            }
+            prefix_row[radius + 1 + w..].fill(count);
+        }
+        let prefix_row = |y: usize| &prefix[y * stride..(y + 1) * stride];
+
+        // A hit means the disk around the cell covers at least one target cell.
+        let mut hits = vec![false; self.cells.len()];
+        for (y, hit_row) in hits.chunks_exact_mut(w).enumerate() {
+            // Every disk includes its own center, so a full center row hits everywhere.
+            if prefix_row(y)[stride - 1] == w as u32 {
+                hit_row.fill(true);
+                continue;
+            }
+            // Rows past the grid are skipped: clamping would land on row `0` or `h - 1`, which
+            // the disk already visits with a wider chord.
+            for (offset, &extent) in extents.iter().enumerate() {
+                let below = (offset > 0 && y + offset < h).then_some(y + offset);
+                for ny in [y.checked_sub(offset), below].into_iter().flatten() {
+                    let row = prefix_row(ny);
+                    if row[stride - 1] == 0 {
+                        continue;
+                    }
+                    let right = &row[radius + extent + 1..][..w];
+                    let left = &row[radius - extent..][..w];
+                    for ((hit, &r), &l) in hit_row.iter_mut().zip(right).zip(left) {
+                        *hit |= r != l;
+                    }
+                }
+            }
+        }
+
+        if !dilate {
+            hits.iter_mut().for_each(|hit| *hit = !*hit);
+        }
+
+        Self::new(hits, w, h)
+    }
+
+    /// Scanline flood fill from `first` over cells equal to `target`, calling
+    /// `on_span(row, left, right)` once for each maximal horizontal span `left..right` (within the
+    /// row starting at `row = y * w`) belonging to the connected component.
+    ///
+    /// `diagonal` selects eight-connectivity (`true`) vs. four-connectivity (`false`):
+    ///
+    /// ```text
+    /// diagonal = true (8-connected)    diagonal = false (4-connected)
+    ///   n n n                            . n .
+    ///   n p n                            n p n
+    ///   n n n                            . n .
+    /// ```
+    ///
+    /// Callers must pass an unvisited `first` cell matching `target`, a `seen` slice of length
+    /// `self.cells.len()`, and an empty `stack` (which is drained back to empty before returning).
+    fn flood_spans(
+        &self,
+        first: usize,
+        target: bool,
+        diagonal: bool,
+        seen: &mut [bool],
+        stack: &mut Vec<usize>,
+        mut on_span: impl FnMut(usize, usize, usize),
+    ) {
+        let (w, len) = (self.w, self.cells.len());
+        let pad = usize::from(diagonal);
+
+        stack.push(first);
+        while let Some(p) = stack.pop() {
+            if seen[p] {
+                continue;
+            }
+            let row = p / w * w;
+            let row_end = row + w;
+            let mut left = p;
+            let mut right = p + 1;
+            while left > row && self.cells[left - 1] == target {
+                left -= 1;
+            }
+            while right < row_end && self.cells[right] == target {
+                right += 1;
+            }
+            seen[left..right].fill(true);
+            on_span(row, left, right);
+            let start = (left - row).saturating_sub(pad);
+            let end = (right - row + pad).min(w);
+            // One seed is enough for each overlapping run on the adjacent rows.
+            for neighbor in [row.checked_sub(w), (row_end < len).then_some(row_end)]
+                .into_iter()
+                .flatten()
+            {
+                let mut in_run = false;
+                for q in neighbor + start..neighbor + end {
+                    let hit = !seen[q] && self.cells[q] == target;
+                    if hit && !in_run {
+                        stack.push(q);
+                    }
+                    in_run = hit;
+                }
+            }
         }
     }
-    let fits = accepted
-        .into_iter()
-        .map(|fit| {
-            for p in fit.painted {
-                out[p] = shadow[p];
+
+    /// Returns eight-connected foreground (`true`) regions as cell index lists in scan order.
+    ///
+    /// Each region's first cell is its topmost, then leftmost cell, which gives a stable key for
+    /// ordering. The other cells follow in no particular order.
+    fn foreground_components(&self) -> Vec<Vec<usize>> {
+        let mut seen = vec![false; self.cells.len()];
+        let mut stack = Vec::new();
+        let mut result = Vec::new();
+        for first in 0..self.cells.len() {
+            if seen[first] || !self.cells[first] {
+                continue;
             }
-            fit.ellipse
-        })
-        .collect();
-    (out, fits)
+            let mut cells = Vec::new();
+            self.flood_spans(
+                first,
+                true,
+                true,
+                &mut seen,
+                &mut stack,
+                |_, left, right| {
+                    cells.extend(left..right);
+                },
+            );
+            result.push(cells);
+        }
+        result
+    }
+
+    /// Fills four-connected `false` components of at most `max_hole` cells that do not touch the
+    /// grid border, reusing one bounded scratch vector instead of allocating exterior background
+    /// regions.
+    ///
+    /// Seeds are only started on interior cells (`1..w - 1`, `1..h - 1`): background components
+    /// without interior cells lie entirely on the border and cannot be enclosed holes, while
+    /// interior-seeded components that reach the border or exceed `max_hole` clear `enclosed` and
+    /// stop buffering indices while [`Self::flood_spans`] finishes marking `seen`.
+    ///
+    /// Holes use four-neighbor links while foreground regions use eight, so a diagonal gap never
+    /// counts as both a region link and a way out of a hole.
+    fn fill_small_holes(mut self, max_hole: usize) -> Self {
+        let (w, h) = (self.w, self.h);
+        if max_hole == 0 || w < 3 || h < 3 {
+            return self;
+        }
+        let len = self.cells.len();
+        let mut seen = vec![false; len];
+        let mut stack = Vec::new();
+        let mut hole = Vec::with_capacity(max_hole);
+
+        for y in 1..h - 1 {
+            let row_start = y * w;
+            for first in row_start + 1..row_start + w - 1 {
+                if seen[first] || self.cells[first] {
+                    continue;
+                }
+                hole.clear();
+                let mut enclosed = true;
+                self.flood_spans(
+                    first,
+                    false,
+                    false,
+                    &mut seen,
+                    &mut stack,
+                    |row, left, right| {
+                        let on_border =
+                            row == 0 || row + w == len || left == row || right == row + w;
+                        if enclosed && (on_border || hole.len() + right - left > max_hole) {
+                            enclosed = false;
+                        } else if enclosed {
+                            hole.extend(left..right);
+                        }
+                    },
+                );
+                if enclosed {
+                    for &p in &hole {
+                        self.cells[p] = true;
+                    }
+                }
+            }
+        }
+        self
+    }
 }
 
-/// Attempts to fit a moment ellipse to one connected accent component.
-fn fit_component(
-    mut cells: Vec<usize>,
-    shadow: &[bool],
-    w: usize,
-    h: usize,
-) -> Option<AcceptedFit> {
+/// Attempts to fit a moment ellipse to one eight-connected accent component within `shadow`.
+///
+/// Rejects the component (`None`) if any of the following holds:
+/// - It has fewer than 5 cells.
+/// - Any cell lies on the grid border (`x == 0`, `x == w - 1`, `y == 0`, or `y == h - 1`).
+/// - Its covariance minor eigenvalue is nonpositive or `major / minor > ELLIPSE_MAX_ASPECT_SQUARED`.
+/// - The rasterized ellipse is empty, has IoU below [`ELLIPSE_MIN_IOU`] with `cells`, or has
+///   shadow containment below [`ELLIPSE_MIN_CONTAINMENT`].
+///
+/// Sorting `cells` ascending fixes floating-point summation order for deterministic centroids and
+/// covariances, and allows linear two-pointer intersection counting as `p = y * w + x` advances
+/// monotonically across the ellipse's axis-aligned bounding window.
+fn fit_component(mut cells: Vec<usize>, shadow: &Mask) -> Option<AcceptedFit> {
     if cells.len() < 5 {
         return None;
     }
+    let (w, h) = (shadow.w, shadow.h);
     // Sorted cells fix summation order and allow a linear merge check for intersections below.
     cells.sort_unstable();
     let min_y = cells[0] / w;
@@ -960,7 +1319,7 @@ fn fit_component(
                     remaining = &remaining[1..];
                 }
                 intersection += usize::from(remaining.first() == Some(&p));
-                contained += usize::from(shadow[p]);
+                contained += usize::from(shadow.cells[p]);
             }
         }
     }
@@ -979,326 +1338,6 @@ fn fit_component(
             angle: vy.atan2(vx),
         },
     })
-}
-
-/// Grows (`dilate`) or shrinks the mask by a disk of the given radius.
-///
-/// A cell turns on under dilation when any cell of the disk around it is on, and turns
-/// off under erosion when any is off. Positions past the edge read the nearest edge cell,
-/// so masses touching the border are not eaten away by shrinking. A zero radius returns
-/// the mask unchanged.
-///
-/// ```text
-/// radius 2 disk     edge clamp on a row of width 4
-/// . . # . .         offset  -2 -1 | 0 1 2 3 | 4 5
-/// # # # # #         reads    0  0 | 0 1 2 3 | 3 3
-/// # # # # #
-/// # # # # #         row half width = round(sqrt(r^2 - dy^2)), ties to even
-/// . . # . .
-/// ```
-fn morphology(mask: &[bool], w: usize, h: usize, radius: usize, dilate: bool) -> Vec<bool> {
-    if radius == 0 || mask.is_empty() {
-        return mask.to_vec();
-    }
-    // Disk symmetry means `|-dy| == |dy|`, so compute each row half-width once.
-    let r2 = radius * radius;
-    let extents: Vec<usize> = (0..=radius)
-        .map(|dy| ((r2 - dy * dy) as f64).sqrt().round_ties_even() as usize)
-        .collect();
-
-    let stride = w + 1;
-    let mut prefix = vec![0u32; stride * h];
-    for (mask_row, prefix_row) in mask.chunks_exact(w).zip(prefix.chunks_exact_mut(stride)) {
-        let mut count = 0u32;
-        for (&cell, slot) in mask_row.iter().zip(&mut prefix_row[1..]) {
-            count += u32::from(cell == dilate);
-            *slot = count;
-        }
-    }
-
-    let mut out = vec![!dilate; mask.len()];
-    let mut active = Vec::with_capacity(2 * radius + 1);
-    for (y, out_row) in out.chunks_exact_mut(w).enumerate() {
-        let center_row = &prefix[y * stride..(y + 1) * stride];
-        // Every cell's disk includes `(x, y)` itself; if the whole center row matches `dilate`,
-        // the entire output row flips to `dilate` without per-column checks.
-        if center_row[w] == w as u32 {
-            out_row.fill(dilate);
-            continue;
-        }
-
-        // Check `dy = 0` (widest chord) first, and skip clamped out-of-bounds offsets because
-        // they collapse onto row `0` or `h - 1` with a narrower extent than the in-bounds visit.
-        active.clear();
-        if center_row[w] > 0 {
-            active.push((center_row, extents[0]));
-        }
-        for (offset, &extent) in extents.iter().enumerate().skip(1) {
-            if let Some(ny) = y.checked_sub(offset) {
-                let row = &prefix[ny * stride..(ny + 1) * stride];
-                if row[w] > 0 {
-                    active.push((row, extent));
-                }
-            }
-            if y + offset < h {
-                let ny = y + offset;
-                let row = &prefix[ny * stride..(ny + 1) * stride];
-                if row[w] > 0 {
-                    active.push((row, extent));
-                }
-            }
-        }
-        // When no disk row contains any target cell, `out_row` stays `!dilate`.
-        if active.is_empty() {
-            continue;
-        }
-
-        for &(row, extent) in &active {
-            apply_disk_chord(out_row, row, extent, dilate);
-        }
-    }
-    out
-}
-
-/// Updates one output scanline with hits from a single disk chord of half-width `extent`.
-///
-/// Splitting the interior `extent..w - extent` from the clamped borders removes per-cell bounds
-/// clamping so the bulk comparison vectorizes over contiguous slices.
-fn apply_disk_chord(out_row: &mut [bool], prefix_row: &[u32], extent: usize, dilate: bool) {
-    let w = out_row.len();
-    let update = |cell: &mut bool, hit: bool| {
-        if dilate {
-            *cell |= hit;
-        } else {
-            *cell &= !hit;
-        }
-    };
-    if 2 * extent >= w {
-        for (x, cell) in out_row.iter_mut().enumerate() {
-            let hit = prefix_row[(x + extent + 1).min(w)] != prefix_row[x.saturating_sub(extent)];
-            update(cell, hit);
-        }
-        return;
-    }
-
-    let left_base = prefix_row[0];
-    for (cell, &r) in out_row[..extent]
-        .iter_mut()
-        .zip(&prefix_row[extent + 1..2 * extent + 1])
-    {
-        update(cell, r != left_base);
-    }
-
-    let mid_len = w - 2 * extent;
-    let left_slice = &prefix_row[..mid_len];
-    let right_slice = &prefix_row[2 * extent + 1..w + 1];
-    if dilate {
-        for ((cell, &l), &r) in out_row[extent..w - extent]
-            .iter_mut()
-            .zip(left_slice)
-            .zip(right_slice)
-        {
-            *cell |= r != l;
-        }
-    } else {
-        for ((cell, &l), &r) in out_row[extent..w - extent]
-            .iter_mut()
-            .zip(left_slice)
-            .zip(right_slice)
-        {
-            *cell &= r == l;
-        }
-    }
-
-    let right_base = prefix_row[w];
-    for (cell, &l) in out_row[w - extent..]
-        .iter_mut()
-        .zip(&prefix_row[w - 2 * extent..w - extent])
-    {
-        update(cell, right_base != l);
-    }
-}
-
-/// Returns the connected regions of cells equal to `foreground`, as cell index lists in
-/// scan order.
-///
-/// `diagonal` picks eight neighbor links instead of four. Each region's first cell is its
-/// topmost, then leftmost cell, which gives a stable key for ordering. The other cells
-/// follow in no particular order.
-///
-/// ```text
-/// eight neighbor   four neighbor   # .   one region with eight links,
-///   n n n            . n .         . #   two with four
-///   n p n            n p n
-///   n n n            . n .
-/// ```
-fn components(
-    mask: &[bool],
-    w: usize,
-    h: usize,
-    foreground: bool,
-    diagonal: bool,
-) -> Vec<Vec<usize>> {
-    debug_assert_eq!(w * h, mask.len());
-    let mut seen = vec![false; mask.len()];
-    let mut result = Vec::new();
-    let mut stack = Vec::new();
-    for first in 0..mask.len() {
-        if seen[first] || mask[first] != foreground {
-            continue;
-        }
-        stack.push(first);
-        let mut cells = Vec::new();
-        while let Some(p) = stack.pop() {
-            if seen[p] {
-                continue;
-            }
-            let row = p / w * w;
-            let mut left = p;
-            let mut right = p + 1;
-            while left > row && mask[left - 1] == foreground {
-                left -= 1;
-            }
-            while right < row + w && mask[right] == foreground {
-                right += 1;
-            }
-            seen[left..right].fill(true);
-            cells.extend(left..right);
-            let pad = usize::from(diagonal);
-            let start = (left - row).saturating_sub(pad);
-            let end = (right - row + pad).min(w);
-            // One seed is enough for each overlapping run on the adjacent rows.
-            for neighbor in [
-                row.checked_sub(w),
-                (row + w < mask.len()).then_some(row + w),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                let mut in_run = false;
-                for q in neighbor + start..neighbor + end {
-                    let hit = !seen[q] && mask[q] == foreground;
-                    if hit && !in_run {
-                        stack.push(q);
-                    }
-                    in_run = hit;
-                }
-            }
-        }
-        result.push(cells);
-    }
-    result
-}
-
-/// Simplifies one threshold mask into a few solid regions.
-///
-/// Closing (dilate, then erode by the same disk) bridges gaps narrower than the disk.
-/// Then the largest eight connected regions of at least `min_area` cells are kept, up to
-/// `cap` of them. Last, four connected background holes of at most `max_hole` cells that
-/// do not touch the border are filled. Dropped islands inside a kept region become part
-/// of its hole and can be filled.
-fn clean_mask(
-    mask: &[bool],
-    w: usize,
-    h: usize,
-    radius: usize,
-    min_area: usize,
-    cap: usize,
-    max_hole: usize,
-) -> Vec<bool> {
-    let mut regions = if radius == 0 {
-        components(mask, w, h, true, true)
-    } else {
-        let dilated = morphology(mask, w, h, radius, true);
-        let closed = morphology(&dilated, w, h, radius, false);
-        components(&closed, w, h, true, true)
-    };
-    // Larger regions win. Equal areas go to the region that starts first in row major
-    // order, so the result is the same on every run.
-    regions.sort_by_key(|cells| (std::cmp::Reverse(cells.len()), cells[0]));
-    let mut out = vec![false; mask.len()];
-    for p in regions
-        .into_iter()
-        .filter(|cells| cells.len() >= min_area)
-        .take(cap)
-        .flatten()
-    {
-        out[p] = true;
-    }
-    // Holes use four neighbor links while regions use eight. A diagonal gap then never counts
-    // as both a region link and a way out of a hole.
-    fill_small_holes(out, w, h, max_hole)
-}
-
-/// Fills four-connected `false` components of at most `max_hole` cells that do not touch the grid
-/// border, reusing one bounded scratch vector instead of allocating exterior background regions.
-fn fill_small_holes(mut mask: Vec<bool>, w: usize, h: usize, max_hole: usize) -> Vec<bool> {
-    if max_hole == 0 || w < 3 || h < 3 {
-        return mask;
-    }
-    let len = mask.len();
-    let mut seen = vec![false; len];
-    let mut stack = Vec::new();
-    let mut hole = Vec::with_capacity(max_hole);
-
-    for y in 1..h - 1 {
-        let row_start = y * w;
-        for first in row_start + 1..row_start + w - 1 {
-            if seen[first] || mask[first] {
-                continue;
-            }
-            hole.clear();
-            let mut enclosed = true;
-            stack.push(first);
-            while let Some(p) = stack.pop() {
-                if seen[p] {
-                    continue;
-                }
-                let row = p / w * w;
-                let row_end = row + w;
-                let mut left = p;
-                let mut right = p + 1;
-                while left > row && !mask[left - 1] {
-                    left -= 1;
-                }
-                while right < row_end && !mask[right] {
-                    right += 1;
-                }
-                seen[left..right].fill(true);
-
-                let span_len = right - left;
-                let on_border = row == 0 || row_end == len || left == row || right == row_end;
-                if enclosed {
-                    if on_border || hole.len() + span_len > max_hole {
-                        enclosed = false;
-                    } else {
-                        hole.extend(left..right);
-                    }
-                }
-
-                let (start, end) = (left - row, right - row);
-                for neighbor in [row.checked_sub(w), (row_end < len).then_some(row_end)]
-                    .into_iter()
-                    .flatten()
-                {
-                    let mut in_run = false;
-                    for q in neighbor + start..neighbor + end {
-                        let hit = !seen[q] && !mask[q];
-                        if hit && !in_run {
-                            stack.push(q);
-                        }
-                        in_run = hit;
-                    }
-                }
-            }
-            if enclosed {
-                for &p in &hole {
-                    mask[p] = true;
-                }
-            }
-        }
-    }
-    mask
 }
 
 #[cfg(test)]
@@ -1342,17 +1381,18 @@ mod tests {
                 let big = w.max(h);
                 for density in [0, 16, 64, 128, 192, 240, 256] {
                     for sample in 0..3 {
-                        let mask: Vec<bool> = (0..w * h)
+                        let cells: Vec<bool> = (0..w * h)
                             .map(|_| {
                                 state = state.wrapping_mul(1664525).wrapping_add(1013904223);
                                 state >> 24 < density
                             })
                             .collect();
+                        let mask = Mask::new(cells, w, h);
                         for radius in (0..=6).chain([big + 1, big + 3]) {
                             for dilate in [false, true] {
                                 assert_eq!(
-                                    morphology(&mask, w, h, radius, dilate),
-                                    morphology_naive(&mask, w, h, radius, dilate),
+                                    mask.morphology(radius, dilate).cells,
+                                    morphology_naive(&mask.cells, w, h, radius, dilate),
                                     "{w}x{h}, density {density}, sample {sample}, radius {radius}, dilate {dilate}"
                                 );
                             }
@@ -1364,7 +1404,11 @@ mod tests {
     }
 
     fn fitted(accent: &[bool], shadow: &[bool], w: usize, h: usize) -> Vec<bool> {
-        fit_ellipses(accent, shadow, w, h).0
+        let shadow = Mask::new(shadow.to_vec(), w, h);
+        Mask::new(accent.to_vec(), w, h)
+            .fit_ellipses(&shadow)
+            .0
+            .cells
     }
 
     fn tone_counts(study: &MassStudy) -> [usize; 4] {
@@ -1418,7 +1462,7 @@ mod tests {
             ("upright ellipse", 40, 40, 8.0, 16.0, 0.0),
         ] {
             let accent = drawn_ellipse(w, h, w as f64 / 2.0, h as f64 / 2.0, a, b, angle);
-            let shadow = morphology(&accent, w, h, 2, true);
+            let shadow = Mask::new(accent.clone(), w, h).dilate(2).cells;
             assert_eq!(fitted(&accent, &shadow, w, h), accent, "{name}");
             // A missing interior cell makes acceptance observable without changing the outline.
             let mut chipped = accent.clone();
@@ -1434,7 +1478,7 @@ mod tests {
     #[test]
     fn fits_an_upright_ellipse_off_the_pixel_grid() {
         let accent = drawn_ellipse(40, 40, 20.0, 20.2, 8.0, 16.0, 0.0);
-        let shadow = morphology(&accent, 40, 40, 2, true);
+        let shadow = Mask::new(accent.clone(), 40, 40).dilate(2).cells;
         let mut chipped = accent.clone();
         chipped[12 * 40 + 19] = false;
         chipped[12 * 40 + 20] = false;
@@ -1479,7 +1523,12 @@ mod tests {
             overlap += usize::from(fitted_first[p] && second[p] && !fitted_second[p]);
         }
         assert!(overlap > 0);
-        assert_eq!(components(&accent, w, h, true, true).len(), 2);
+        assert_eq!(
+            Mask::new(accent.clone(), w, h)
+                .foreground_components()
+                .len(),
+            2
+        );
         assert_eq!(fitted(&accent, &shadow, w, h), expected);
     }
 
@@ -1543,7 +1592,7 @@ mod tests {
                 accent[y * w + x] = false;
             }
         }
-        let shadow = morphology(&accent, w, h, 2, true);
+        let shadow = Mask::new(accent.clone(), w, h).dilate(2).cells;
         let mut rgba = Vec::new();
         let mut expected = Vec::new();
         for p in 0..accent.len() {
@@ -1808,7 +1857,9 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                clean_mask(&grid(rows), w, h, radius, min_area, cap, max_hole),
+                Mask::new(grid(rows), w, h)
+                    .clean(radius, min_area, cap, max_hole)
+                    .cells,
                 grid(expected),
                 "{name}"
             );
@@ -1826,9 +1877,9 @@ mod tests {
             }
         }
         let (masks, _) = masks(&density, 100, 100, &[0.25, 0.72, 0.90], false);
-        assert_eq!(components(&masks[0], 100, 100, true, true).len(), 3);
+        assert_eq!(masks[0].foreground_components().len(), 3);
         assert_eq!(masks[0], masks[1]);
-        assert!(masks[2].iter().all(|&cell| !cell));
+        assert!(masks[2].cells.iter().all(|&cell| !cell));
     }
 
     #[test]
