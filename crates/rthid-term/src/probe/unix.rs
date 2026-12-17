@@ -1,9 +1,15 @@
 //! Unix terminal probing for inline graphics support and character cell size.
 //!
-//! Both file descriptors must be terminals. A process-wide lock serializes queries
-//! from the point where the probe saves the input mode until it restores that mode.
-//! While waiting for replies, the probe also consumes unrelated input such as keystrokes.
-//! If the terminal omits the cell size, the probe checks the output descriptor with `TIOCGWINSZ`.
+//! This module separates terminal probing into two layers:
+//!
+//! - **Pure reply state machine** ([`ResponseParser`], [`ParseState`], [`Payload`]): an
+//!   allocation-free byte transducer that decodes Kitty APC, Primary Device Attributes (Sixel),
+//!   `CSI 16 t` cell geometry, and the trailing `CSI 5 n` Device Status Report sentinel across
+//!   arbitrary `read(2)` chunk boundaries.
+//! - **Serialized TTY I/O shell** ([`TerminalEnv::probe_fds`], [`query_fds`], [`RawProbeGuard`]):
+//!   verifies both descriptors are terminals before producing any side effects, serializes
+//!   `termios` changes behind a process-wide lock, bounds waiting via `poll(2)` without mutating
+//!   file status flags (`O_NONBLOCK`), and falls back to `TIOCGWINSZ` when `CSI 16 t` is omitted.
 
 use std::{
     fmt::Write as _,
@@ -20,6 +26,23 @@ use super::{
 };
 
 impl TerminalEnv {
+    /// Probes terminal capabilities and cell geometry over `input` and `output`.
+    ///
+    /// # Behavior and side effects
+    ///
+    /// - If either `input` or `output` is not a TTY, returns [`TerminalProfile::new`]
+    ///   immediately with [`ProbeStatus::Unavailable`] and `tmux_passthrough_applied: None`,
+    ///   skipping `tmux` subprocess execution and `termios` changes.
+    /// - When [`Passthrough::Tmux`] is active and [`ProbeOptions::enable_tmux_passthrough`] is
+    ///   `true`, runs `tmux set -p allow-passthrough on` and records its exit status in
+    ///   [`TerminalProfile::tmux_passthrough_applied`].
+    /// - Acquires a process-wide mutex, temporarily disables `ICANON` and `ECHO` on `input`,
+    ///   writes the framed query to `output`, and reads `input` until the DSR sentinel arrives,
+    ///   `options.timeout` expires, or an I/O error / EOF occurs. Unrelated input bytes arriving
+    ///   on `input` during this window are consumed and discarded.
+    /// - Preserves partial replies when [`ProbeStatus::TimedOut`] occurs, resets probed graphics
+    ///   replies on [`ProbeStatus::IoError`], and falls back to `TIOCGWINSZ` on `output` whenever
+    ///   no `CSI 16 t` cell size was received.
     pub(super) fn probe_fds(
         self,
         options: ProbeOptions,
@@ -58,6 +81,8 @@ impl TerminalEnv {
     }
 }
 
+/// Enables pane-level escape passthrough in `tmux` with detached stdio, returning `true` when
+/// `tmux` exits successfully.
 fn enable_tmux_passthrough() -> bool {
     Command::new("tmux")
         .args(["set", "-p", "allow-passthrough", "on"])
@@ -68,7 +93,14 @@ fn enable_tmux_passthrough() -> bool {
         .is_ok_and(|status| status.success())
 }
 
-/// Builds the combined terminal capability and cell-size query string.
+/// Builds the combined capability and cell-size escape query framed for `passthrough`.
+///
+/// Query order matters: optional Kitty (`a=q` on a 1x1 dummy RGB pixel with `i=31`, which asks for
+/// an `OK` reply without creating a visible placement) and DA1 Sixel (`CSI c`) queries precede
+/// cell geometry (`CSI 16 t`), and Device Status Report (`CSI 5 n`) is always emitted last.
+/// Because terminals process control sequences in order, receiving the DSR reply (`CSI 0 n` or
+/// `CSI 3 n`) indicates all preceding supported queries have already been answered, allowing the
+/// probe to finish without waiting out the full timeout when unsupported queries are ignored.
 fn build_query(passthrough: Passthrough, options: ProbeOptions) -> String {
     let mut query = String::with_capacity(96);
     passthrough.write_framed(&mut query, |frame| {
@@ -85,7 +117,66 @@ fn build_query(passthrough: Passthrough, options: ProbeOptions) -> String {
     query
 }
 
-#[derive(Default, Debug, PartialEq, Eq)]
+/// Maximum parameter/body bytes retained for a single CSI or APC reply sequence.
+const MAX_PAYLOAD: usize = 128;
+
+/// Fixed-capacity stack buffer holding the parameter bytes of one in-flight CSI or APC sequence.
+///
+/// Only states that accumulate parameters own a `Payload`, so transitioning back to
+/// [`ParseState::Ground`] or [`ParseState::Esc`] discards previous bytes by construction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Payload {
+    bytes: [u8; MAX_PAYLOAD],
+    len: u8,
+}
+
+impl Default for Payload {
+    fn default() -> Self {
+        Self {
+            bytes: [0; MAX_PAYLOAD],
+            len: 0,
+        }
+    }
+}
+
+impl Payload {
+    /// Returns a copy with `byte` appended, or `self` unchanged once [`MAX_PAYLOAD`] is reached
+    /// so noisy or oversized sequences remain bounded on the stack.
+    fn push(self, byte: u8) -> Self {
+        let idx = usize::from(self.len);
+        if MAX_PAYLOAD <= idx {
+            return self;
+        }
+
+        let mut bytes = self.bytes;
+        bytes[idx] = byte;
+        Self {
+            bytes,
+            len: self.len + 1,
+        }
+    }
+
+    /// Borrows the accumulated bytes written so far.
+    fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..usize::from(self.len)]
+    }
+}
+
+/// Decoded terminal reply event emitted when one CSI or APC sequence completes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reply {
+    /// Kitty graphics query (`i=31`) answered `OK`.
+    Kitty,
+    /// Primary Device Attributes (`DA1`) included Sixel capability code `4`.
+    Sixel,
+    /// Character cell dimensions in pixels reported via `CSI 6 ; <height> ; <width> t`.
+    CellSize(CellSize),
+    /// Trailing Device Status Report (`CSI 0 n` or `CSI 3 n`) marking the end of the probe.
+    Done,
+}
+
+/// Aggregated probe observations folded across all [`Reply`] events seen so far.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 struct ParsedReplies {
     kitty: bool,
     sixel: bool,
@@ -93,133 +184,152 @@ struct ParsedReplies {
     done: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+impl ParsedReplies {
+    /// Incorporates one decoded `reply` into the accumulated snapshot.
+    fn with_reply(self, reply: Reply) -> Self {
+        match reply {
+            Reply::Kitty => Self {
+                kitty: true,
+                ..self
+            },
+            Reply::Sixel => Self {
+                sixel: true,
+                ..self
+            },
+            Reply::CellSize(size) => Self {
+                cell_size: Some(size),
+                ..self
+            },
+            Reply::Done => Self { done: true, ..self },
+        }
+    }
+}
+
+/// Control-sequence framing state for terminal probe replies.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum ParseState {
+    /// Outside any escape sequence; non-`ESC` bytes (such as user keystrokes) are ignored.
+    #[default]
     Ground,
+    /// Saw `ESC` (`0x1b`); waiting for `[` (CSI) or `_` (APC).
     Esc,
-    Csi,
-    Apc,
-    ApcEsc,
+    /// Accumulating CSI parameter/intermediate bytes until a final byte in `0x40..=0x7E`.
+    Csi(Payload),
+    /// Accumulating APC body bytes until `BEL` (`0x07`) or String Terminator (`ESC \`).
+    Apc(Payload),
+    /// Saw `ESC` inside an APC body; `\` completes the APC while `[` or `_` starts a new sequence.
+    ApcEsc(Payload),
+}
+
+impl ParseState {
+    /// Advances the state machine by one `byte`, returning the next state and any completed
+    /// [`Reply`].
+    fn step(self, byte: u8) -> (Self, Option<Reply>) {
+        match (self, byte) {
+            // Inside APC, `ESC` may introduce `ESC \` (ST), so keep the accumulated payload.
+            // Everywhere else, `ESC` aborts any partial sequence and begins a fresh escape.
+            (Self::Apc(payload), 0x1b) => (Self::ApcEsc(payload), None),
+            (_, 0x1b) => (Self::Esc, None),
+
+            (Self::Esc | Self::ApcEsc(_), b'[') => (Self::Csi(Payload::default()), None),
+            (Self::Esc | Self::ApcEsc(_), b'_') => (Self::Apc(Payload::default()), None),
+
+            // ECMA-48 CSI final byte (`0x40..=0x7E`) terminates the sequence.
+            (Self::Csi(payload), 0x40..=0x7E) => {
+                (Self::Ground, decode_csi(payload.as_bytes(), byte))
+            }
+            (Self::Csi(payload), _) => (Self::Csi(payload.push(byte)), None),
+
+            // APC terminates on either 7-bit `BEL` (`0x07`) or 7-bit `ST` (`ESC \`).
+            (Self::Apc(payload), 0x07) | (Self::ApcEsc(payload), b'\\') => {
+                (Self::Ground, decode_apc(payload.as_bytes()))
+            }
+            (Self::Apc(payload), _) => (Self::Apc(payload.push(byte)), None),
+
+            (Self::Ground | Self::Esc | Self::ApcEsc(_), _) => (Self::Ground, None),
+        }
+    }
 }
 
 /// Pure incremental parser for Kitty APC, DA1 Sixel, `CSI 16 t`, and `CSI 5 n` replies.
+#[derive(Clone, Copy, Default)]
 struct ResponseParser {
     state: ParseState,
-    buf: String,
     replies: ParsedReplies,
 }
 
 impl ResponseParser {
-    fn new() -> Self {
+    /// Folds a slice of raw terminal input bytes into the parser, returning the updated value.
+    fn feed(self, bytes: &[u8]) -> Self {
+        bytes.iter().copied().fold(self, Self::step)
+    }
+
+    /// Processes a single byte through [`ParseState::step`] and records any emitted [`Reply`].
+    fn step(self, byte: u8) -> Self {
+        let (state, reply) = self.state.step(byte);
         Self {
-            state: ParseState::Ground,
-            buf: String::new(),
-            replies: ParsedReplies::default(),
-        }
-    }
-
-    fn feed(&mut self, bytes: &[u8]) {
-        for &byte in bytes {
-            self.step(byte);
-        }
-    }
-
-    fn step(&mut self, byte: u8) {
-        match (self.state, byte) {
-            (ParseState::Ground, 0x1b) => self.state = ParseState::Esc,
-            (ParseState::Ground, _) => {}
-
-            (ParseState::Esc, b'[') => self.enter(ParseState::Csi),
-            (ParseState::Esc, b'_') => self.enter(ParseState::Apc),
-            (ParseState::Esc, 0x1b) => {}
-            (ParseState::Esc, _) => self.state = ParseState::Ground,
-
-            (ParseState::Csi, 0x40..=0x7E) => {
-                self.apply_csi(char::from(byte));
-                self.enter(ParseState::Ground);
-            }
-            (ParseState::Csi, 0x1b) => self.enter(ParseState::Esc),
-            (ParseState::Csi, _) => self.push_buf(byte),
-
-            (ParseState::Apc, 0x1b) => self.state = ParseState::ApcEsc,
-            (ParseState::Apc, 0x07) => {
-                self.apply_apc();
-                self.enter(ParseState::Ground);
-            }
-            (ParseState::Apc, _) => self.push_buf(byte),
-
-            (ParseState::ApcEsc, b'\\') => {
-                self.apply_apc();
-                self.enter(ParseState::Ground);
-            }
-            (ParseState::ApcEsc, b'[') => self.enter(ParseState::Csi),
-            (ParseState::ApcEsc, b'_') => self.enter(ParseState::Apc),
-            (ParseState::ApcEsc, 0x1b) => self.enter(ParseState::Esc),
-            (ParseState::ApcEsc, _) => self.enter(ParseState::Ground),
-        }
-    }
-
-    fn enter(&mut self, state: ParseState) {
-        self.buf.clear();
-        self.state = state;
-    }
-
-    fn push_buf(&mut self, byte: u8) {
-        if self.buf.len() < 128 {
-            self.buf.push(char::from(byte));
-        }
-    }
-
-    fn apply_csi(&mut self, final_byte: char) {
-        match final_byte {
-            // Device Status Report: `ESC [ 0 n` or `ESC [ 3 n`
-            'n' if matches!(self.buf.as_str(), "0" | "3") => self.replies.done = true,
-            // Primary Device Attributes: `ESC [ ? ... ; 4 ; ... c`
-            'c' if is_sixel_da1(&self.buf) => self.replies.sixel = true,
-            // Cell size report: `ESC [ 6 ; <height> ; <width> t`
-            't' => {
-                if let Some(size) = parse_csi_cell_size(&self.buf) {
-                    self.replies.cell_size = Some(size);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn apply_apc(&mut self) {
-        if is_kitty_ok(&self.buf) {
-            self.replies.kitty = true;
+            state,
+            replies: reply.map_or(self.replies, |reply| self.replies.with_reply(reply)),
         }
     }
 }
 
-fn is_sixel_da1(buf: &str) -> bool {
-    buf.strip_prefix('?')
-        .is_some_and(|params| params.split(';').any(|param| param == "4"))
+/// Decodes a completed CSI sequence (`ESC [ <params> <final_byte>`), ignoring unrelated CSI input.
+fn decode_csi(params: &[u8], final_byte: u8) -> Option<Reply> {
+    match (final_byte, params) {
+        // Device Status Report: `ESC [ 0 n` (ready) or `ESC [ 3 n` (malfunction; still answered).
+        (b'n', b"0" | b"3") => Some(Reply::Done),
+        // Primary Device Attributes: `ESC [ ? ... ; 4 ; ... c` where `4` indicates Sixel.
+        (b'c', [b'?', rest @ ..]) if rest.split(|&b| b == b';').any(|param| param == b"4") => {
+            Some(Reply::Sixel)
+        }
+        // Cell size report: `ESC [ 6 ; <height> ; <width> t`.
+        (b't', _) => parse_csi_cell_size(params).map(Reply::CellSize),
+        _ => None,
+    }
 }
 
-fn parse_csi_cell_size(buf: &str) -> Option<CellSize> {
-    let mut parts = buf.split(';');
-    let ("6", Some(h), Some(w), None) = (parts.next()?, parts.next(), parts.next(), parts.next())
+/// Parses `6;<height>;<width>` from a `CSI 16 t` reply into `(width, height)` [`CellSize`],
+/// returning `None` on malformed fields or zero dimensions.
+fn parse_csi_cell_size(params: &[u8]) -> Option<CellSize> {
+    let (height, width) = std::str::from_utf8(params)
+        .ok()?
+        .strip_prefix("6;")?
+        .split_once(';')?;
+    // `CSI 6 ; H ; W t` reports height first, whereas `CellSize::new` takes `(width, height)`.
+    CellSize::new(width.parse().ok()?, height.parse().ok()?)
+}
+
+/// Decodes a completed APC payload (`ESC _ <payload> ST`), matching Kitty's `Gi=31;OK` reply while
+/// ignoring error replies (such as `EINVAL`) or unrelated APC messages.
+fn decode_apc(payload: &[u8]) -> Option<Reply> {
+    let (params, "OK") = std::str::from_utf8(payload)
+        .ok()?
+        .strip_prefix('G')?
+        .split_once(';')?
     else {
         return None;
     };
-    CellSize::new(w.parse().ok()?, h.parse().ok()?)
+    params
+        .split(',')
+        .any(|param| param == "i=31")
+        .then_some(Reply::Kitty)
 }
 
-fn is_kitty_ok(buf: &str) -> bool {
-    // Kitty query response: `Gi=31;OK`
-    buf.strip_prefix('G')
-        .and_then(|rest| rest.split_once(';'))
-        .is_some_and(|(params, status)| status == "OK" && params.split(',').any(|p| p == "i=31"))
-}
-
+/// RAII guard that suppresses canonical buffering (`ICANON`) and input echo (`ECHO`) on a TTY
+/// descriptor and restores the original `termios` attributes on drop.
+///
+/// File status flags such as `O_NONBLOCK` are intentionally left untouched because stdio file
+/// descriptions are often shared with parent or sibling processes; non-blocking waits are driven
+/// by `poll(2)` instead.
 struct RawProbeGuard {
     fd: libc::c_int,
     original: libc::termios,
 }
 
 impl RawProbeGuard {
+    /// Saves `fd`'s current `termios` and applies `!(ICANON | ECHO)` after draining pending output
+    /// (`TCSADRAIN`).
     fn enter(fd: libc::c_int) -> io::Result<Self> {
         let mut original = std::mem::MaybeUninit::<libc::termios>::uninit();
         // SAFETY: `tcgetattr` initializes `original` on success for a valid tty fd.
@@ -240,55 +350,109 @@ impl RawProbeGuard {
 
 impl Drop for RawProbeGuard {
     fn drop(&mut self) {
-        // SAFETY: restores the original termios saved in `enter`.
+        // SAFETY: restores the original termios saved in `enter` immediately (`TCSANOW`).
         unsafe {
             libc::tcsetattr(self.fd, libc::TCSANOW, &self.original);
         }
     }
 }
 
+/// Result of waiting for `POLLIN` on the terminal input descriptor.
 #[derive(Debug, PartialEq, Eq)]
 enum PollOutcome {
+    /// At least one `read(2)` call can proceed without blocking.
     Ready,
+    /// The probe deadline expired before input arrived.
     TimedOut,
 }
 
+/// Remaining `poll(2)` wait in milliseconds, or `None` once `deadline` has passed.
+///
+/// Sub-millisecond remainders round up (`div_ceil`) so `poll(2)` never busy-spins with a `0 ms`
+/// timeout while time remains, and large durations clamp to `i32::MAX` (~24.8 days) per call.
+fn poll_timeout_ms(deadline: Option<Instant>, now: Instant) -> Option<i32> {
+    let Some(deadline) = deadline else {
+        return Some(i32::MAX);
+    };
+
+    let ms = deadline
+        .saturating_duration_since(now)
+        .as_nanos()
+        .div_ceil(1_000_000);
+
+    (ms > 0).then(|| i32::try_from(ms).unwrap_or(i32::MAX))
+}
+
+const ERROR_EVENTS: libc::c_short = libc::POLLERR | libc::POLLHUP | libc::POLLNVAL;
+
+/// Waits until `fd` is readable or `deadline` expires, retrying `EINTR` and reporting hangup or
+/// descriptor errors (`POLLERR | POLLHUP | POLLNVAL`) as [`io::ErrorKind::BrokenPipe`].
 fn poll_readable(fd: libc::c_int, deadline: Option<Instant>) -> io::Result<PollOutcome> {
     loop {
-        let mut wait_ms = i32::MAX;
-        if let Some(deadline) = deadline {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Ok(PollOutcome::TimedOut);
-            }
-            wait_ms = remaining
-                .as_nanos()
-                .div_ceil(1_000_000)
-                .min(i32::MAX as u128) as i32;
-        }
+        let Some(wait_ms) = poll_timeout_ms(deadline, Instant::now()) else {
+            return Ok(PollOutcome::TimedOut);
+        };
         let mut pfd = libc::pollfd {
             fd,
             events: libc::POLLIN,
             revents: 0,
         };
+
         // SAFETY: pfd points to one valid pollfd.
         if unsafe { libc::poll(&mut pfd, 1, wait_ms) } < 0 {
             let err = io::Error::last_os_error();
-            if err.kind() == io::ErrorKind::Interrupted {
-                continue;
+            match err.kind() {
+                io::ErrorKind::Interrupted => continue,
+                _ => return Err(err),
             }
-            return Err(err);
         }
-        if pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+
+        if pfd.revents & ERROR_EVENTS != 0 {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
+
         if pfd.revents & libc::POLLIN != 0 {
             return Ok(PollOutcome::Ready);
         }
-        // A capped poll can expire before the requested deadline.
+
+        // No events.
+        //
+        // either `deadline` expired or capped `i32::MAX` slice ran out.
+        // loop back so `pool_timeout_ms` decides which.
     }
 }
 
+/// Polls `fd` against `deadline` and reads one available chunk into `buf`.
+///
+/// Returns `Ok(None)` on timeout and `Err(UnexpectedEof)` if `read(2)` returns `0`. Retrying
+/// `EINTR` loops back through [`poll_readable`] so an interrupted `read(2)` on a blocking TTY
+/// descriptor still honors `deadline`.
+fn read_ready_chunk(
+    fd: libc::c_int,
+    deadline: Option<Instant>,
+    buf: &mut [u8],
+) -> io::Result<Option<&[u8]>> {
+    loop {
+        if poll_readable(fd, deadline)? == PollOutcome::TimedOut {
+            return Ok(None);
+        }
+        // SAFETY: `fd` remains open and `buf` has room for `buf.len()` bytes.
+        let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+        match usize::try_from(n) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => return Ok(Some(&buf[..n])),
+            Err(_) => {
+                let err = io::Error::last_os_error();
+                if err.kind() != io::ErrorKind::Interrupted {
+                    return Err(err);
+                }
+            }
+        }
+    }
+}
+
+/// Serializes `termios` setup across threads, sends `query` to `output`, and folds incoming reply
+/// chunks from `input` until the DSR sentinel arrives or `timeout` elapses.
 fn query_fds(
     input: BorrowedFd<'_>,
     output: &mut impl Write,
@@ -296,6 +460,7 @@ fn query_fds(
     timeout: Duration,
 ) -> io::Result<ParsedReplies> {
     static PROBE_LOCK: Mutex<()> = Mutex::new(());
+    // Recover across poison so a panic during an earlier probe never permanently blocks probing.
     let _lock = PROBE_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -304,40 +469,34 @@ fn query_fds(
     output.write_all(query.as_bytes())?;
     output.flush()?;
 
+    // `checked_add` yields `None` for huge timeouts such as `Duration::MAX`, treated as unbounded.
     let deadline = Instant::now().checked_add(timeout);
-    let mut parser = ResponseParser::new();
+    let mut parser = ResponseParser::default();
     let mut buf = [0u8; 256];
-    while !parser.replies.done && poll_readable(fd, deadline)? == PollOutcome::Ready {
-        // SAFETY: input remains open and buf has room for buf.len() bytes.
-        let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
-        if n < 0 {
-            let err = io::Error::last_os_error();
-            if err.kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(err);
-        }
-        if n == 0 {
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        }
-        parser.feed(&buf[..n as usize]);
+    while !parser.replies.done {
+        let Some(chunk) = read_ready_chunk(fd, deadline, &mut buf)? else {
+            break;
+        };
+        parser = parser.feed(chunk);
     }
     Ok(parser.replies)
 }
 
+/// Fallback cell-size lookup via `TIOCGWINSZ`, dividing window pixel dimensions by grid columns
+/// and rows. Returns `None` if `ioctl(2)` fails or the terminal leaves pixel or cell counts at 0.
 fn winsize_cell_size(output: BorrowedFd<'_>) -> Option<CellSize> {
-    let mut ws = libc::winsize {
-        ws_row: 0,
-        ws_col: 0,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    };
+    let mut ws = libc::winsize::default();
+
     // SAFETY: `TIOCGWINSZ` writes a `libc::winsize` struct to `&mut ws`.
     let rc = unsafe { libc::ioctl(output.as_raw_fd(), libc::TIOCGWINSZ, &mut ws) };
-    if rc != 0 || ws.ws_col == 0 || ws.ws_row == 0 || ws.ws_xpixel == 0 || ws.ws_ypixel == 0 {
+    if rc != 0 {
         return None;
     }
-    CellSize::new(ws.ws_xpixel / ws.ws_col, ws.ws_ypixel / ws.ws_row)
+
+    CellSize::new(
+        ws.ws_xpixel.checked_div(ws.ws_col)?,
+        ws.ws_ypixel.checked_div(ws.ws_row)?,
+    )
 }
 
 #[cfg(test)]
@@ -346,12 +505,13 @@ mod tests {
 
     #[test]
     fn response_parser_extracts_kitty_sixel_cell_size_and_done() {
-        let mut parser = ResponseParser::new();
         let stream = b"\x1b_Gi=31;OK\x1b\\\x1b[?62;1;4;22c\x1b[6;18;9t\x1b[0n";
         // Feed one byte at a time to exercise incremental transitions.
-        for byte in stream {
-            parser.feed(std::slice::from_ref(byte));
-        }
+        let parser = stream
+            .iter()
+            .fold(ResponseParser::default(), |parser, byte| {
+                parser.feed(std::slice::from_ref(byte))
+            });
         assert_eq!(
             parser.replies,
             ParsedReplies {
@@ -365,8 +525,8 @@ mod tests {
 
     #[test]
     fn response_parser_ignores_non_matching_da1_and_error_kitty() {
-        let mut parser = ResponseParser::new();
-        parser.feed(b"\x1b_Gi=31;EINVAL:bad\x1b\\\x1b[?62;1;14;22c\x1b[6;0;10t\x1b[0n");
+        let parser = ResponseParser::default()
+            .feed(b"\x1b_Gi=31;EINVAL:bad\x1b\\\x1b[?62;1;14;22c\x1b[6;0;10t\x1b[0n");
         assert_eq!(
             parser.replies,
             ParsedReplies {
