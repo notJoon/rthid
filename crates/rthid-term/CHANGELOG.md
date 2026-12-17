@@ -9,7 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `escape` module with `Passthrough` and scoped `FrameWriter` for compile-time-safe direct and
   tmux DCS passthrough framing
-- `probe` module with `CellSize`, `TerminalKind`, `TerminalEnvVars`, `TerminalEnv`,
+- `probe` module with `CellSize`, `TerminalKind`, `TerminalEnv`,
   `ProbeOptions`, `ProbeStatus`, `CellSizeSource`, `ProbedGraphics`, `TerminalProfile`,
   `probe_terminal`, and `probe_terminal_with_options` for non-blocking `poll(2)` terminal
   capability and cell-size probing with `TIOCGWINSZ` fallback

@@ -206,18 +206,16 @@ pub(crate) fn stamp_overlay(payload: &str, area: Rect, buf: &mut Buffer) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rthid_term::probe::{ProbedGraphics, TerminalEnv, TerminalEnvVars};
+    use rthid_term::probe::{ProbedGraphics, TerminalEnv};
 
     fn profile(
-        vars: TerminalEnvVars<'_>,
+        kind: TerminalKind,
         cell: Option<CellSize>,
         graphics: ProbedGraphics,
     ) -> TerminalProfile {
-        let mut p = TerminalProfile::new(TerminalEnv::from_vars(vars)).with_graphics(graphics);
-        if let Some(cell) = cell {
-            p = p.with_cell_size(cell);
-        }
-        p
+        let base = TerminalProfile::new(TerminalEnv::new(kind, Passthrough::Direct))
+            .with_graphics(graphics);
+        cell.map_or(base, |cell| base.with_cell_size(cell))
     }
 
     #[test]
@@ -228,48 +226,32 @@ mod tests {
             .with_sixel(true)
             .with_iterm2_hint(true);
         assert_eq!(
-            ProtocolKind::select(&profile(
-                TerminalEnvVars::default().term_program("Apple_Terminal"),
-                cell,
-                all,
-            )),
+            ProtocolKind::select(&profile(TerminalKind::AppleTerminal, cell, all)),
             None
         );
         assert_eq!(
-            ProtocolKind::select(&profile(TerminalEnvVars::default(), None, all)),
+            ProtocolKind::select(&profile(TerminalKind::Other, None, all)),
             None
         );
         assert_eq!(
-            ProtocolKind::select(&profile(
-                TerminalEnvVars::default().term_program("iTerm.app"),
-                cell,
-                all,
-            )),
+            ProtocolKind::select(&profile(TerminalKind::Iterm2, cell, all)),
             Some(ProtocolKind::Iterm2)
         );
         assert_eq!(
-            ProtocolKind::select(&profile(
-                TerminalEnvVars::default().wezterm_executable("/usr/bin/wezterm"),
-                cell,
-                all,
-            )),
+            ProtocolKind::select(&profile(TerminalKind::WezTerm, cell, all)),
             Some(ProtocolKind::Iterm2)
         );
         assert_eq!(
-            ProtocolKind::select(&profile(
-                TerminalEnvVars::default().konsole_version("240800"),
-                cell,
-                all,
-            )),
+            ProtocolKind::select(&profile(TerminalKind::Konsole, cell, all)),
             Some(ProtocolKind::Iterm2)
         );
         assert_eq!(
-            ProtocolKind::select(&profile(TerminalEnvVars::default(), cell, all)),
+            ProtocolKind::select(&profile(TerminalKind::Other, cell, all)),
             Some(ProtocolKind::Kitty)
         );
         assert_eq!(
             ProtocolKind::select(&profile(
-                TerminalEnvVars::default(),
+                TerminalKind::Other,
                 cell,
                 ProbedGraphics::default()
                     .with_sixel(true)
@@ -279,7 +261,7 @@ mod tests {
         );
         assert_eq!(
             ProtocolKind::select(&profile(
-                TerminalEnvVars::default(),
+                TerminalKind::Other,
                 cell,
                 ProbedGraphics::default().with_iterm2_hint(true),
             )),
@@ -287,7 +269,7 @@ mod tests {
         );
         assert_eq!(
             ProtocolKind::select(&profile(
-                TerminalEnvVars::default(),
+                TerminalKind::Other,
                 cell,
                 ProbedGraphics::default(),
             )),
