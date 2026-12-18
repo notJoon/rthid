@@ -124,7 +124,7 @@ impl ListPicker {
     }
 
     /// Ignores mouse input until the next render after rows move.
-    pub fn invalidate(&mut self) {
+    pub fn invalidate(&self) {
         self.area.set(Rect::ZERO);
     }
 
@@ -310,6 +310,7 @@ impl ListPicker {
     }
 
     /// Forgets the retained scroll so the next draw starts from the first item.
+    /// Mouse input is ignored until that draw.
     ///
     /// The draw still scrolls as far as needed to show the selection. Useful
     /// when the picker is reopened or its items are replaced.
@@ -330,6 +331,7 @@ impl ListPicker {
     /// ```
     pub fn reset_scroll(&self) {
         self.offset.set(0);
+        self.invalidate();
     }
 
     /// Returns the index of the first visible item after the last draw, or
@@ -871,10 +873,21 @@ mod tests {
         picker.handle_key(key(KeyCode::Up), 5);
         draw(&picker, &mut buf);
         assert_eq!(picker.offset(), 3);
+        let top = Position::new(0, 0);
+        assert_eq!(picker.row_at(top, 5), Some(3));
         picker.reset_scroll();
         assert_eq!(picker.offset(), 0);
+        assert_eq!(picker.row_at(top, 5), None);
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: top.x,
+            row: top.y,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert_eq!(picker.handle_mouse(click, 5), Outcome::Ignored);
         picker.handle_key(key(KeyCode::Enter), 1);
         draw(&picker, &mut buf);
+        assert_eq!(picker.row_at(top, 5), Some(0));
         assert_eq!(picker.offset(), 0);
         picker.render([], None, Style::default(), area, &mut buf);
         assert_eq!(picker.offset(), 0);

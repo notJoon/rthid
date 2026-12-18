@@ -314,8 +314,7 @@ impl Outline {
             area,
             buf,
         } = target;
-        let mut rendered = self.rendered_lens.borrow_mut();
-        let lens = rendered.insert(Vec::new());
+        let mut lens = Vec::new();
         let lines: Vec<_> = groups
             .into_iter()
             .enumerate()
@@ -344,6 +343,7 @@ impl Outline {
             });
         self.picker
             .render_with_highlight_symbol(lines, block, highlight, area, buf, "");
+        self.rendered_lens.replace(Some(lens));
     }
 
     /// Ignores mouse input until the next render.
@@ -443,8 +443,10 @@ mod tests {
         let mut outline = Outline::new(&[1, 1]);
         let area = Rect::new(0, 0, 12, 4);
         let render = |outline: &Outline| {
+            let previous = outline.row_at(Position::new(2, 1), &[1, 1]);
             let groups = ["A", "B"].into_iter().enumerate().map(|(group, title)| {
                 let items = std::iter::once_with(move || {
+                    assert_eq!(outline.row_at(Position::new(2, 1), &[1, 1]), previous);
                     assert!(!outline.is_collapsed(group), "collapsed row evaluated");
                     Line::raw("item")
                 });
@@ -472,6 +474,7 @@ mod tests {
             outline.row_at(Position::new(2, 2), &[1, 1]),
             Some(Row::Item(1))
         );
+        render(&outline);
         outline.invalidate();
         assert_eq!(outline.row_at(Position::new(2, 1), &[1, 1]), None);
     }
