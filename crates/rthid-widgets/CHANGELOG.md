@@ -5,10 +5,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Breaking
+
+- Replace `picker.render(items, block, highlight, area, buf)` with
+  `picker.render(items, ListRender { block, highlight, area, buf })`.
+  Use the same target for `Outline::render` and `Outline::render_iter`.
+  Replace the unreleased `OutlineRender` with `ListRender`.
+  For default styling use `ListRender::new(area, buf)`.
+- Replace `picker.index_at(position, block, area, len)` with
+  `picker.row_at_in(position, area, block, len)`.
+- Replace `confirm.yes_label(label)` with `confirm.action_label(label)`.
+
 ### Changed
 
-- `Outline::render` and `Outline::render_iter` now take `(groups, OutlineRender)`.
-  Use `OutlineRender::new(area, buf)` for the default appearance.
+- Unused `Outcome` values trigger a warning. Match the result or explicitly
+  discard it with `let _ =` when only the state change matters.
+
+### Fixed
+
+- `ListPicker::reset_scroll` ignores mouse input until the next draw.
+- Lazy outline rows can query the previous draw with `row_at` during rendering.
 
 ## [0.3.0] - 2026-11-29
 

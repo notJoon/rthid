@@ -68,6 +68,7 @@ open. Validate values on `Submit` before closing the component. An invalid value
 | `TextInput` | Single line text editing with a character limit and a cursor position for the caller |
 | `ListPicker` | Cursor over a caller-owned list, with retained scroll, mouse area, and overflow scrollbar |
 | `Outline` | Independently collapsible groups with a shared item indent and selection gutter |
+| `ListRender` | Destination, optional block and selection style for either list widget |
 | `Confirm` | A yes or no question answered by y or any other key |
 | `Dialog` | Centered popup area with a cleared background and a border |
 | `Hint` | One key and what it does now |
@@ -90,12 +91,32 @@ assert_eq!(picker.selected(0), None);
 ```
 
 `Outline::new(lens)` starts on the first item when the first group is non-empty,
-or on the first group header otherwise. Pass matching lengths to later calls.
+or on the first group header otherwise. Derive the lengths and rendered rows
+from the same data so mouse input matches the display.
 
-Pass the same block and outer area used by `render` to `index_at`, with the block
-before the area. `handle_mouse(mouse, len)` uses the content area retained by the
+```rust
+use ratatui::{buffer::Buffer, layout::Rect, text::Line};
+use rthid_widgets::{ListRender, Outline, Row};
+
+let groups = [("Tone", vec!["gamma", "contrast"]), ("Print", vec!["copies"])];
+let lens = groups.each_ref().map(|(_, items)| items.len());
+let outline = Outline::new(&lens);
+let rows = groups.iter().map(|(title, items)| {
+    (Line::raw(*title), items.iter().copied().map(Line::raw))
+});
+let area = Rect::new(0, 0, 20, 5);
+let mut buf = Buffer::empty(area);
+outline.render_iter(rows, ListRender::new(area, &mut buf));
+assert_eq!(outline.selected(&lens), Some(Row::Item(0)));
+assert_eq!(buf[(2, 1)].symbol(), "g");
+```
+
+Use `row_at(position, len)` for the last draw or
+`row_at_in(position, area, block, len)` for an explicit layout.
+`handle_mouse(mouse, len)` uses the content area retained by the
 last render, so borders do not select items and input before the first render is
-ignored. `selected_row(area, block, len)` returns the selected screen row using
+ignored. After `reset_scroll()`, redraw before handling mouse input.
+`selected_row(area, block, len)` returns the selected screen row using
 the last draw's offset, or `None` for an empty list or a selection outside the
 visible content area. Lists that overflow draw a scrollbar on the right edge.
 

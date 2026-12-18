@@ -114,9 +114,9 @@ fn render_panel(app: &App, area: Rect) {
     });
     app.panel.render(
         groups,
-        rthid_widgets::OutlineRender {
+        rthid_widgets::ListRender {
             block: Some(ratatui::widgets::Block::bordered()),
-            ..rthid_widgets::OutlineRender::new(area, &mut ratatui::buffer::Buffer::empty(area))
+            ..rthid_widgets::ListRender::new(area, &mut ratatui::buffer::Buffer::empty(area))
         },
     );
 }
@@ -125,10 +125,10 @@ fn render_layers(app: &mut App, screen: Rect) {
     let area = crate::ui::layout(screen, app.document.layers().len()).layers;
     app.layers.render(
         vec![ratatui::text::Line::raw("layer"); app.document.layers().len()],
-        Some(ratatui::widgets::Block::bordered()),
-        ratatui::style::Style::default(),
-        area,
-        &mut ratatui::buffer::Buffer::empty(area),
+        rthid_widgets::ListRender {
+            block: Some(ratatui::widgets::Block::bordered()),
+            ..rthid_widgets::ListRender::new(area, &mut ratatui::buffer::Buffer::empty(area))
+        },
     );
 }
 

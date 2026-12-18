@@ -3,15 +3,13 @@
 use std::cell::RefCell;
 
 use ratatui::{
-    buffer::Buffer,
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind},
     layout::{Position, Rect},
-    style::Style,
     text::{Line, Span},
     widgets::Block,
 };
 
-use crate::{Hint, ListPicker, Outcome};
+use crate::{Hint, ListPicker, ListRender, Outcome};
 
 /// A row of an outline: a group header or an item, by flat item index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,30 +18,6 @@ pub enum Row {
     Header(usize),
     /// An item, numbered across all groups whether they are collapsed or not.
     Item(usize),
-}
-
-/// Output and styling for one [`Outline::render`] or [`Outline::render_iter`] call.
-pub struct OutlineRender<'a> {
-    /// Optional frame around the rows.
-    pub block: Option<Block<'a>>,
-    /// Style applied to the selected row.
-    pub highlight: Style,
-    /// Destination rectangle, including the block.
-    pub area: Rect,
-    /// Buffer to draw into.
-    pub buf: &'a mut Buffer,
-}
-
-impl<'a> OutlineRender<'a> {
-    /// Draw without a block or additional selection styling.
-    pub fn new(area: Rect, buf: &'a mut Buffer) -> Self {
-        Self {
-            block: None,
-            highlight: Style::default(),
-            area,
-            buf,
-        }
-    }
 }
 
 /// Groups of items the caller owns, with headers that collapse independently.
@@ -69,7 +43,7 @@ impl<'a> OutlineRender<'a> {
 ///     layout::Rect,
 ///     text::Line,
 /// };
-/// use rthid_widgets::{Outline, OutlineRender, Outcome};
+/// use rthid_widgets::{Outline, ListRender, Outcome};
 ///
 /// let area = Rect::new(0, 0, 12, 4);
 /// let groups = || [
@@ -78,14 +52,14 @@ impl<'a> OutlineRender<'a> {
 /// ];
 /// let mut outline = Outline::new(&[1, 1]);
 /// let mut buffer = Buffer::empty(area);
-/// outline.render(groups(), OutlineRender::new(area, &mut buffer));
+/// outline.render(groups(), ListRender::new(area, &mut buffer));
 /// assert_eq!(buffer[(2, 1)].symbol(), "c");
 ///
 /// outline.select(rthid_widgets::Row::Header(0), &[1, 1]);
 /// let left = KeyEvent::new(KeyCode::Left, KeyModifiers::NONE);
 /// assert_eq!(outline.handle_key(left, &[1, 1]), Outcome::Consumed);
 /// assert!(outline.is_collapsed(0));
-/// outline.render(groups(), OutlineRender::new(area, &mut buffer));
+/// outline.render(groups(), ListRender::new(area, &mut buffer));
 /// assert_eq!(buffer[(0, 0)].symbol(), "▸");
 /// ```
 pub struct Outline {
@@ -220,12 +194,12 @@ impl Outline {
     ///
     /// ```
     /// use ratatui::{buffer::Buffer, layout::{Position, Rect}, text::Line};
-    /// use rthid_widgets::{Outline, OutlineRender, Row};
+    /// use rthid_widgets::{Outline, ListRender, Row};
     ///
     /// let outline = Outline::new(&[1]);
     /// let area = Rect::new(0, 0, 12, 3);
     /// outline.render([(Line::raw("Layers"), vec![Line::raw("Layer 1")])],
-    ///     OutlineRender::new(area, &mut Buffer::empty(area)));
+    ///     ListRender::new(area, &mut Buffer::empty(area)));
     /// assert_eq!(outline.row_at(Position::new(2, 1), &[1]), Some(Row::Item(0)));
     /// assert_eq!(outline.row_at(Position::new(2, 1), &[2]), None);
     /// ```
@@ -279,7 +253,7 @@ impl Outline {
         }
     }
 
-    /// Draws grouped title and item lines into `area`.
+    /// Draws grouped title and item lines in the target area.
     ///
     /// Each group is a `(title, items)` pair. Its item count must match the
     /// corresponding `lens` entry passed to input (see [`Outline`]).
@@ -291,7 +265,7 @@ impl Outline {
     pub fn render<'a>(
         &self,
         groups: impl IntoIterator<Item = (Line<'a>, Vec<Line<'a>>)>,
-        target: OutlineRender<'_>,
+        target: ListRender<'_>,
     ) {
         self.render_iter(
             groups
@@ -306,14 +280,8 @@ impl Outline {
     pub fn render_iter<'a, I: ExactSizeIterator<Item = Line<'a>>>(
         &self,
         groups: impl IntoIterator<Item = (Line<'a>, I)>,
-        target: OutlineRender<'_>,
+        target: ListRender<'_>,
     ) {
-        let OutlineRender {
-            block,
-            highlight,
-            area,
-            buf,
-        } = target;
         let mut lens = Vec::new();
         let lines: Vec<_> = groups
             .into_iter()
@@ -341,8 +309,7 @@ impl Outline {
                 }
                 line
             });
-        self.picker
-            .render_with_highlight_symbol(lines, block, highlight, area, buf, "");
+        self.picker.render_with_highlight_symbol(lines, target, "");
         self.rendered_lens.replace(Some(lens));
     }
 
@@ -398,8 +365,9 @@ fn item_group(item: usize, lens: &[usize]) -> Option<usize> {
 mod tests {
     use super::*;
     use ratatui::{
+        buffer::Buffer,
         crossterm::event::{KeyEventKind, KeyEventState},
-        style::Color,
+        style::{Color, Style},
     };
 
     fn key(code: KeyCode) -> KeyEvent {
@@ -424,9 +392,9 @@ mod tests {
         let block = Block::bordered();
         outline.render(
             [(Line::raw("Group"), vec![Line::raw("item"); 4])],
-            OutlineRender {
+            ListRender {
                 block: Some(block.clone()),
-                ..OutlineRender::new(area, &mut Buffer::empty(area))
+                ..ListRender::new(area, &mut Buffer::empty(area))
             },
         );
         assert_eq!(
@@ -452,7 +420,7 @@ mod tests {
                 });
                 (Line::raw(title), items)
             });
-            outline.render_iter(groups, OutlineRender::new(area, &mut Buffer::empty(area)));
+            outline.render_iter(groups, ListRender::new(area, &mut Buffer::empty(area)));
         };
         render(&outline);
         assert_eq!(
@@ -491,9 +459,9 @@ mod tests {
                 (Line::raw("A"), vec![Line::raw("a"); 3]),
                 (Line::raw("B"), vec![]),
             ],
-            OutlineRender {
+            ListRender {
                 block: Some(Block::bordered()),
-                ..OutlineRender::new(area, &mut Buffer::empty(area))
+                ..ListRender::new(area, &mut Buffer::empty(area))
             },
         );
         assert_eq!(outline.row_at(Position::new(1, 0), &lens), None);
@@ -515,7 +483,7 @@ mod tests {
         for lens in [[1, 1], [2, 0]] {
             outline.render(
                 lens.map(|len| (Line::raw("Group"), vec![Line::raw("item"); len])),
-                OutlineRender::new(area, &mut Buffer::empty(area)),
+                ListRender::new(area, &mut Buffer::empty(area)),
             );
             let position = Position::new(2, 1);
             let other = if lens == [1, 1] { [2, 0] } else { [1, 1] };
@@ -650,7 +618,7 @@ mod tests {
         assert_eq!(outline.hints(&lens), &[]);
         outline.select(Row::Header(0), &lens);
         assert_eq!(outline.hints(&lens), &[Outline::COLLAPSE, Outline::TOGGLE]);
-        outline.handle_key(key(KeyCode::Left), &lens);
+        let _ = outline.handle_key(key(KeyCode::Left), &lens);
         assert_eq!(outline.hints(&lens), &[Outline::EXPAND, Outline::TOGGLE]);
         assert_eq!(Outline::new(&[]).hints(&[]), &[]);
     }
@@ -686,9 +654,9 @@ mod tests {
                     (Line::raw("A"), vec![Line::raw("a")]),
                     (Line::raw("B"), vec![Line::raw("b")]),
                 ],
-                OutlineRender {
+                ListRender {
                     block: Some(block.clone()),
-                    ..OutlineRender::new(area, &mut Buffer::empty(area))
+                    ..ListRender::new(area, &mut Buffer::empty(area))
                 },
             );
         };
@@ -742,13 +710,13 @@ mod tests {
         };
         let mut outline = Outline::new(&[1, 1]);
         outline.select(Row::Header(1), &[1, 1]);
-        outline.handle_key(key(KeyCode::Left), &[1, 1]);
+        let _ = outline.handle_key(key(KeyCode::Left), &[1, 1]);
         let mut buf = Buffer::empty(area);
         outline.render(
             groups(),
-            OutlineRender {
+            ListRender {
                 highlight: Style::default().bg(Color::Green),
-                ..OutlineRender::new(area, &mut buf)
+                ..ListRender::new(area, &mut buf)
             },
         );
         assert_eq!(buf[(0, 0)].symbol(), "▾");
@@ -762,9 +730,9 @@ mod tests {
         outline.select(Row::Item(0), &[1, 1]);
         outline.render(
             groups(),
-            OutlineRender {
+            ListRender {
                 highlight: Style::default().bg(Color::Green),
-                ..OutlineRender::new(area, &mut buf)
+                ..ListRender::new(area, &mut buf)
             },
         );
         assert_eq!(buf[(0, 1)].symbol(), ">");
@@ -804,7 +772,7 @@ mod tests {
         assert_eq!(outline.selected(&[1]), Some(Row::Header(0)));
         outline.render(
             [(Line::raw("A"), vec![Line::raw("a")])],
-            OutlineRender::new(Rect::ZERO, &mut Buffer::empty(Rect::ZERO)),
+            ListRender::new(Rect::ZERO, &mut Buffer::empty(Rect::ZERO)),
         );
     }
 
@@ -824,14 +792,14 @@ mod tests {
         let mut outline = Outline::new(&lens);
         outline.select(Row::Header(1), &lens);
         let mut buf = Buffer::empty(area);
-        outline.render(groups(), OutlineRender::new(area, &mut buf));
+        outline.render(groups(), ListRender::new(area, &mut buf));
         assert_eq!(buf[(2, 0)].symbol(), "c");
         assert_eq!(buf[(0, 1)].symbol(), "▾");
 
         let item = mouse(MouseEventKind::Down(MouseButton::Left), 0, 0);
         assert_eq!(outline.handle_mouse(item, &lens), Outcome::Consumed);
         assert_eq!(outline.selected(&lens), Some(Row::Item(2)));
-        outline.render(groups(), OutlineRender::new(area, &mut buf));
+        outline.render(groups(), ListRender::new(area, &mut buf));
         assert_eq!(buf[(2, 0)].symbol(), "c");
 
         let header = mouse(MouseEventKind::Down(MouseButton::Left), 0, 1);

@@ -3,7 +3,7 @@ use crate::{
     settings::{Dither, MAX_COLORS, Template},
     test_support::key,
 };
-use ratatui::{crossterm::event::KeyModifiers, layout::Rect, style::Style, text::Line};
+use ratatui::{crossterm::event::KeyModifiers, layout::Rect, text::Line};
 use rthid_dither::dither::Mode;
 use rthid_io::dir::Entry;
 
@@ -85,10 +85,7 @@ fn dropdown_skips_headers_and_mouse_never_selects_them() {
     };
     dropdown.list.render(
         dropdown.entries().into_iter().map(|(_, line)| line),
-        None,
-        Style::default(),
-        area,
-        &mut Buffer::empty(area),
+        rthid_widgets::ListRender::new(area, &mut Buffer::empty(area)),
     );
     let click = |row| MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
@@ -136,10 +133,7 @@ fn dropdown_confirming_current_value_closes_without_effect() {
         let area = Rect::new(0, 0, 25, 16);
         dropdown.list.render(
             entries.into_iter().map(|(_, line)| line),
-            None,
-            Style::default(),
-            area,
-            &mut Buffer::empty(area),
+            rthid_widgets::ListRender::new(area, &mut Buffer::empty(area)),
         );
         let step = modal.handle_mouse(
             mouse(
@@ -194,10 +188,7 @@ fn session_directories_open_on_enter_and_click() {
     };
     picker.list.render(
         [Line::raw("photo.rthid [session]")],
-        None,
-        Style::default(),
-        area,
-        &mut ratatui::buffer::Buffer::empty(area),
+        rthid_widgets::ListRender::new(area, &mut ratatui::buffer::Buffer::empty(area)),
     );
     let step = modal.handle_mouse(
         mouse(MouseEventKind::Down(MouseButton::Left), area, 0),
@@ -244,10 +235,7 @@ fn open_mouse_selects_submits_and_scrolls() {
     };
     picker.list.render(
         picker.entries.iter().map(|entry| Line::raw(&entry.name)),
-        None,
-        Style::default(),
-        area,
-        &mut ratatui::buffer::Buffer::empty(area),
+        rthid_widgets::ListRender::new(area, &mut ratatui::buffer::Buffer::empty(area)),
     );
     let click = |row| mouse(MouseEventKind::Down(MouseButton::Left), area, row);
     assert!(modal.handle_mouse(click(1), context()).effect.is_none());
@@ -287,10 +275,7 @@ fn preset_mouse_click_again_applies_selection() {
     };
     list.render(
         (0..palettes.len()).map(|_| Line::default()),
-        None,
-        Style::default(),
-        area,
-        &mut ratatui::buffer::Buffer::empty(area),
+        rthid_widgets::ListRender::new(area, &mut ratatui::buffer::Buffer::empty(area)),
     );
     let click = mouse(MouseEventKind::Down(MouseButton::Left), area, 1);
     assert!(modal.handle_mouse(click, context()).effect.is_none());

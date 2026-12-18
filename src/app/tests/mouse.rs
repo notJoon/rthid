@@ -77,10 +77,13 @@ fn mouse_click_and_wheel_focus_each_block_and_keep_other_cursors() {
     render_layers(&mut app, screen);
     app.brush.picker.render(
         BrushRow::ALL.map(|row| ratatui::text::Line::raw(row.label(app.brush.controls))),
-        Some(ratatui::widgets::Block::bordered()),
-        ratatui::style::Style::default(),
-        layout.brush,
-        &mut ratatui::buffer::Buffer::empty(layout.brush),
+        rthid_widgets::ListRender {
+            block: Some(ratatui::widgets::Block::bordered()),
+            ..rthid_widgets::ListRender::new(
+                layout.brush,
+                &mut ratatui::buffer::Buffer::empty(layout.brush),
+            )
+        },
     );
     let geometry = app.geometry(layout.preview);
     for (area, focus) in [

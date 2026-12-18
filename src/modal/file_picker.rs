@@ -183,12 +183,12 @@ impl FilePicker {
                 return Step::stay();
             }
             if export.editing_dpi && !matches!(key.code, KeyCode::Enter | KeyCode::Esc) {
-                export.dpi.handle_key(key);
+                let _ = export.dpi.handle_key(key);
                 return Step::stay();
             }
         }
         if matches!(key.code, KeyCode::Up | KeyCode::Down) {
-            self.list.handle_key(key, self.entries.len());
+            let _ = self.list.handle_key(key, self.entries.len());
             self.typed = false;
             return Step::stay();
         }

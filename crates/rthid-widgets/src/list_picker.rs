@@ -16,6 +16,30 @@ use ratatui::{
 
 use crate::{Hint, Outcome, outcome::is_release};
 
+/// Output and styling for one a [`ListPicker`] or [`Outline`](crate::Outline) draw.
+pub struct ListRender<'a> {
+    /// Optional frame around the rows.
+    pub block: Option<Block<'a>>,
+    /// Style applied to the selected row.
+    pub highlight: Style,
+    /// Destination rectangle, including the block.
+    pub area: Rect,
+    /// Buffer to draw into.
+    pub buf: &'a mut Buffer,
+}
+
+impl<'a> ListRender<'a> {
+    /// Draw without a block or additional selection styling.
+    pub fn new(area: Rect, buf: &'a mut Buffer) -> Self {
+        Self {
+            block: None,
+            highlight: Style::default(),
+            area,
+            buf,
+        }
+    }
+}
+
 /// Selection over a list of items the caller owns and passes in on each call.
 ///
 /// The picker stores the selected index, scroll offset, and content area of the
@@ -105,7 +129,7 @@ impl ListPicker {
     ///
     /// let mut picker = ListPicker::new(5);
     /// assert_eq!(picker.selected(3), Some(2));
-    /// picker.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), 3);
+    /// let _ = picker.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), 3);
     /// assert_eq!(picker.selected(3), Some(1));
     /// ```
     pub fn selected(&self, len: usize) -> Option<usize> {
@@ -142,10 +166,10 @@ impl ListPicker {
         self.selected = index;
     }
 
-    /// Returns the item at a position using the last draw's scroll offset.
+    /// Returns the item at a position using an explicit layout and the current scroll offset.
     ///
-    /// Pass the same block and outer area as drawing. Positions outside the
-    /// content area or beyond `len` return `None`.
+    /// Pass the outer area and optional block. Positions outside the content area
+    /// or beyond `len` return `None`. Use [`Self::row_at`] for the last drawn layout.
     ///
     /// # Examples
     ///
@@ -153,13 +177,13 @@ impl ListPicker {
     /// use ratatui::layout::{Position, Rect};
     /// use rthid_widgets::ListPicker;
     /// let picker = ListPicker::new(0);
-    /// assert_eq!(picker.index_at(Position::new(2, 4), None, Rect::new(2, 3, 10, 4), 3), Some(1));
+    /// assert_eq!(picker.row_at_in(Position::new(2, 4), Rect::new(2, 3, 10, 4), None, 3), Some(1));
     /// ```
-    pub fn index_at(
+    pub fn row_at_in(
         &self,
         position: Position,
-        block: Option<&Block<'_>>,
         area: Rect,
+        block: Option<&Block<'_>>,
         len: usize,
     ) -> Option<usize> {
         self.index_in(position, content_area(area, block, len).0, len)
@@ -172,13 +196,15 @@ impl ListPicker {
     /// # Examples
     ///
     /// ```
-    /// use ratatui::{buffer::Buffer, layout::{Position, Rect}, style::Style, text::Line, widgets::Block};
-    /// use rthid_widgets::ListPicker;
+    /// use ratatui::{buffer::Buffer, layout::{Position, Rect}, text::Line, widgets::Block};
+    /// use rthid_widgets::{ListPicker, ListRender};
     ///
     /// let picker = ListPicker::new(0);
     /// let area = Rect::new(0, 0, 10, 4);
-    /// picker.render(["a", "b"].map(Line::raw), Some(Block::bordered()),
-    ///     Style::default(), area, &mut Buffer::empty(area));
+    /// picker.render(["a", "b"].map(Line::raw), ListRender {
+    ///     block: Some(Block::bordered()),
+    ///     ..ListRender::new(area, &mut Buffer::empty(area))
+    /// });
     /// assert_eq!(picker.row_at(Position::new(2, 2), 2), Some(1));
     /// assert_eq!(picker.row_at(Position::new(2, 2), 3), None);
     /// assert_eq!(picker.row_at(Position::new(2, 0), 2), None);
@@ -212,11 +238,11 @@ impl ListPicker {
     /// # Examples
     ///
     /// ```
-    /// use ratatui::{buffer::Buffer, layout::Rect, style::Style, text::Line, crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind}};
-    /// use rthid_widgets::{ListPicker, Outcome};
+    /// use ratatui::{buffer::Buffer, layout::Rect, text::Line, crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind}};
+    /// use rthid_widgets::{ListPicker, ListRender, Outcome};
     /// let mut picker = ListPicker::new(0);
     /// let area = Rect::new(0, 0, 10, 3);
-    /// picker.render(["a", "b", "c"].map(Line::raw), None, Style::default(), area, &mut Buffer::empty(area));
+    /// picker.render(["a", "b", "c"].map(Line::raw), ListRender::new(area, &mut Buffer::empty(area)));
     /// let click = MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: 0, row: 1, modifiers: KeyModifiers::NONE };
     /// assert_eq!(picker.handle_mouse(click, 3), Outcome::Consumed);
     /// assert_eq!(picker.handle_mouse(click, 3), Outcome::Submit(1));
@@ -318,13 +344,13 @@ impl ListPicker {
     /// # Examples
     ///
     /// ```
-    /// use ratatui::{buffer::Buffer, layout::Rect, style::Style, text::Line};
-    /// use rthid_widgets::ListPicker;
+    /// use ratatui::{buffer::Buffer, layout::Rect, text::Line};
+    /// use rthid_widgets::{ListPicker, ListRender};
     ///
     /// let area = Rect::new(0, 0, 5, 2);
     /// let mut buf = Buffer::empty(area);
     /// let picker = ListPicker::new(3);
-    /// picker.render(["a", "b", "c", "d"].map(Line::raw), None, Style::default(), area, &mut buf);
+    /// picker.render(["a", "b", "c", "d"].map(Line::raw), ListRender::new(area, &mut buf));
     /// assert_eq!(picker.offset(), 2);
     /// picker.reset_scroll();
     /// assert_eq!(picker.offset(), 0);
@@ -340,21 +366,21 @@ impl ListPicker {
     /// # Examples
     ///
     /// ```
-    /// use ratatui::{buffer::Buffer, layout::Rect, style::Style, text::Line};
-    /// use rthid_widgets::ListPicker;
+    /// use ratatui::{buffer::Buffer, layout::Rect, text::Line};
+    /// use rthid_widgets::{ListPicker, ListRender};
     ///
     /// let area = Rect::new(0, 0, 5, 2);
     /// let mut buf = Buffer::empty(area);
     /// let picker = ListPicker::new(4);
     /// assert_eq!(picker.offset(), 0);
-    /// picker.render(["a", "b", "c", "d", "e"].map(Line::raw), None, Style::default(), area, &mut buf);
+    /// picker.render(["a", "b", "c", "d", "e"].map(Line::raw), ListRender::new(area, &mut buf));
     /// assert_eq!(picker.offset(), 3);
     /// ```
     pub fn offset(&self) -> usize {
         self.offset.get()
     }
 
-    /// Draws `items` into `area`, inside `block` when given.
+    /// Draws `items` in the target area, inside the optional block.
     ///
     /// The selected row is prefixed with `> ` and styled with `highlight`,
     /// and other rows are indented to match. The list scrolls only as far as
@@ -368,35 +394,31 @@ impl ListPicker {
     /// # Examples
     ///
     /// ```
-    /// use ratatui::{buffer::Buffer, layout::Rect, style::Style, text::Line};
-    /// use rthid_widgets::ListPicker;
+    /// use ratatui::{buffer::Buffer, layout::Rect, text::Line};
+    /// use rthid_widgets::{ListPicker, ListRender};
     ///
     /// let area = Rect::new(0, 0, 5, 2);
     /// let mut buf = Buffer::empty(area);
     /// let picker = ListPicker::new(2);
-    /// picker.render(["a", "b", "c"].map(Line::raw), None, Style::default(), area, &mut buf);
+    /// picker.render(["a", "b", "c"].map(Line::raw), ListRender::new(area, &mut buf));
     /// assert_eq!(buf, Buffer::with_lines(["  b  ", "> c  "]));
     /// ```
-    pub fn render<'a>(
-        &self,
-        items: impl IntoIterator<Item = Line<'a>>,
-        block: Option<Block<'a>>,
-        highlight: Style,
-        area: Rect,
-        buf: &mut Buffer,
-    ) {
-        self.render_with_highlight_symbol(items, block, highlight, area, buf, "> ");
+    pub fn render<'a>(&self, items: impl IntoIterator<Item = Line<'a>>, target: ListRender<'_>) {
+        self.render_with_highlight_symbol(items, target, "> ");
     }
 
     pub(crate) fn render_with_highlight_symbol<'a>(
         &self,
         items: impl IntoIterator<Item = Line<'a>>,
-        block: Option<Block<'a>>,
-        highlight: Style,
-        area: Rect,
-        buf: &mut Buffer,
+        target: ListRender<'_>,
         highlight_symbol: &'static str,
     ) {
+        let ListRender {
+            block,
+            highlight,
+            area,
+            buf,
+        } = target;
         let items: Vec<_> = items.into_iter().collect();
         let len = items.len();
         let (list_area, scrollbar_area) = content_area(area, block.as_ref(), len);
@@ -462,10 +484,7 @@ mod tests {
         let render = |picker: &ListPicker, len| {
             picker.render(
                 vec![Line::raw("item"); len],
-                None,
-                Style::default(),
-                area,
-                &mut Buffer::empty(area),
+                ListRender::new(area, &mut Buffer::empty(area)),
             )
         };
         render(&picker, 2);
@@ -490,10 +509,10 @@ mod tests {
         let picker = ListPicker::new(0);
         picker.render(
             ["a", "b"].map(Line::raw),
-            Some(Block::bordered()),
-            Style::default(),
-            area,
-            &mut Buffer::empty(area),
+            ListRender {
+                block: Some(Block::bordered()),
+                ..ListRender::new(area, &mut Buffer::empty(area))
+            },
         );
 
         assert_eq!(picker.row_at(Position::new(4, 5), 2), Some(1));
@@ -509,10 +528,10 @@ mod tests {
         let mut buf = Buffer::empty(area);
         picker.render(
             ["a", "b"].map(Line::raw),
-            Some(block.clone()),
-            Style::default(),
-            area,
-            &mut buf,
+            ListRender {
+                block: Some(block.clone()),
+                ..ListRender::new(area, &mut buf)
+            },
         );
         assert_eq!(buf[(area.x + 3, area.y + 1)].symbol(), "a");
         let mut mouse = MouseEvent {
@@ -522,10 +541,10 @@ mod tests {
             modifiers: KeyModifiers::NONE,
         };
         assert_eq!(
-            picker.index_at(
+            picker.row_at_in(
                 Position::new(mouse.column, mouse.row),
-                Some(&block),
                 area,
+                Some(&block),
                 2
             ),
             None
@@ -534,10 +553,10 @@ mod tests {
         assert_eq!(picker.selected(2), Some(1));
         mouse.row += 1;
         assert_eq!(
-            picker.index_at(
+            picker.row_at_in(
                 Position::new(mouse.column, mouse.row),
-                Some(&block),
                 area,
+                Some(&block),
                 2
             ),
             Some(0)
@@ -563,22 +582,16 @@ mod tests {
         let area = Rect::new(0, 0, 8, 5);
         let picker = ListPicker::new(0);
         let mut plain = Buffer::empty(area);
-        picker.render(
-            ["a", "b"].map(Line::raw),
-            None,
-            Style::default(),
-            area,
-            &mut plain,
-        );
+        picker.render(["a", "b"].map(Line::raw), ListRender::new(area, &mut plain));
         assert_eq!(plain[(area.right() - 1, area.y)].symbol(), " ");
 
         let mut bordered = Buffer::empty(area);
         picker.render(
             ["a", "b"].map(Line::raw),
-            Some(Block::bordered()),
-            Style::default(),
-            area,
-            &mut bordered,
+            ListRender {
+                block: Some(Block::bordered()),
+                ..ListRender::new(area, &mut bordered)
+            },
         );
         assert_eq!(bordered[(area.right() - 1, area.y + 1)].symbol(), "│");
     }
@@ -596,10 +609,12 @@ mod tests {
                 .draw(|frame| {
                     picker.render(
                         (0..8).map(|_| Line::raw("abcd")),
-                        block.clone(),
-                        Style::default().bg(Color::Red),
-                        area,
-                        frame.buffer_mut(),
+                        ListRender {
+                            block: block.clone(),
+                            highlight: Style::default().bg(Color::Red),
+                            area,
+                            buf: frame.buffer_mut(),
+                        },
                     );
                 })
                 .unwrap();
@@ -623,10 +638,12 @@ mod tests {
                 .draw(|frame| {
                     picker.render(
                         (0..8).map(|_| Line::raw("abcd")),
-                        block.clone(),
-                        Style::default().bg(Color::Red),
-                        area,
-                        frame.buffer_mut(),
+                        ListRender {
+                            block: block.clone(),
+                            highlight: Style::default().bg(Color::Red),
+                            area,
+                            buf: frame.buffer_mut(),
+                        },
                     );
                 })
                 .unwrap();
@@ -647,16 +664,16 @@ mod tests {
         let mut buf = Buffer::empty(area);
         picker.render(
             (0..8).map(|_| Line::raw("abcde")),
-            Some(block.clone()),
-            Style::default(),
-            area,
-            &mut buf,
+            ListRender {
+                block: Some(block.clone()),
+                ..ListRender::new(area, &mut buf)
+            },
         );
 
         let scrollbar = Position::new(area.right() - 1, area.y + 1);
         assert_eq!(buf[(area.right() - 2, area.y + 1)].symbol(), "e");
         assert_eq!(buf[(scrollbar.x, scrollbar.y)].symbol(), "▲");
-        assert_eq!(picker.index_at(scrollbar, Some(&block), area, 8), None);
+        assert_eq!(picker.row_at_in(scrollbar, area, Some(&block), 8), None);
         assert_eq!(
             picker.selected_row(area, Some(&block), 8),
             Some(Rect::new(area.x, area.y + 1, area.width - 1, 1))
@@ -681,17 +698,14 @@ mod tests {
         for area in [Rect::ZERO, Rect::new(0, 0, 1, 1)] {
             picker.render(
                 ["a", "b", "c", "d"].map(Line::raw),
-                None,
-                Style::default(),
-                area,
-                &mut Buffer::empty(area),
+                ListRender::new(area, &mut Buffer::empty(area)),
             );
             picker.render(
                 ["a", "b", "c", "d"].map(Line::raw),
-                Some(Block::bordered()),
-                Style::default(),
-                area,
-                &mut Buffer::empty(area),
+                ListRender {
+                    block: Some(Block::bordered()),
+                    ..ListRender::new(area, &mut Buffer::empty(area))
+                },
             );
         }
 
@@ -699,10 +713,7 @@ mod tests {
         let mut buf = Buffer::empty(area);
         ListPicker::new(0).render(
             ["abcdef", "abcdef", "abcdef"].map(Line::raw),
-            None,
-            Style::default(),
-            area,
-            &mut buf,
+            ListRender::new(area, &mut buf),
         );
         assert_eq!(buf[(area.right() - 1, area.y)].symbol(), "d");
     }
@@ -714,10 +725,10 @@ mod tests {
         let mut picker = ListPicker::new(4);
         picker.render(
             ["a", "b", "c", "d", "e"].map(Line::raw),
-            Some(block.clone()),
-            Style::default(),
-            area,
-            &mut Buffer::empty(area),
+            ListRender {
+                block: Some(block.clone()),
+                ..ListRender::new(area, &mut Buffer::empty(area))
+            },
         );
         assert_eq!(picker.offset(), 3);
         assert_eq!(
@@ -771,16 +782,10 @@ mod tests {
         let area = Rect::new(0, 0, 5, 2);
         assert_eq!(picker.selected(5), Some(4));
         let mut buf = Buffer::empty(area);
-        picker.render(
-            ["a", "b"].map(Line::raw),
-            None,
-            Style::default(),
-            area,
-            &mut buf,
-        );
+        picker.render(["a", "b"].map(Line::raw), ListRender::new(area, &mut buf));
         assert_eq!(picker.selected(2), Some(1));
         assert_eq!(buf, Buffer::with_lines(["  a  ", "> b  "]));
-        picker.render([], None, Style::default(), area, &mut Buffer::empty(area));
+        picker.render([], ListRender::new(area, &mut Buffer::empty(area)));
         assert_eq!(picker.selected(0), None);
     }
 
@@ -790,10 +795,7 @@ mod tests {
         let mut picker = ListPicker::new(4);
         picker.render(
             ["a", "b", "c", "d", "e"].map(Line::raw),
-            None,
-            Style::default(),
-            area,
-            &mut Buffer::empty(area),
+            ListRender::new(area, &mut Buffer::empty(area)),
         );
         assert_eq!(picker.offset(), 2);
         let mut mouse = MouseEvent {
@@ -861,16 +863,13 @@ mod tests {
         let draw = |picker: &ListPicker, buf: &mut Buffer| {
             picker.render(
                 ["a", "b", "c", "d", "e"].map(Line::raw),
-                None,
-                Style::default(),
-                area,
-                buf,
+                ListRender::new(area, buf),
             );
         };
         draw(&picker, &mut buf);
         assert_eq!(picker.offset(), 3);
         assert_eq!(buf, Buffer::with_lines(["  d  ", "> e  "]));
-        picker.handle_key(key(KeyCode::Up), 5);
+        let _ = picker.handle_key(key(KeyCode::Up), 5);
         draw(&picker, &mut buf);
         assert_eq!(picker.offset(), 3);
         let top = Position::new(0, 0);
@@ -885,11 +884,11 @@ mod tests {
             modifiers: KeyModifiers::NONE,
         };
         assert_eq!(picker.handle_mouse(click, 5), Outcome::Ignored);
-        picker.handle_key(key(KeyCode::Enter), 1);
+        let _ = picker.handle_key(key(KeyCode::Enter), 1);
         draw(&picker, &mut buf);
         assert_eq!(picker.row_at(top, 5), Some(0));
         assert_eq!(picker.offset(), 0);
-        picker.render([], None, Style::default(), area, &mut buf);
+        picker.render([], ListRender::new(area, &mut buf));
         assert_eq!(picker.offset(), 0);
     }
 }

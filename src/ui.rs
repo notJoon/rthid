@@ -17,7 +17,7 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 use rthid_graphics::Graphics;
-use rthid_widgets::{Dialog, Hint, KeyHelp, ListPicker, OutlineRender, Row, TextInput, hint_line};
+use rthid_widgets::{Dialog, Hint, KeyHelp, ListPicker, ListRender, Row, TextInput, hint_line};
 
 use crate::{
     app::{App, Focus},
@@ -673,7 +673,7 @@ pub fn draw(frame: &mut Frame, app: &App, layout: &Layout, renderer: &mut Render
     let highlight = Style::default().fg(Color::Black).bg(Color::Cyan);
     app.panel.render_iter(
         groups,
-        OutlineRender {
+        ListRender {
             block: Some(block),
             highlight,
             area: layout.parameters,
@@ -691,14 +691,16 @@ pub fn draw(frame: &mut Frame, app: &App, layout: &Layout, renderer: &mut Render
     ] {
         picker.render(
             rows,
-            Some(
-                Block::bordered()
-                    .title(title)
-                    .border_style(focus_style(app.focus == focus)),
-            ),
-            highlight,
-            area,
-            frame.buffer_mut(),
+            ListRender {
+                block: Some(
+                    Block::bordered()
+                        .title(title)
+                        .border_style(focus_style(app.focus == focus)),
+                ),
+                highlight,
+                area,
+                buf: frame.buffer_mut(),
+            },
         );
     }
     frame.render_widget(
@@ -935,10 +937,10 @@ fn draw_modal(frame: &mut Frame, app: &App, screen_layout: &Layout) {
             }
             picker.list.render(
                 rows,
-                None,
-                Style::default().bg(Color::DarkGray),
-                entries,
-                frame.buffer_mut(),
+                ListRender {
+                    highlight: Style::default().bg(Color::DarkGray),
+                    ..ListRender::new(entries, frame.buffer_mut())
+                },
             );
             return;
         }
@@ -1013,10 +1015,10 @@ fn draw_modal(frame: &mut Frame, app: &App, screen_layout: &Layout) {
     if let Some(picker) = picker {
         picker.render(
             rows,
-            None,
-            highlight,
-            layout.list.unwrap(),
-            frame.buffer_mut(),
+            ListRender {
+                highlight,
+                ..ListRender::new(layout.list.unwrap(), frame.buffer_mut())
+            },
         );
     } else if editing.is_none() {
         frame.render_widget(Paragraph::new(rows), Block::bordered().inner(layout.dialog));
@@ -1794,7 +1796,7 @@ mod tests {
             HintState::Header | HintState::CollapsedHeader => {
                 app.panel.select(Row::Header(1), &GROUP_LENS);
                 if matches!(state, HintState::CollapsedHeader) {
-                    app.panel.handle_key(key(KeyCode::Enter), &GROUP_LENS);
+                    let _ = app.panel.handle_key(key(KeyCode::Enter), &GROUP_LENS);
                 }
             }
             HintState::DiffusionSkip => {
@@ -1981,7 +1983,7 @@ mod tests {
             && let Some(modal) = &mut app.modal
             && let Some(input) = modal.text_input_mut()
         {
-            input.handle_key(crate::test_support::key(if key.code == KeyCode::Right {
+            let _ = input.handle_key(crate::test_support::key(if key.code == KeyCode::Right {
                 KeyCode::Left
             } else {
                 KeyCode::Home
@@ -3161,7 +3163,7 @@ mod tests {
         app.settings.tone.brightness = 0.1;
         app.settings.tone.contrast = 0.1;
         app.panel.select(Row::Header(2), &GROUP_LENS);
-        app.panel.handle_key(key(KeyCode::Enter), &GROUP_LENS);
+        let _ = app.panel.handle_key(key(KeyCode::Enter), &GROUP_LENS);
         app.panel.select(Row::Item(0), &GROUP_LENS);
         let mut terminal = Terminal::new(TestBackend::new(80, 32)).unwrap();
         let text = draw_text(&mut terminal, &app, &mut renderer);
@@ -3176,7 +3178,7 @@ mod tests {
         let mut app = App::empty();
         for group in [1, 0] {
             app.panel.select(Row::Header(group), &GROUP_LENS);
-            app.panel.handle_key(key(KeyCode::Enter), &GROUP_LENS);
+            let _ = app.panel.handle_key(key(KeyCode::Enter), &GROUP_LENS);
             assert!(app.panel.is_collapsed(group));
         }
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();

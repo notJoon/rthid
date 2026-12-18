@@ -25,8 +25,8 @@ use crate::{Hint, Outcome, outcome::is_release};
 ///
 /// let mut input = TextInput::new("café", 16);
 /// let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
-/// input.handle_key(key(KeyCode::Backspace));
-/// input.handle_key(key(KeyCode::Char('e')));
+/// let _ = input.handle_key(key(KeyCode::Backspace));
+/// let _ = input.handle_key(key(KeyCode::Char('e')));
 /// assert_eq!(input.handle_key(key(KeyCode::Enter)), Outcome::Submit(()));
 /// assert_eq!(input.text(), "cafe");
 /// ```
@@ -90,7 +90,7 @@ impl TextInput {
     /// use rthid_widgets::TextInput;
     ///
     /// let mut input = TextInput::new("warm", 16);
-    /// input.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    /// let _ = input.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     /// assert_eq!(input.text(), "warm");
     /// ```
     pub fn text(&self) -> &str {
@@ -106,10 +106,10 @@ impl TextInput {
     /// use rthid_widgets::TextInput;
     ///
     /// let mut input = TextInput::new("éz", 4);
-    /// input.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    /// let _ = input.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
     /// input.insert_str("猫\n界extra");
     /// assert_eq!(input.text(), "é猫界z");
-    /// input.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+    /// let _ = input.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
     /// assert_eq!(input.text(), "é猫z");
     /// ```
     pub fn insert_str(&mut self, text: &str) {
@@ -152,7 +152,7 @@ impl TextInput {
     ///
     /// let mut input = TextInput::new("ab", 3);
     /// let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
-    /// input.handle_key(key(KeyCode::Home));
+    /// let _ = input.handle_key(key(KeyCode::Home));
     /// assert_eq!(input.handle_key(key(KeyCode::Char('x'))), Outcome::Consumed);
     /// assert_eq!(input.handle_key(key(KeyCode::Char('y'))), Outcome::Consumed);
     /// assert_eq!(input.text(), "xab");
@@ -286,13 +286,13 @@ mod tests {
             assert_eq!(input.handle_key(key(code)), Outcome::Consumed);
         }
         assert_eq!(input.text(), "é猫a");
-        input.handle_key(key(KeyCode::Home));
-        input.handle_key(key(KeyCode::Delete));
-        input.handle_key(KeyEvent::new(KeyCode::Char('É'), KeyModifiers::SHIFT));
+        let _ = input.handle_key(key(KeyCode::Home));
+        let _ = input.handle_key(key(KeyCode::Delete));
+        let _ = input.handle_key(KeyEvent::new(KeyCode::Char('É'), KeyModifiers::SHIFT));
         assert_eq!(input.text(), "É猫a");
-        input.handle_key(key(KeyCode::End));
-        input.handle_key(key(KeyCode::Right));
-        input.handle_key(key(KeyCode::Backspace));
+        let _ = input.handle_key(key(KeyCode::End));
+        let _ = input.handle_key(key(KeyCode::Right));
+        let _ = input.handle_key(key(KeyCode::Backspace));
         assert_eq!(input.text(), "É猫");
         for code in [KeyCode::Home, KeyCode::Left, KeyCode::Backspace] {
             assert_eq!(input.handle_key(key(code)), Outcome::Consumed);
@@ -335,7 +335,7 @@ mod tests {
         expected[(4, 1)].set_style(style);
         expected[(5, 1)].set_style(style);
         assert_eq!(buf, expected);
-        input.handle_key(key(KeyCode::Home));
+        let _ = input.handle_key(key(KeyCode::Home));
         let mut buf = Buffer::empty(area);
         assert_eq!(
             input.render("> ", style, area, &mut buf),
@@ -345,7 +345,7 @@ mod tests {
         assert_eq!(buf[(4, 1)].style().fg, Some(Color::Green));
         assert_eq!(input.render("", style, Rect::ZERO, &mut buf), None);
         let mut narrow = Buffer::empty(Rect::new(0, 0, 1, 1));
-        input.handle_key(key(KeyCode::End));
+        let _ = input.handle_key(key(KeyCode::End));
         assert_eq!(
             input.render("", style, narrow.area, &mut narrow),
             Some(Position::new(0, 0))

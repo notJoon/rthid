@@ -22,6 +22,7 @@ use ratatui::crossterm::event::{KeyEvent, KeyEventKind};
 /// };
 /// assert!(handled_by_app);
 /// ```
+#[must_use = "handle the widget outcome or explicitly discard it"]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome<T> {
     /// The component does not use this event, so the parent may handle it.
