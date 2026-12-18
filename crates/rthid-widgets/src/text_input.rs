@@ -98,6 +98,7 @@ impl TextInput {
     }
 
     /// Inserts printable characters at the cursor up to the character limit.
+    /// Returns the number of Unicode scalar values inserted.
     ///
     /// # Examples
     ///
@@ -107,12 +108,12 @@ impl TextInput {
     ///
     /// let mut input = TextInput::new("éz", 4);
     /// let _ = input.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
-    /// input.insert_str("猫\n界extra");
+    /// assert_eq!(input.insert_str("猫\n界extra"), 2);
     /// assert_eq!(input.text(), "é猫界z");
     /// let _ = input.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
     /// assert_eq!(input.text(), "é猫z");
     /// ```
-    pub fn insert_str(&mut self, text: &str) {
+    pub fn insert_str(&mut self, text: &str) -> usize {
         let remaining = self.max.saturating_sub(self.text.chars().count());
         let inserted: String = text
             .chars()
@@ -120,8 +121,10 @@ impl TextInput {
             .take(remaining)
             .collect();
         let byte = self.byte_cursor();
-        self.cursor += inserted.chars().count();
+        let count = inserted.chars().count();
+        self.cursor += count;
         self.text.insert_str(byte, &inserted);
+        count
     }
 
     fn byte_cursor(&self) -> usize {
@@ -269,7 +272,7 @@ mod tests {
             let text = "\n\té界\r\0ab";
             let initial = TextInput::new(text, max);
             let mut pasted = TextInput::new("", max);
-            pasted.insert_str(text);
+            assert_eq!(pasted.insert_str(text), 4.min(max));
             assert_eq!(initial.text(), pasted.text());
             assert!(initial.text().chars().all(|c| !c.is_control()));
             assert!(initial.text().chars().count() <= max);

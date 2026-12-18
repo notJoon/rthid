@@ -15,6 +15,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Replace `picker.index_at(position, block, area, len)` with
   `picker.row_at_in(position, area, block, len)`.
 - Replace `confirm.yes_label(label)` with `confirm.action_label(label)`.
+- `TextInput::insert_str` now returns the number of Unicode scalar values
+  inserted. Callers can use a trailing semicolon to discard the count.
 
 ### Changed
 
