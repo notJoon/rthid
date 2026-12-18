@@ -22,6 +22,30 @@ pub enum Row {
     Item(usize),
 }
 
+/// Output and styling for one [`Outline::render`] or [`Outline::render_iter`] call.
+pub struct OutlineRender<'a> {
+    /// Optional frame around the rows.
+    pub block: Option<Block<'a>>,
+    /// Style applied to the selected row.
+    pub highlight: Style,
+    /// Destination rectangle, including the block.
+    pub area: Rect,
+    /// Buffer to draw into.
+    pub buf: &'a mut Buffer,
+}
+
+impl<'a> OutlineRender<'a> {
+    /// Draw without a block or additional selection styling.
+    pub fn new(area: Rect, buf: &'a mut Buffer) -> Self {
+        Self {
+            block: None,
+            highlight: Style::default(),
+            area,
+            buf,
+        }
+    }
+}
+
 /// Groups of items the caller owns, with headers that collapse independently.
 ///
 /// The selected visible row, retained scroll offset, and last rendered content
@@ -43,10 +67,9 @@ pub enum Row {
 ///     buffer::Buffer,
 ///     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
 ///     layout::Rect,
-///     style::Style,
 ///     text::Line,
 /// };
-/// use rthid_widgets::{Outline, Outcome};
+/// use rthid_widgets::{Outline, OutlineRender, Outcome};
 ///
 /// let area = Rect::new(0, 0, 12, 4);
 /// let groups = || [
@@ -55,14 +78,14 @@ pub enum Row {
 /// ];
 /// let mut outline = Outline::new(&[1, 1]);
 /// let mut buffer = Buffer::empty(area);
-/// outline.render(groups(), None, Style::default(), area, &mut buffer);
+/// outline.render(groups(), OutlineRender::new(area, &mut buffer));
 /// assert_eq!(buffer[(2, 1)].symbol(), "c");
 ///
 /// outline.select(rthid_widgets::Row::Header(0), &[1, 1]);
 /// let left = KeyEvent::new(KeyCode::Left, KeyModifiers::NONE);
 /// assert_eq!(outline.handle_key(left, &[1, 1]), Outcome::Consumed);
 /// assert!(outline.is_collapsed(0));
-/// outline.render(groups(), None, Style::default(), area, &mut buffer);
+/// outline.render(groups(), OutlineRender::new(area, &mut buffer));
 /// assert_eq!(buffer[(0, 0)].symbol(), "▸");
 /// ```
 pub struct Outline {
@@ -196,13 +219,13 @@ impl Outline {
     /// # Examples
     ///
     /// ```
-    /// use ratatui::{buffer::Buffer, layout::{Position, Rect}, style::Style, text::Line};
-    /// use rthid_widgets::{Outline, Row};
+    /// use ratatui::{buffer::Buffer, layout::{Position, Rect}, text::Line};
+    /// use rthid_widgets::{Outline, OutlineRender, Row};
     ///
     /// let outline = Outline::new(&[1]);
     /// let area = Rect::new(0, 0, 12, 3);
     /// outline.render([(Line::raw("Layers"), vec![Line::raw("Layer 1")])],
-    ///     None, Style::default(), area, &mut Buffer::empty(area));
+    ///     OutlineRender::new(area, &mut Buffer::empty(area)));
     /// assert_eq!(outline.row_at(Position::new(2, 1), &[1]), Some(Row::Item(0)));
     /// assert_eq!(outline.row_at(Position::new(2, 1), &[2]), None);
     /// ```
@@ -268,19 +291,13 @@ impl Outline {
     pub fn render<'a>(
         &self,
         groups: impl IntoIterator<Item = (Line<'a>, Vec<Line<'a>>)>,
-        block: Option<Block<'a>>,
-        highlight: Style,
-        area: Rect,
-        buf: &mut Buffer,
+        target: OutlineRender<'_>,
     ) {
         self.render_iter(
             groups
                 .into_iter()
                 .map(|(title, items)| (title, items.into_iter())),
-            block,
-            highlight,
-            area,
-            buf,
+            target,
         );
     }
 
@@ -289,11 +306,14 @@ impl Outline {
     pub fn render_iter<'a, I: ExactSizeIterator<Item = Line<'a>>>(
         &self,
         groups: impl IntoIterator<Item = (Line<'a>, I)>,
-        block: Option<Block<'a>>,
-        highlight: Style,
-        area: Rect,
-        buf: &mut Buffer,
+        target: OutlineRender<'_>,
     ) {
+        let OutlineRender {
+            block,
+            highlight,
+            area,
+            buf,
+        } = target;
         let mut rendered = self.rendered_lens.borrow_mut();
         let lens = rendered.insert(Vec::new());
         let lines: Vec<_> = groups
@@ -404,10 +424,10 @@ mod tests {
         let block = Block::bordered();
         outline.render(
             [(Line::raw("Group"), vec![Line::raw("item"); 4])],
-            Some(block.clone()),
-            Style::default(),
-            area,
-            &mut Buffer::empty(area),
+            OutlineRender {
+                block: Some(block.clone()),
+                ..OutlineRender::new(area, &mut Buffer::empty(area))
+            },
         );
         assert_eq!(
             outline.selected_row(area, Some(&block), &lens),
@@ -430,13 +450,7 @@ mod tests {
                 });
                 (Line::raw(title), items)
             });
-            outline.render_iter(
-                groups,
-                None,
-                Style::default(),
-                area,
-                &mut Buffer::empty(area),
-            );
+            outline.render_iter(groups, OutlineRender::new(area, &mut Buffer::empty(area)));
         };
         render(&outline);
         assert_eq!(
@@ -474,10 +488,10 @@ mod tests {
                 (Line::raw("A"), vec![Line::raw("a"); 3]),
                 (Line::raw("B"), vec![]),
             ],
-            Some(Block::bordered()),
-            Style::default(),
-            area,
-            &mut Buffer::empty(area),
+            OutlineRender {
+                block: Some(Block::bordered()),
+                ..OutlineRender::new(area, &mut Buffer::empty(area))
+            },
         );
         assert_eq!(outline.row_at(Position::new(1, 0), &lens), None);
         assert_eq!(outline.row_at(Position::new(0, 1), &lens), None);
@@ -498,10 +512,7 @@ mod tests {
         for lens in [[1, 1], [2, 0]] {
             outline.render(
                 lens.map(|len| (Line::raw("Group"), vec![Line::raw("item"); len])),
-                None,
-                Style::default(),
-                area,
-                &mut Buffer::empty(area),
+                OutlineRender::new(area, &mut Buffer::empty(area)),
             );
             let position = Position::new(2, 1);
             let other = if lens == [1, 1] { [2, 0] } else { [1, 1] };
@@ -672,10 +683,10 @@ mod tests {
                     (Line::raw("A"), vec![Line::raw("a")]),
                     (Line::raw("B"), vec![Line::raw("b")]),
                 ],
-                Some(block.clone()),
-                Style::default(),
-                area,
-                &mut Buffer::empty(area),
+                OutlineRender {
+                    block: Some(block.clone()),
+                    ..OutlineRender::new(area, &mut Buffer::empty(area))
+                },
             );
         };
         render(&outline);
@@ -732,10 +743,10 @@ mod tests {
         let mut buf = Buffer::empty(area);
         outline.render(
             groups(),
-            None,
-            Style::default().bg(Color::Green),
-            area,
-            &mut buf,
+            OutlineRender {
+                highlight: Style::default().bg(Color::Green),
+                ..OutlineRender::new(area, &mut buf)
+            },
         );
         assert_eq!(buf[(0, 0)].symbol(), "▾");
         assert_eq!(buf[(2, 0)].fg, Color::Red);
@@ -748,10 +759,10 @@ mod tests {
         outline.select(Row::Item(0), &[1, 1]);
         outline.render(
             groups(),
-            None,
-            Style::default().bg(Color::Green),
-            area,
-            &mut buf,
+            OutlineRender {
+                highlight: Style::default().bg(Color::Green),
+                ..OutlineRender::new(area, &mut buf)
+            },
         );
         assert_eq!(buf[(0, 1)].symbol(), ">");
         assert_eq!(buf[(2, 1)].symbol(), "a");
@@ -790,10 +801,7 @@ mod tests {
         assert_eq!(outline.selected(&[1]), Some(Row::Header(0)));
         outline.render(
             [(Line::raw("A"), vec![Line::raw("a")])],
-            None,
-            Style::default(),
-            Rect::ZERO,
-            &mut Buffer::empty(Rect::ZERO),
+            OutlineRender::new(Rect::ZERO, &mut Buffer::empty(Rect::ZERO)),
         );
     }
 
@@ -813,14 +821,14 @@ mod tests {
         let mut outline = Outline::new(&lens);
         outline.select(Row::Header(1), &lens);
         let mut buf = Buffer::empty(area);
-        outline.render(groups(), None, Style::default(), area, &mut buf);
+        outline.render(groups(), OutlineRender::new(area, &mut buf));
         assert_eq!(buf[(2, 0)].symbol(), "c");
         assert_eq!(buf[(0, 1)].symbol(), "▾");
 
         let item = mouse(MouseEventKind::Down(MouseButton::Left), 0, 0);
         assert_eq!(outline.handle_mouse(item, &lens), Outcome::Consumed);
         assert_eq!(outline.selected(&lens), Some(Row::Item(2)));
-        outline.render(groups(), None, Style::default(), area, &mut buf);
+        outline.render(groups(), OutlineRender::new(area, &mut buf));
         assert_eq!(buf[(2, 0)].symbol(), "c");
 
         let header = mouse(MouseEventKind::Down(MouseButton::Left), 0, 1);

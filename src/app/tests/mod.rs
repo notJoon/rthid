@@ -114,10 +114,10 @@ fn render_panel(app: &App, area: Rect) {
     });
     app.panel.render(
         groups,
-        Some(ratatui::widgets::Block::bordered()),
-        ratatui::style::Style::default(),
-        area,
-        &mut ratatui::buffer::Buffer::empty(area),
+        rthid_widgets::OutlineRender {
+            block: Some(ratatui::widgets::Block::bordered()),
+            ..rthid_widgets::OutlineRender::new(area, &mut ratatui::buffer::Buffer::empty(area))
+        },
     );
 }
 

@@ -17,7 +17,7 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 use rthid_graphics::Graphics;
-use rthid_widgets::{Dialog, Hint, KeyHelp, ListPicker, Row, TextInput, hint_line};
+use rthid_widgets::{Dialog, Hint, KeyHelp, ListPicker, OutlineRender, Row, TextInput, hint_line};
 
 use crate::{
     app::{App, Focus},
@@ -673,10 +673,12 @@ pub fn draw(frame: &mut Frame, app: &App, layout: &Layout, renderer: &mut Render
     let highlight = Style::default().fg(Color::Black).bg(Color::Cyan);
     app.panel.render_iter(
         groups,
-        Some(block),
-        highlight,
-        layout.parameters,
-        frame.buffer_mut(),
+        OutlineRender {
+            block: Some(block),
+            highlight,
+            area: layout.parameters,
+            buf: frame.buffer_mut(),
+        },
     );
     for (picker, (title, rows), area, focus) in [
         (

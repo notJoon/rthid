@@ -73,5 +73,5 @@ pub use dialog::Dialog;
 pub use hints::{Hint, KeyHelp, hint_line};
 pub use list_picker::ListPicker;
 pub use outcome::Outcome;
-pub use outline::{Outline, Row};
+pub use outline::{Outline, OutlineRender, Row};
 pub use text_input::TextInput;

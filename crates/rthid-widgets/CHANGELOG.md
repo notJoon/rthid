@@ -3,6 +3,13 @@
 All notable changes to rthid-widgets are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+
+- `Outline::render` and `Outline::render_iter` now take `(groups, OutlineRender)`.
+  Use `OutlineRender::new(area, buf)` for the default appearance.
+
 ## [0.3.0] - 2026-11-29
 
 ### Added
