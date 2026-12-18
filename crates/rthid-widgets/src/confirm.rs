@@ -38,7 +38,7 @@ impl Confirm {
     /// use rthid_widgets::{Confirm, hint_line};
     ///
     /// let line = hint_line(&[Confirm::YES, Confirm::CANCEL], None, 80);
-    /// assert_eq!(line.to_string(), "y: yes | any other key: cancel");
+    /// assert_eq!(line.to_string(), "y: yes | Esc / any other key: cancel");
     /// ```
     pub const YES: Hint = Hint::new("y", "yes");
 
@@ -115,7 +115,7 @@ impl Confirm {
     /// ```
     /// use rthid_widgets::Confirm;
     /// let confirm = Confirm::new("Continue?");
-    /// assert_eq!(confirm.lines()[1].to_string(), "y  yes     Esc / other key  cancel");
+    /// assert_eq!(confirm.lines()[1].to_string(), "y  yes     Esc / any other key  cancel");
     /// ```
     pub fn lines(&self) -> Vec<Line<'static>> {
         self.detail
@@ -186,9 +186,9 @@ mod tests {
         assert_eq!(lines[1].to_string(), "");
         assert_eq!(
             lines[2].to_string(),
-            "y  discard changes     Esc / other key  cancel"
+            "y  discard changes     Esc / any other key  cancel"
         );
-        for index in [0, 2] {
+        for index in [0, 4] {
             assert!(
                 lines[2].spans[index]
                     .style
