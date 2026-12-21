@@ -1,0 +1,27 @@
+[tools]
+"cargo:wasm-bindgen-cli" = "0.2.130"
+"npm:typescript" = "7.1.2"
+
+[tasks.build]
+run = '''
+cargo build -p rthid-web --target wasm32-unknown-unknown --release
+target_dir=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
+wasm-bindgen --target web --out-dir pkg "$target_dir/wasm32-unknown-unknown/release/rthid_web.wasm"
+tsc -p tsconfig.json
+tsc -p tsconfig.worker.json
+'''
+
+[tasks.check]
+run = ["tsc -p tsconfig.json --noEmit", "tsc -p tsconfig.worker.json --noEmit"]
+
+[tasks.serve]
+depends = ["build"]
+run = "python3 -m http.server 8000"
+
+[tasks.site]
+depends = ["build"]
+run = '''
+rm -rf _site
+mkdir _site
+rsync -a --exclude='*.d.ts' --exclude='package.json' index.html dist pkg _site/
+'''
