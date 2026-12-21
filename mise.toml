@@ -2,6 +2,7 @@
 rust = { version = "1.100.0", components = "clippy,rustfmt,llvm-tools-preview", targets = "wasm32-unknown-unknown" }
 "github:taiki-e/cargo-llvm-cov" = "0.9.2"
 "cargo:wasm-bindgen-cli" = "0.2.130"
+"npm:typescript" = "7.1.2"
 
 [tasks.run]
 run = "cargo run"
@@ -93,7 +94,12 @@ run = '''
 cargo build -p rthid-web --target wasm32-unknown-unknown --release
 target_dir=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
 wasm-bindgen --target web --out-dir web/pkg "$target_dir/wasm32-unknown-unknown/release/rthid_web.wasm"
+tsc -p web/tsconfig.json
+tsc -p web/tsconfig.worker.json
 '''
+
+[tasks."web:check"]
+run = ["tsc -p web/tsconfig.json --noEmit", "tsc -p web/tsconfig.worker.json --noEmit"]
 
 [tasks."web:serve"]
 depends = ["web"]
