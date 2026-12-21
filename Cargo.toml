@@ -4,7 +4,7 @@ version = "0.3.1"
 edition = "2024"
 
 [workspace]
-members = ["crates/rthid-render", "crates/rthid-dither", "crates/rthid-graphics", "crates/rthid-io", "crates/rthid-term", "crates/rthid-widgets"]
+members = ["crates/rthid-render", "crates/rthid-dither", "crates/rthid-graphics", "crates/rthid-io", "crates/rthid-term", "crates/rthid-widgets", "crates/rthid-web"]
 
 [workspace.dependencies]
 divan = { package = "codspeed-divan-compat", version = "6.1.0" }
