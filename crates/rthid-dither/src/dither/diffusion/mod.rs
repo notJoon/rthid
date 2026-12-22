@@ -79,22 +79,24 @@ impl Kernel {
 }
 
 struct Weights {
-    next: u8,
-    rest: &'static [(isize, usize, u8)],
+    // Weight for the next pixel in scan order, carried in a register by `run`.
+    next_pixel: u8,
+    // Every other neighbor as (dx, dy, weight), excluding the next pixel.
+    taps: &'static [(isize, usize, u8)],
     divisor: u8,
 }
 
 impl Weights {
-    const fn valid(&self) -> bool {
+    const fn is_valid(&self) -> bool {
         let mut i = 0;
-        while i < self.rest.len() {
-            let (dx, dy, _) = self.rest[i];
+        while i < self.taps.len() {
+            let (dx, dy, _) = self.taps[i];
             if dx.unsigned_abs() > 2 || dy > 2 || (dy == 0 && dx <= 1) {
                 return false;
             }
             let mut j = 0;
             while j < i {
-                if self.rest[j].0 == dx && self.rest[j].1 == dy {
+                if self.taps[j].0 == dx && self.taps[j].1 == dy {
                     return false;
                 }
                 j += 1;
@@ -105,38 +107,40 @@ impl Weights {
     }
 }
 
-struct Tap {
-    dx: i8,
-    dy: u8,
-    offset: isize,
-    weight: f64,
+// A kernel tap mirrored for one scan direction, with its index offset for the
+// image width. `dy` stays unsigned because error never goes to earlier rows.
+struct DirectedTap {
+    dx: isize,
+    dy: usize,
+    index_offset: isize,
+    factor: f64,
 }
 
-struct Directions {
-    next: f64,
-    forward: Vec<Tap>,
-    mirrored: Option<Vec<Tap>>,
+struct ScanTaps {
+    next_pixel: f64,
+    forward: Vec<DirectedTap>,
+    mirrored: Option<Vec<DirectedTap>>,
 }
 
-impl Directions {
-    fn new(weights: &Weights, w: usize, serpentine: bool, weight: impl Fn(u8) -> f64) -> Self {
+impl ScanTaps {
+    fn new(weights: &Weights, w: usize, serpentine: bool, factor: impl Fn(u8) -> f64) -> Self {
         let prepare = |step| {
             weights
-                .rest
+                .taps
                 .iter()
                 .map(|&(dx, dy, raw)| {
                     let dx = dx * step;
-                    Tap {
-                        dx: dx as i8,
-                        dy: dy as u8,
-                        offset: (dy * w) as isize + dx,
-                        weight: weight(raw),
+                    DirectedTap {
+                        dx,
+                        dy,
+                        index_offset: (dy * w) as isize + dx,
+                        factor: factor(raw),
                     }
                 })
                 .collect()
         };
         Self {
-            next: weight(weights.next),
+            next_pixel: factor(weights.next_pixel),
             forward: prepare(1),
             mirrored: serpentine.then(|| prepare(-1)),
         }
@@ -162,7 +166,7 @@ pub(super) fn diffuse(input: QuantizeInput, w: usize, h: usize, settings: &Diffu
                     w,
                     h,
                     settings.strength,
-                    Directions::new(weights, w, settings.serpentine, f64::from),
+                    ScanTaps::new(weights, w, settings.serpentine, f64::from),
                     |[v]| {
                         let q = tone_level(v, levels, 0.5);
                         (q, [targets[q]])
@@ -175,7 +179,7 @@ pub(super) fn diffuse(input: QuantizeInput, w: usize, h: usize, settings: &Diffu
                 w,
                 h,
                 settings.strength,
-                Directions::new(weights, w, settings.serpentine, |weight| {
+                ScanTaps::new(weights, w, settings.serpentine, |weight| {
                     f64::from(weight) / divisor
                 }),
                 |px| {
@@ -188,16 +192,20 @@ pub(super) fn diffuse(input: QuantizeInput, w: usize, h: usize, settings: &Diffu
     })
 }
 
-fn neighbor(x: usize, y: usize, w: usize, h: usize, tap: &Tap) -> Option<usize> {
-    let xx = x.wrapping_add_signed(isize::from(tap.dx));
-    let yy = y + usize::from(tap.dy);
+fn checked_neighbor(x: usize, y: usize, w: usize, h: usize, tap: &DirectedTap) -> Option<usize> {
+    let xx = x.wrapping_add_signed(tap.dx);
+    let yy = y + tap.dy;
     (xx < w && yy < h).then(|| yy * w + xx)
 }
 
-fn spread(taps: &[Tap], index: impl Fn(&Tap) -> Option<usize>, mut add: impl FnMut(usize, f64)) {
+fn spread(
+    taps: &[DirectedTap],
+    index: impl Fn(&DirectedTap) -> Option<usize>,
+    mut add: impl FnMut(usize, f64),
+) {
     for tap in taps {
         if let Some(j) = index(tap) {
-            add(j, tap.weight);
+            add(j, tap.factor);
         }
     }
 }
@@ -208,18 +216,18 @@ fn run<const N: usize>(
     w: usize,
     h: usize,
     strength: f64,
-    directions: Directions,
+    scan: ScanTaps,
     quantize: impl Fn([f64; N]) -> (usize, [f64; N]),
     share: impl Fn(f64, f64) -> f64,
 ) -> Vec<u8> {
     // Table validation bounds every displacement to two pixels.
     let interior_x = 2..w.saturating_sub(2);
-    let interior_rows = h.saturating_sub(2);
+    let interior_y = 0..h.saturating_sub(2);
     let mut out = vec![0; w * h];
     for y in 0..h {
-        let (mut x, step, taps) = match &directions.mirrored {
+        let (mut x, step, taps) = match &scan.mirrored {
             Some(taps) if y % 2 == 1 => (w - 1, -1, taps),
-            _ => (0, 1, &directions.forward),
+            _ => (0, 1, &scan.forward),
         };
         let mut pending: [f32; N] = std::array::from_fn(|c| work[c][y * w + x]);
         for k in 0..w {
@@ -233,7 +241,7 @@ fn run<const N: usize>(
             if k + 1 < w {
                 let next = i.wrapping_add_signed(step);
                 pending = std::array::from_fn(|c| {
-                    (f64::from(work[c][next]) + share(errors[c], directions.next)) as f32
+                    (f64::from(work[c][next]) + share(errors[c], scan.next_pixel)) as f32
                 });
             }
             let add = |j: usize, weight| {
@@ -242,10 +250,14 @@ fn run<const N: usize>(
                     *v = (f64::from(*v) + share(errors[c], weight)) as f32;
                 }
             };
-            if y < interior_rows && interior_x.contains(&x) {
-                spread(taps, |tap| Some(i.wrapping_add_signed(tap.offset)), add);
+            if interior_y.contains(&y) && interior_x.contains(&x) {
+                spread(
+                    taps,
+                    |tap| Some(i.wrapping_add_signed(tap.index_offset)),
+                    add,
+                );
             } else {
-                spread(taps, |tap| neighbor(x, y, w, h, tap), add);
+                spread(taps, |tap| checked_neighbor(x, y, w, h, tap), add);
             }
             x = x.wrapping_add_signed(step);
         }
@@ -276,7 +288,7 @@ mod tests {
                 weights.divisor
             };
             assert_eq!(
-                weights.next + weights.rest.iter().map(|tap| tap.2).sum::<u8>(),
+                weights.next_pixel + weights.taps.iter().map(|tap| tap.2).sum::<u8>(),
                 sum
             );
         }

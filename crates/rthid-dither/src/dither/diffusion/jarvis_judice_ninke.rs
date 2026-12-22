@@ -2,8 +2,8 @@
 
 /// Taps whose weights sum to the divisor, so all of the error is spread.
 pub(super) const JARVIS_JUDICE_NINKE: super::Weights = super::Weights {
-    next: 7,
-    rest: &[
+    next_pixel: 7,
+    taps: &[
         (2, 0, 5),
         (-2, 1, 3),
         (-1, 1, 5),
@@ -19,4 +19,4 @@ pub(super) const JARVIS_JUDICE_NINKE: super::Weights = super::Weights {
     divisor: 48,
 };
 
-const _: () = assert!(JARVIS_JUDICE_NINKE.valid());
+const _: () = assert!(JARVIS_JUDICE_NINKE.is_valid());
