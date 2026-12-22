@@ -51,6 +51,51 @@ pub struct SessionOptions {
     pub bracketed_paste: bool,
 }
 
+impl SessionOptions {
+    fn setup_terminal(self) -> io::Result<BufferedTerminal> {
+        enable_raw_mode().map_err(|e| setup_error("enable raw mode (is stdin a terminal?)", e))?;
+
+        let mut writer = BufWriter::with_capacity(FRAME_BUFFER_CAPACITY, io::stdout());
+        execute!(writer, EnterAlternateScreen)
+            .map_err(|e| setup_error("enter alternate screen", e))?;
+
+        self.enable_modes(&mut writer)
+            .map_err(|e| setup_error("enable input modes", e))?;
+
+        Terminal::new(ElidingBackend::new(writer))
+            .map_err(|e| setup_error("initialize terminal", e))
+    }
+
+    fn enable_modes(self, writer: &mut impl Write) -> io::Result<()> {
+        if self.mouse_capture {
+            execute!(writer, EnableMouseCapture)?;
+        }
+        if self.bracketed_paste {
+            execute!(writer, EnableBracketedPaste)?;
+        }
+        Ok(())
+    }
+
+    fn restore_terminal(self) -> io::Result<()> {
+        let raw = disable_raw_mode();
+        let output = self.restore_modes(&mut io::stdout());
+        raw.and(output)
+    }
+
+    fn restore_modes(self, writer: &mut impl Write) -> io::Result<()> {
+        // Attempt each restoration even if an earlier output operation failed.
+        let mut result = execute!(writer, EndSynchronizedUpdate);
+        if self.mouse_capture {
+            result = result.and(execute!(writer, DisableMouseCapture));
+        }
+        if self.bracketed_paste {
+            result = result.and(execute!(writer, DisableBracketedPaste));
+        }
+        result = result.and(execute!(writer, Show));
+        result.and(execute!(writer, LeaveAlternateScreen))
+    }
+}
+
 /// Runs `f` in a fullscreen raw-mode session with default input modes.
 ///
 /// See [`run_terminal_with_options`] for error handling and panic behavior.
@@ -75,24 +120,11 @@ pub fn run_terminal_with_options<T>(
     f: impl FnOnce(&mut BufferedTerminal) -> io::Result<T>,
 ) -> io::Result<T> {
     let session = Session::acquire(options)?;
-    enable_raw_mode().map_err(|e| setup_error("enable raw mode (is stdin a terminal?)", e))?;
-    let mut writer = BufWriter::with_capacity(FRAME_BUFFER_CAPACITY, io::stdout());
-    execute!(writer, EnterAlternateScreen).map_err(|e| setup_error("enter alternate screen", e))?;
-    enable_modes(&mut writer, options).map_err(|e| setup_error("enable input modes", e))?;
     // Panic restoration happens before unwinding: never drop pending buffered output afterwards.
-    let mut terminal = ManuallyDrop::new(
-        Terminal::new(ElidingBackend::new(writer))
-            .map_err(|e| setup_error("initialize terminal", e))?,
-    );
+    let mut terminal = ManuallyDrop::new(options.setup_terminal()?);
     let result = f(&mut terminal);
-    if SESSION_OPTIONS.get().is_none() {
-        return result.and(Err(io::Error::other(
-            "terminal session was interrupted by a caught panic",
-        )));
-    }
-    let result = finish_terminal(terminal, result);
-    let cleanup = session.restore();
-    result.and_then(|value| cleanup.map(|()| value))
+
+    session.finish(terminal, result)
 }
 
 fn setup_error(step: &str, error: io::Error) -> io::Error {
@@ -125,61 +157,51 @@ impl Session {
                 )
             })?;
         let session = Self;
-        PANIC_HOOK.call_once(|| {
-            let previous = std::panic::take_hook();
-            std::panic::set_hook(Box::new(move |info| {
-                if let Some(options) = SESSION_OPTIONS.replace(None) {
-                    let _ = restore_terminal(options);
-                }
-                previous(info);
-            }));
-        });
+        PANIC_HOOK.call_once(Self::install_panic_hook);
         SESSION_OPTIONS.set(Some(options));
         Ok(session)
     }
 
-    fn restore(&self) -> io::Result<()> {
-        match SESSION_OPTIONS.replace(None) {
-            Some(options) => restore_terminal(options),
-            None => Ok(()),
+    fn install_panic_hook() {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let _ = Self::restore_current();
+            previous(info);
+        }));
+    }
+
+    fn restore_current() -> io::Result<()> {
+        SESSION_OPTIONS
+            .take()
+            .map_or(Ok(()), SessionOptions::restore_terminal)
+    }
+
+    fn is_interrupted(&self) -> bool {
+        SESSION_OPTIONS.get().is_none()
+    }
+
+    fn finish<T>(
+        self,
+        terminal: ManuallyDrop<BufferedTerminal>,
+        result: io::Result<T>,
+    ) -> io::Result<T> {
+        if self.is_interrupted() {
+            return result.and(Err(io::Error::other(
+                "terminal session was interrupted by a caught panic",
+            )));
         }
+
+        let result = finish_terminal(terminal, result);
+        let cleanup = Self::restore_current();
+        result.and_then(|value| cleanup.map(|()| value))
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        let _ = self.restore();
+        let _ = Self::restore_current();
         SESSION_ACTIVE.store(false, Ordering::Release);
     }
-}
-
-fn enable_modes(writer: &mut impl Write, options: SessionOptions) -> io::Result<()> {
-    if options.mouse_capture {
-        execute!(writer, EnableMouseCapture)?;
-    }
-    if options.bracketed_paste {
-        execute!(writer, EnableBracketedPaste)?;
-    }
-    Ok(())
-}
-
-fn restore_terminal(options: SessionOptions) -> io::Result<()> {
-    let raw = disable_raw_mode();
-    let output = restore_modes(&mut io::stdout(), options);
-    raw.and(output)
-}
-
-fn restore_modes(writer: &mut impl Write, options: SessionOptions) -> io::Result<()> {
-    // Attempt each restoration even if an earlier output operation failed.
-    let mut result = execute!(writer, EndSynchronizedUpdate);
-    if options.mouse_capture {
-        result = result.and(execute!(writer, DisableMouseCapture));
-    }
-    if options.bracketed_paste {
-        result = result.and(execute!(writer, DisableBracketedPaste));
-    }
-    result = result.and(execute!(writer, Show));
-    result.and(execute!(writer, LeaveAlternateScreen))
 }
 
 /// Wraps one frame in a synchronized update (mode 2026) so the terminal paints it whole.
@@ -223,16 +245,19 @@ mod tests {
     #[test]
     fn modes_are_opt_in_and_cleanup_continues_after_failure() {
         let mut output = Vec::new();
-        enable_modes(&mut output, SessionOptions::default()).unwrap();
+        let defaults = SessionOptions::default();
+        defaults.enable_modes(&mut output).unwrap();
         assert!(output.is_empty());
-        restore_modes(&mut output, SessionOptions::default()).unwrap();
+        defaults.restore_modes(&mut output).unwrap();
         assert!(!output.windows(7).any(|bytes| bytes == b"\x1b[?1000"));
         assert!(!output.windows(7).any(|bytes| bytes == b"\x1b[?2004"));
 
+        #[derive(Default)]
         struct FailingWriter {
             output: Vec<u8>,
             flushes: usize,
         }
+
         impl Write for FailingWriter {
             fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
                 self.output.extend_from_slice(bytes);
@@ -250,21 +275,22 @@ mod tests {
                 ))
             }
         }
+
         let options = SessionOptions {
             mouse_capture: true,
             bracketed_paste: true,
         };
+
         let mut enabled = Vec::new();
-        enable_modes(&mut enabled, options).unwrap();
+        options.enable_modes(&mut enabled).unwrap();
         assert!(enabled.ends_with(b"\x1b[?2004h"));
-        let mut writer = FailingWriter {
-            output: Vec::new(),
-            flushes: 0,
-        };
+
+        let mut writer = FailingWriter::default();
         assert_eq!(
-            restore_modes(&mut writer, options).unwrap_err().kind(),
+            options.restore_modes(&mut writer).unwrap_err().kind(),
             io::ErrorKind::BrokenPipe
         );
+
         assert_eq!(writer.flushes, 5);
         assert!(writer.output.ends_with(b"\x1b[?25h\x1b[?1049l"));
         assert!(

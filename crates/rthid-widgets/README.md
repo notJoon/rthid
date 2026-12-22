@@ -18,8 +18,8 @@ value, press Enter to submit it, or Esc to cancel:
 
 ```rust,no_run
 use std::io;
-use ratatui::{crossterm::event::{self, Event}, style::Style};
-use rthid_widgets::{Outcome, TextInput};
+use ratatui::{crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers}, style::Style};
+use rthid_widgets::{Edit, TextInput};
 
 fn main() -> io::Result<()> {
     let mut input = TextInput::new("", 80);
@@ -31,11 +31,13 @@ fn main() -> io::Result<()> {
                     frame.set_cursor_position(cursor);
                 }
             })?;
-            if let Event::Key(key) = event::read()? {
-                match input.handle_key(key) {
-                    Outcome::Submit(()) => return Ok(Some(input.text().to_owned())),
-                    Outcome::Cancel => return Ok(None),
-                    Outcome::Consumed | Outcome::Ignored => {}
+            if let Event::Key(key) = event::read()? && key.kind != KeyEventKind::Release {
+                match key.code {
+                    KeyCode::Enter => return Ok(Some(input.text().to_owned())),
+                    KeyCode::Esc => return Ok(None),
+                    KeyCode::Char(c) if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => input.edit(Edit::Insert(c)),
+                    KeyCode::Backspace => input.edit(Edit::Backspace),
+                    _ => {}
                 }
             }
         }
@@ -55,61 +57,37 @@ Combining marks and ZWJ sequences can therefore be split while editing.
 
 ## Composition
 
-Each component holds its own state, turns key events into an `Outcome` and draws
-itself. Components know nothing about the app, so the app decides what a submit or
-cancel means and composes them into dialogs as needed.
-
-Keep a component open on `Ignored` and `Consumed`. In particular, key releases
-return `Consumed` so parent fallback bindings do not run and confirmations stay
-open. Validate values on `Submit` before closing the component. An invalid value can stay open for editing.
-
-| Component | Purpose |
-| --- | --- |
-| `TextInput` | Single line text editing with a character limit and a cursor position for the caller |
-| `ListPicker` | Cursor over a caller-owned list, with retained scroll, mouse area, and overflow scrollbar |
-| `Outline` | Independently collapsible groups with a shared item indent and selection gutter |
-| `Confirm` | A yes or no question answered by y or any other key |
-| `Dialog` | Centered popup area with a cleared background and a border |
-| `Hint` | One key and what it does now |
-| `hint_line` | Fits an ordered prefix of key hints into a display width |
-| `KeyHelp` | Titled, aligned groups of key hints for a full reference |
-
-## List selection
-
-Lists stay owned by the app. Pass their current length when handling input or
-querying selection. `selected(len)` returns `None` for an empty list and clamps
-to the last item after removals, matching the selection shown by `render`:
+Keep one `ListView` for each displayed list. The caller supplies the selected
+index and owns navigation, group collapse, and activation. The view retains
+scroll position and the last drawn content area. Use `row_at` to resolve a click
+and `contains` to recognize wheel input over blank list content.
 
 ```rust
-use rthid_widgets::ListPicker;
+use ratatui::{buffer::Buffer, layout::{Position, Rect}, text::Line};
+use rthid_widgets::{ListRender, ListView};
 
-let picker = ListPicker::new(4);
-let items = ["warm", "cool"];
-assert_eq!(picker.selected(items.len()), Some(1));
-assert_eq!(picker.selected(0), None);
+let view = ListView::default();
+let area = Rect::new(0, 0, 12, 2);
+let mut buf = Buffer::empty(area);
+view.render(2, ["one", "two", "three"].map(Line::raw),
+            ListRender::new(area, &mut buf));
+assert_eq!(view.offset(), 1);
+assert_eq!(view.row_at(Position::new(1, 0), 3), Some(1));
 ```
 
-`Outline::new(lens)` starts on the first item when the first group is non-empty,
-or on the first group header otherwise. Pass matching lengths to later calls.
+Pass the preferred index even when the list shrinks. Drawing clamps it to the
+remaining rows. Call `reset_scroll` when replacing a list to discard hits until the next draw.
 
-Pass the same block and outer area used by `render` to `index_at`, with the block
-before the area. `handle_mouse(mouse, len)` uses the content area retained by the
-last render, so borders do not select items and input before the first render is
-ignored. `selected_row(area, block, len)` returns the selected screen row using
-the last draw's offset, or `None` for an empty list or a selection outside the
-visible content area. Lists that overflow draw a scrollbar on the right edge.
+For grouped lists, pass the selected **visible** index to `render_outline`.
+Each group supplies a title, an exact size iterator of item lines, and a collapse
+flag. Collapsed items are never formatted. Callers track row revisions when rows change meaning between draws.
 
-`ListPicker` returns `Ignored` for keys with Ctrl or Alt so the parent can handle
-shortcuts such as Ctrl+k. Shift is allowed. Releases are always consumed.
+`Confirm::body(action, detail)` formats the choice labels and optional context.
+The caller keeps the question, its pending action and the approval rule.
 
-`Dialog::area` reserves the content width plus four columns: a border and one
-padding column on each side.
+`TextInput` retains its cursor, filters control characters, and enforces a
+character limit. Use `edit` for a bound edit operation, and `insert_str` for pasted text. Read `text()` to send the complete
+value to the owner of the field.
 
-`TextInput` filters control characters from initial and pasted text. `Confirm`
-approves only an unmodified lowercase `y`; other pressed keys cancel.
-
-Widgets expose `Hint` constants for the keys and mouse actions they handle. Use
-`hint_line` for help lines that must fit a width and `KeyHelp` for a full key
-reference.
-
-See the crate docs (`cargo doc -p rthid-widgets --open`) for the API and examples.
+`Dialog` measures and draws popups. Use `hint_line` for a help line that fits
+the available width and `KeyHelp` for a full reference.

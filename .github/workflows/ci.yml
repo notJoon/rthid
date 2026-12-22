@@ -30,6 +30,7 @@ jobs:
     outputs:
       graphics: ${{ steps.filter.outputs.graphics }}
       term: ${{ steps.filter.outputs.term }}
+      app: ${{ steps.filter.outputs.app }}
       widgets: ${{ steps.filter.outputs.widgets }}
       dither: ${{ steps.filter.outputs.dither }}
       io: ${{ steps.filter.outputs.io }}
@@ -63,6 +64,12 @@ jobs:
             term:
               - *shared
               - 'crates/rthid-term/**'
+            app:
+              - *shared
+              - 'crates/rthid-app/**'
+              - 'crates/rthid-dither/**'
+              - 'crates/rthid-render/**'
+              - 'crates/rthid-io/**'
             widgets:
               - *shared
               - 'crates/rthid-widgets/**'
@@ -150,6 +157,16 @@ jobs:
       - uses: jdx/mise-action@v5
       - uses: Swatinem/rust-cache@v2
       - run: mise run ci:render
+
+  app:
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+      - uses: Swatinem/rust-cache@v2
+      - run: mise run ci:app
 
   coverage:
     # Report only. Coverage does not depend on the OS, so one runner is enough.

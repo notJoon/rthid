@@ -5,6 +5,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- The editor core moved into the frontend independent `rthid-app` crate.
+
 ### Added
 
 - The minimap shows at every zoom in glyph previews, including Fit. Original at Fit keeps the full preview for native terminal graphics; use `--graphics off` to see the minimap there ([#49]).

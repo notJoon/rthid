@@ -68,6 +68,7 @@ OWNERS = [
     ("diff", ("6buffer4diff",)),
     ("encode", ("9crossterm", "17ratatui_crossterm", "2io5stdio", "bufwriter")),
     ("render", ("5rthid5cells", "5rthid2ui", "5rthid3app", "5rthid4grid", "5rthid8viewport",
+                "9rthid_app3app", "9rthid_app4grid", "9rthid_app8viewport",
                 "15ratatui_widgets", "rthid_dither")),
 ]
 

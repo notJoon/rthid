@@ -24,61 +24,33 @@
 //!   A directory destination uses the startup source stem, current card ID and optional DPI.
 //! - Mass SVG: the optional `--mass-svg` analysis sheet, rewritten after each mass build.
 
-/// Interactive state and input handling.
-mod app;
-/// Source pixel brush controls and strokes.
-mod brush;
-/// Cell rendering for Fit, zoom levels and the minimap.
 mod cells;
-/// Source exposure layers and document history.
-mod document;
-/// Companion PNG and mass-study SVG writers and their status.
-mod export;
-/// Source image, card grid and dithered indices caches.
-mod grid;
-/// Easter egg Life animation for the dithered preview.
-mod life;
-/// Single entry caches with build versions.
-mod memo;
-/// Modal input and preset editing.
-mod modal;
-/// Physical card composition.
-mod print;
-mod render;
-/// Editing session directories.
-mod session;
-/// Editable settings and palette presets.
-mod settings;
-/// Configuration storage and independent settings templates.
-mod store;
 #[cfg(test)]
-pub(crate) mod test_support;
-/// Screen layout, panels and status line.
+mod test_support;
 mod ui;
-/// Preview coordinates for Fit, zoom levels and the minimap.
-mod viewport;
+
+use rthid_app::export::{check_export_source, same_path};
+use rthid_app::{Format, export, render, session, settings, store};
 
 use std::{
     fmt::Display,
     fs::File,
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
 
 use clap::{Parser, ValueEnum};
-use ratatui::{
-    crossterm::event::{self, Event},
-    layout::Size,
-};
+use ratatui::{crossterm::event, layout::Size};
 use rthid_io::{
     image::load_with_original,
-    io::{Done, IO, Outcome},
+    io::{Done, IO},
 };
 use rthid_term::{BufferedTerminal, SessionOptions, run_terminal_with_options, synchronized_draw};
 
-use crate::{app::App, cells::Glyphs, ui::Renderer};
+use crate::{cells::Glyphs, ui::Renderer};
+use rthid_app::app::App;
 
 #[derive(Parser)]
 #[command(
@@ -145,15 +117,14 @@ struct RenderArgs {
     out_dir: PathBuf,
     /// Output file format.
     #[arg(long, value_enum, default_value = "png")]
-    format: Format,
+    format: CliFormat,
     /// Load templates from this TOML file.
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
 }
 
-/// Output formats shared by the editor and batch renderer.
-#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub(crate) enum Format {
+#[derive(Clone, Copy, ValueEnum)]
+enum CliFormat {
     /// Composite raster image.
     Png,
     /// Composite and individual ink plates.
@@ -227,28 +198,6 @@ fn main() -> std::process::ExitCode {
     }
 }
 
-fn same_path(a: &Path, b: &Path) -> bool {
-    a == b
-        || matches!(
-            (std::path::absolute(a), std::path::absolute(b)),
-            (Ok(a), Ok(b)) if a == b
-        )
-        || matches!((rthid_io::atomic::destination(a), rthid_io::atomic::destination(b)), (Ok(a), Ok(b)) if a == b)
-}
-
-fn check_export_source(
-    source: &Path,
-    destinations: &[impl AsRef<Path>],
-) -> Result<(), rthid_io::io::Cause> {
-    if destinations
-        .iter()
-        .any(|path| same_path(source, path.as_ref()))
-    {
-        return Err(rthid_io::io::Cause::IsSource(source.to_owned()));
-    }
-    Ok(())
-}
-
 fn parse_minimap_size(value: &str) -> Result<Size, &'static str> {
     let (width, height) = value
         .split_once('x')
@@ -278,7 +227,18 @@ fn run() -> io::Result<()> {
         graphics,
     } = Args::parse();
     if let Some(Command::Render(args)) = command {
-        return render::run(args);
+        return render::run(render::RenderArgs {
+            inputs: args.inputs,
+            template: args.template,
+            dpi: args.dpi,
+            out_dir: args.out_dir,
+            format: match args.format {
+                CliFormat::Png => Format::Png,
+                CliFormat::Zip => Format::Zip,
+                CliFormat::Svg => Format::Svg,
+            },
+            config: args.config,
+        });
     }
     let glyphs = glyphs.map(|glyphs| match glyphs {
         CliGlyphs::Sextant => Glyphs::Sextant,
@@ -347,8 +307,7 @@ fn run() -> io::Result<()> {
     let loaded = store::load_or_builtin(config_path.as_deref());
     let mut app = App::with_exports(png, mass_svg, loaded);
     let term_program = std::env::var("TERM_PROGRAM").ok();
-    app.preview.minimap_inner = minimap_size;
-    app.preview.glyphs = glyphs.unwrap_or_else(|| Glyphs::for_terminal(term_program.as_deref()));
+    let glyphs = glyphs.unwrap_or_else(|| Glyphs::for_terminal(term_program.as_deref()));
     if let Some((path, (image, original))) = source {
         app.open_image(path, image, original);
     }
@@ -357,7 +316,11 @@ fn run() -> io::Result<()> {
     }
     apply_mass_flags(&mut app, mass_tones, mass_invert);
     app.record_saved();
-    let mut io = IO::new(std::env::var_os("HOME").map(PathBuf::from))?;
+    let (events, inbox) = mpsc::channel();
+    let wake = events.clone();
+    let mut io = IO::with_wakeup(std::env::var_os("HOME").map(PathBuf::from), move || {
+        let _ = wake.send(Wake::Io);
+    })?;
     let worker_panic = Arc::new(Mutex::new(None::<String>));
     #[allow(clippy::needless_update, reason = "Keep future input modes disabled.")]
     let options = SessionOptions {
@@ -365,7 +328,7 @@ fn run() -> io::Result<()> {
         bracketed_paste: true,
         ..SessionOptions::default()
     };
-    let mut terminal_result = run_terminal_with_options(options, |terminal| {
+    let terminal_result = run_terminal_with_options(options, |terminal| {
         let panic_log = debug_log.as_ref().map(File::try_clone).transpose()?;
         let worker_panic = Arc::clone(&worker_panic);
         let previous = std::panic::take_hook();
@@ -387,7 +350,8 @@ fn run() -> io::Result<()> {
                 .then(rthid_graphics::detect)
                 .flatten(),
         );
-        renderer.attach(&mut app);
+        renderer.minimap_inner = minimap_size;
+        renderer.glyphs = glyphs;
         event_loop(
             terminal,
             &mut app,
@@ -395,57 +359,53 @@ fn run() -> io::Result<()> {
             debug_log.as_mut(),
             config_path.as_deref(),
             &mut io,
+            (inbox, terminal_input(events, read_input)?),
         )
     });
-    app.finish();
-    for (job, tag) in app.take_jobs() {
-        io.submit(job, tag);
-    }
-    for done in io.finish() {
-        terminal_result = terminal_result.and(log_done(&done, &mut debug_log.as_mut()));
-        terminal_result = terminal_result.and(complete_on_quit(&mut app, done));
-    }
-    // Edits whose background save did not finish are saved here.
-    terminal_result = terminal_result.and(save_on_quit(
+    let result = terminal_result.and(app.shutdown(
+        io,
         config_path.as_deref(),
-        &app.library.unsaved(),
-        &mut debug_log.as_mut(),
+        |op, elapsed, path| log_timing(&mut debug_log.as_mut(), op, elapsed, Some(path)),
     ));
     if debug_log.is_none()
         && let Some(message) = worker_panic.lock().unwrap().as_ref()
     {
         eprintln!("IO worker panicked: {message}");
     }
-    terminal_result.and(app.export_result())
-}
-
-fn complete_on_quit(app: &mut App, done: Done) -> io::Result<()> {
-    let result = match &done.outcome {
-        Outcome::Saved(Err(error)) => Err(io::Error::other(error.to_string())),
-        Outcome::Exported(Err(error)) if done.tag != export::COMPANION_TAG => Err(
-            io::Error::other(format!("export: {}: {}", error.cause, error.path.display())),
-        ),
-        Outcome::Exported(_) | Outcome::Updated(_) | Outcome::Saved(_) => Ok(()),
-        _ => return Ok(()),
-    };
-    app.complete(done);
     result
 }
 
-fn save_on_quit(
-    path: Option<&Path>,
-    pending: &[store::Change],
-    debug_log: &mut Option<&mut File>,
-) -> io::Result<()> {
-    if !pending.is_empty()
-        && let Some(path) = path
-    {
-        let started = Instant::now();
-        let result = store::save(path, Duration::from_secs(1), pending);
-        log_timing(debug_log, "save", started.elapsed(), Some(path))?;
-        result?;
+enum Wake {
+    Io,
+    Input(io::Result<Vec<event::Event>>),
+}
+
+fn read_input() -> io::Result<Vec<event::Event>> {
+    let mut batch = vec![event::read()?];
+    while event::poll(Duration::ZERO)? {
+        batch.push(event::read()?);
     }
-    Ok(())
+    Ok(batch)
+}
+
+// One requested batch at a time keeps the reader idle after a quit key.
+fn terminal_input(
+    events: mpsc::Sender<Wake>,
+    read: fn() -> io::Result<Vec<event::Event>>,
+) -> io::Result<mpsc::Sender<()>> {
+    let (request, requests) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("terminal input".into())
+        .spawn(move || {
+            while requests.recv().is_ok() {
+                let batch = std::panic::catch_unwind(read)
+                    .unwrap_or_else(|_| Err(io::Error::other("terminal reader panicked")));
+                if events.send(Wake::Input(batch)).is_err() {
+                    break;
+                }
+            }
+        })?;
+    Ok(request)
 }
 
 // Syncs and draws when something changed, then waits for input and applies
@@ -457,7 +417,9 @@ fn event_loop(
     mut debug_log: Option<&mut File>,
     config_path: Option<&Path>,
     io: &mut IO,
+    (events, input): (mpsc::Receiver<Wake>, mpsc::Sender<()>),
 ) -> io::Result<()> {
+    let mut reading = false;
     let mut layout = ui::layout(terminal.size()?, app.document.layers().len());
     let mut redraw = true;
     while !app.quit {
@@ -466,20 +428,21 @@ fn event_loop(
             redraw |= app.complete(done);
         }
         // Life generations redraw without a minimap log record each.
-        let ticked = app.preview.life.tick(Instant::now());
+        let ticked = app.tick(Instant::now(), config_path);
         if redraw || ticked {
             layout = ui::layout(layout.screen, app.document.layers().len());
             let started = Instant::now();
-            let rebuilt = app.sync(layout.preview);
+            let rebuilt = app.sync(renderer.preview_surface(app, layout.preview));
             if rebuilt {
                 log_timing(&mut debug_log, "sync", started.elapsed(), None)?;
             }
+            let geometry = renderer.geometry(app, layout.preview);
             synchronized_draw(terminal, |terminal| {
                 let frame = terminal.draw(|frame| {
-                    ui::draw(frame, app, &layout, renderer);
+                    ui::draw_frame(frame, app, &layout, renderer, geometry);
                 })?;
                 if redraw && let Some(log) = &mut debug_log {
-                    ui::log_minimap(app, log, &frame, &app.geometry(layout.preview))?;
+                    ui::log_minimap(renderer.glyphs, app, log, &frame, &geometry)?;
                 }
                 Ok(())
             })?;
@@ -488,54 +451,43 @@ fn event_loop(
             io.submit(job, tag);
         }
         redraw = false;
-        // TODO: The 30 ms tick only polls for worker results. Have the worker wake the event loop
-        //       when a job finishes instead.
-        let timeout = [
-            app.library
-                .retry_at()
-                .map(|deadline| deadline.saturating_duration_since(Instant::now())),
-            io.busy().then_some(Duration::from_millis(30)),
-            app.preview
-                .life
-                .deadline()
-                .map(|deadline| deadline.saturating_duration_since(Instant::now())),
-        ]
-        .into_iter()
-        .flatten()
-        .min();
-        if timeout.map_or(Ok(true), event::poll)? {
-            // Drain queued input so held-down repeats cost one re-dither, not one each.
-            loop {
-                let event = event::read()?;
+        if !reading {
+            input.send(()).map_err(io::Error::other)?;
+            reading = true;
+        }
+        let wake = if let Some(deadline) = app.next_deadline() {
+            match events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(wake) => wake,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(error) => return Err(io::Error::other(error)),
+            }
+        } else {
+            events.recv().map_err(io::Error::other)?
+        };
+        for wake in std::iter::once(wake).chain(events.try_iter()) {
+            let Wake::Input(batch) = wake else { continue };
+            reading = false;
+            for event in batch? {
                 if let Some(log) = &mut debug_log {
                     writeln!(log, "event {event:?}")?;
                 }
-                match &event {
-                    Event::Key(key) => app.handle_key(*key, &app.geometry(layout.preview)),
-                    Event::Mouse(mouse) => {
-                        redraw |= app.handle_mouse(*mouse, &app.geometry(layout.preview), &layout);
+                redraw |= match ui::terminal::from_event(event) {
+                    Some(ui::terminal::Input::Key(key)) => {
+                        let geometry = renderer.geometry(app, layout.preview);
+                        renderer.handle_key(app, key, &geometry)
                     }
-                    Event::Paste(text) => app.handle_paste(text),
-                    Event::Resize(width, height) => {
-                        app.end_layer_drag();
-                        app.end_stroke();
-                        layout =
-                            ui::layout(Size::new(*width, *height), app.document.layers().len());
-                        app.clamp_viewport(layout.preview);
+                    Some(ui::terminal::Input::Pointer(mouse)) => {
+                        let geometry = renderer.geometry(app, layout.preview);
+                        renderer.pointer(app, mouse, &geometry, &layout)
                     }
-                    _ => {}
-                }
-                redraw |= !matches!(event, Event::Mouse(_));
-                if !event::poll(Duration::ZERO)? {
-                    break;
-                }
+                    Some(ui::terminal::Input::Paste(text)) => renderer.paste(app, &text),
+                    Some(ui::terminal::Input::Resize(width, height)) => {
+                        layout = ui::layout(Size::new(width, height), app.document.layers().len());
+                        app.surface_changed(renderer.preview_surface(app, layout.preview))
+                    }
+                    None => true,
+                };
             }
-        }
-        // Quitting saves synchronously instead, so no job is left behind.
-        if !app.quit
-            && let Some(path) = config_path
-        {
-            app.queue_save(path, Instant::now());
         }
     }
     Ok(())
@@ -543,28 +495,23 @@ fn event_loop(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
-    fn quit_reports_an_unfinished_interactive_export() {
-        use rthid_io::io::{Cause, IoError, Op};
-        let mut app = App::builtin(image::RgbaImage::new(1, 1), None);
-        let error = IoError {
-            op: Op::Encode,
-            path: "plates.zip".into(),
-            cause: Cause::TimedOut,
-        };
-        let done = Done::new(1, Duration::ZERO, Outcome::Exported(Err(error)));
-        let error = complete_on_quit(&mut app, done).unwrap_err().to_string();
+    fn reader_panic_returns_an_input_error() {
+        let (tx, rx) = mpsc::channel();
+        let request = terminal_input(tx, || panic!("read failed")).unwrap();
+        request.send(()).unwrap();
+        let wake = rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(
-            error.contains("plates.zip") && error.contains("did not finish"),
-            "{error}"
+            matches!(wake,Wake::Input(Err(error)) if error.to_string()=="terminal reader panicked")
         );
     }
 
+    use super::*;
+    use crate::test_support::TestApp;
+
     #[test]
     fn explicit_mass_flags_override_restored_state() {
-        let mut app = App::builtin(image::RgbaImage::new(2, 3), None);
+        let mut app = TestApp::builtin(image::RgbaImage::new(2, 3), None);
         app.view.mass_tones = Some(rthid_dither::mass::WARM);
         app.view.mass.invert = true;
         apply_mass_flags(&mut app, None, false);
@@ -581,26 +528,10 @@ mod tests {
     }
 
     #[test]
-    fn quit_retries_pending_changes_and_returns_save_errors() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        let changes = vec![store::Change::UpsertTemplate(settings::Template::capture(
-            "Pending".into(),
-            &settings::Settings::default(),
-        ))];
-        std::fs::write(&path, "version = [").unwrap();
-        assert!(store::save(&path, Duration::from_millis(50), &changes).is_err());
-        assert!(save_on_quit(Some(&path), &changes, &mut None).is_err());
-        std::fs::write(&path, "version = 1").unwrap();
-        save_on_quit(Some(&path), &changes, &mut None).unwrap();
-        assert!(store::load(&path).templates.find("Pending").is_some());
-    }
-
-    #[test]
     fn completion_timings_include_operation_duration_and_path() {
         use rthid_io::{
             dir::Listing,
-            io::{Opened, Updated},
+            io::{Opened, Outcome, Updated},
         };
         let dir = tempfile::tempdir().unwrap();
         let log_path = dir.path().join("debug.log");
@@ -750,19 +681,19 @@ mod tests {
 
     #[test]
     fn pointer_motion_after_drag_requests_redraw() {
-        use ratatui::crossterm::event::{MouseButton, MouseEventKind};
-        let mut app = App::drag_fixture();
+        use rthid_app::input::{PointerButton, PointerKind};
+        let mut app = TestApp::drag_fixture();
         let layout = ui::layout(Size::new(100, 24), 0);
         for (kind, column, dragging, redraw) in [
-            (MouseEventKind::Down(MouseButton::Left), 10, false, false),
-            (MouseEventKind::Drag(MouseButton::Left), 9, true, true),
-            (MouseEventKind::Drag(MouseButton::Left), 9, true, false),
-            (MouseEventKind::Moved, 9, false, true),
-            (MouseEventKind::Moved, 10, false, false),
-            (MouseEventKind::Up(MouseButton::Left), 10, false, false),
-            (MouseEventKind::ScrollUp, 10, false, false),
-            (MouseEventKind::ScrollDown, 10, false, true),
-            (MouseEventKind::ScrollRight, 10, false, true),
+            (PointerKind::Down(PointerButton::Left), 10, false, false),
+            (PointerKind::Drag(PointerButton::Left), 9, true, true),
+            (PointerKind::Drag(PointerButton::Left), 9, true, false),
+            (PointerKind::Moved, 9, false, true),
+            (PointerKind::Moved, 10, false, false),
+            (PointerKind::Up(PointerButton::Left), 10, false, false),
+            (PointerKind::ScrollUp, 10, false, false),
+            (PointerKind::ScrollDown, 10, false, true),
+            (PointerKind::ScrollRight, 10, false, true),
         ] {
             let changed = app.mouse_at(
                 kind,

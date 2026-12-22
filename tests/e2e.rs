@@ -36,6 +36,15 @@ impl Run {
     }
 
     fn spawn_with_args(home: &Path, image: &Path, args: &[&std::ffi::OsStr]) -> Self {
+        Self::spawn_with_graphics(home, image, args, "off")
+    }
+
+    fn spawn_with_graphics(
+        home: &Path,
+        image: &Path,
+        args: &[&std::ffi::OsStr],
+        graphics: &str,
+    ) -> Self {
         let pair = native_pty_system()
             .openpty(size(100, 30))
             .expect("open pseudo terminal");
@@ -46,7 +55,7 @@ impl Run {
         command.env("PATH", std::env::var_os("PATH").expect("PATH is set"));
         command.args([
             "--graphics".as_ref(),
-            "off".as_ref(),
+            graphics.as_ref(),
             "--glyphs".as_ref(),
             "sextant".as_ref(),
             "--config".as_ref(),
@@ -196,6 +205,21 @@ fn size(cols: u16, rows: u16) -> PtySize {
         pixel_width: 0,
         pixel_height: 0,
     }
+}
+
+#[test]
+fn unanswered_auto_graphics_probe_preserves_keyboard_input() {
+    let home = tempfile::tempdir().unwrap();
+    let image = home.path().join("source.png");
+    image::RgbaImage::new(8, 8).save(&image).unwrap();
+    let mut run = Run::spawn_with_graphics(home.path(), &image, &[], "auto");
+    run.wait_for_screen("?: keys");
+    run.send(b"?");
+    run.wait_for_screen("Keys ·");
+    run.send(b"\x1b");
+    run.wait_for_screen("?: keys");
+    run.quit();
+    assert!(run.wait_for_exit().success());
 }
 
 #[test]

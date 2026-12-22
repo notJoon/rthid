@@ -22,6 +22,13 @@ pub struct Hint {
     pub label: &'static str,
 }
 
+impl Hint {
+    /// Creates a key hint.
+    pub const fn new(key: &'static str, label: &'static str) -> Self {
+        Self { key, label }
+    }
+}
+
 /// Titled groups of hints shown as an aligned key reference.
 ///
 /// Empty sections are omitted. Non-empty sections are separated by one blank
@@ -94,13 +101,6 @@ impl KeyHelp<'_> {
             .map(|hint| Line::raw(hint.key).width())
             .max()
             .unwrap_or(0)
-    }
-}
-
-impl Hint {
-    /// Creates a key hint.
-    pub const fn new(key: &'static str, label: &'static str) -> Self {
-        Self { key, label }
     }
 }
 

@@ -3,6 +3,32 @@
 All notable changes to rthid-widgets are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Breaking
+
+- Replace `ListPicker` with `ListView`. Supply selection to `render` and
+  resolve terminal hits with `row_at` or `contains`. The caller handles list
+  keys and clicks.
+- Replace `Outline` and `Row` with `render_outline`. Supply collapse flags
+  and the cursor in visible row order. Callers track row revisions between draws.
+- Removed `ListView::matches_groups` and `row_at_in`. Use `row_at` for drawn rows.
+- Use `ListRender` for the destination, style, and optional block of both
+  flat and grouped lists.
+- Supply the affirmative action label and optional detail to `Confirm::body`.
+  Confirmation state and key decisions belong to the caller.
+- `TextInput::insert_str` returns the number of characters inserted.
+  `TextInput::edit` accepts cursor and editing operations directly.
+
+- Remove `Outcome` and `TextInput::handle_key`. Frontends bind input to
+  `Edit` and handle submit and cancel.
+- Remove `ListView::invalidate`. Use `reset_scroll` when replacing a list.
+
+### Fixed
+
+- Resetting scroll discards hits until the next draw.
+- Lazy outline rows can query the previous draw during rendering.
+
 ## [0.3.0] - 2026-11-29
 
 ### Added
