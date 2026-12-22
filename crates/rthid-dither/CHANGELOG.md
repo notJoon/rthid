@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - Sped up error diffusion with unchanged output, most in `Mode::Color`. Interior pixels skip bounds checks, Color precomputes each tap's weight fraction, and the next pixel's value is carried between iterations. Four color Color mode takes 25 to 50% less time depending on the kernel (most with Jarvis and Stucki), and Tone mode 15 to 30% less, measured natively and in WebAssembly.
+- `Mode::Tone` without sharpening builds luma directly instead of three full channel planes, saving 32 MiB at 2048 x 2048. Noise and multi color Bayer take about 25% less time. Output is unchanged.
 
 ## [0.2.2] - 2026-12-15
 

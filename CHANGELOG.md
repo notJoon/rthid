@@ -14,6 +14,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - Error diffusion is faster with unchanged output: Color mode with a four color palette takes 25 to 50% less time depending on the kernel (most with Jarvis and Stucki), and Tone mode 15 to 30% less.
+- Tone mode no longer builds unused color channels, so Noise and Bayer with more than two colors take about 25% less time and large images use less memory.
 
 ### Fixed
 
