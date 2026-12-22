@@ -7,49 +7,57 @@
 pub(super) mod bayer;
 pub(super) mod noise;
 
-use super::{Mode, nearest, tone_level};
+use super::{QuantizeInput, nearest, tone_level};
 
 /// Quantizes prepared channels in rows from left to right.
 ///
 /// With N output levels, Tone picks `floor(v * (N - 1) + t)` clamped to
-/// 0..=N - 1. Color adds the offset `(t - 0.5) * 1.6 / max(1, N - 1)` equally to
-/// R, G and B, then picks the nearest palette color. This is not an
-/// optimized ordered quantizer that mixes the two closest colors.
+/// 0..=N - 1. Color adds the offset `(t - 0.5) * 1.6 / (N - 1)` equally to
+/// R, G and B, then picks the nearest palette color. N is at least 2. This is
+/// not an optimized ordered quantizer that mixes the two closest colors.
 pub(super) fn threshold(
-    work: &[Vec<f32>],
+    input: QuantizeInput,
     w: usize,
     h: usize,
-    mode: Mode,
-    levels: f64,
-    colors: &[[f64; 3]],
     threshold: impl Fn(usize, usize) -> f64,
 ) -> Vec<u8> {
-    let mut out = vec![0; w * h];
-    let spread = 1.6 / f64::max(1.0, levels);
-    for y in 0..h {
-        for x in 0..w {
-            let i = y * w + x;
-            let t = threshold(x, y);
-            let q = match mode {
-                Mode::Tone => {
-                    let v = f64::from(work[0][i]);
-                    tone_level(v, levels, t)
-                }
-                Mode::Color => {
-                    let d = (t - 0.5) * spread;
-                    nearest(std::array::from_fn(|c| f64::from(work[c][i]) + d), colors)
-                }
-            };
-            out[i] = q as u8;
+    match input {
+        QuantizeInput::Tone { luma, levels } => {
+            run(&[luma], w, h, threshold, |[v], t| tone_level(v, levels, t))
         }
+        QuantizeInput::Color { rgb, colors } => {
+            let spread = 1.6 / (colors.len() - 1) as f64;
+            run(&rgb, w, h, threshold, |px, t| {
+                let d = (t - 0.5) * spread;
+                nearest(px.map(|v| v + d), &colors)
+            })
+        }
+    }
+}
+
+// Calls `quantize` with each pixel and its threshold.
+fn run<const N: usize>(
+    channels: &[Vec<f32>; N],
+    w: usize,
+    h: usize,
+    threshold: impl Fn(usize, usize) -> f64,
+    quantize: impl Fn([f64; N], f64) -> usize,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(w * h);
+    for y in 0..h {
+        let row = y * w;
+        out.extend((0..w).map(|x| {
+            let i = row + x;
+            let pixel = std::array::from_fn(|c| f64::from(channels[c][i]));
+            quantize(pixel, threshold(x, y)) as u8
+        }));
     }
     out
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Algorithm, BayerSize, Options, dither, tests::gradient};
-    use super::*;
+    use super::super::{Algorithm, BayerSize, Mode, Options, dither, tests::gradient};
 
     const ALGORITHMS: [Algorithm; 4] = [
         Algorithm::Bayer(BayerSize::Two),

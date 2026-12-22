@@ -1,9 +1,9 @@
 //! Stucki kernel, divisor 42.
 
-/// Taps whose weights sum to the divisor, so all of the error is spread.
+/// Next pixel and tap weights sum to the divisor, so all of the error is spread.
 pub(super) const STUCKI: super::Weights = super::Weights {
+    next_pixel: 8,
     taps: &[
-        (1, 0, 8),
         (2, 0, 4),
         (-2, 1, 2),
         (-1, 1, 4),
@@ -18,3 +18,5 @@ pub(super) const STUCKI: super::Weights = super::Weights {
     ],
     divisor: 42,
 };
+
+const _: () = assert!(STUCKI.is_valid());

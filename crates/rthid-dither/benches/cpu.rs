@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 
 use divan::Bencher;
 use rthid_dither::{
-    dither::{Algorithm, BayerSize, Diffusion, Kernel, Mode, Options, dither},
+    dither::{Algorithm, BayerSize, Diffusion, Kernel, Mode, Options, dither, make_palette},
     mass::{MONO, MassOptions, Ring, mass_study, rasterize},
 };
 
@@ -27,13 +27,15 @@ fn bench_dither(bencher: Bencher, options: Options) {
     bencher.bench_local(|| dither(rgba, *w, *h, &options));
 }
 
-#[divan::bench(args = [
+const KERNELS: [Kernel; 5] = [
     Kernel::Atkinson,
     Kernel::FloydSteinberg,
     Kernel::JarvisJudiceNinke,
     Kernel::Stucki,
     Kernel::SierraLite,
-])]
+];
+
+#[divan::bench(args = KERNELS)]
 fn dither_diffusion(bencher: Bencher, kernel: Kernel) {
     let algorithm = Algorithm::Diffusion(Diffusion {
         kernel,
@@ -42,6 +44,24 @@ fn dither_diffusion(bencher: Bencher, kernel: Kernel) {
     bench_dither(
         bencher,
         Options {
+            algorithm,
+            ..Options::default()
+        },
+    );
+}
+
+/// Four colors so the nearest color search costs what a real palette does.
+#[divan::bench(args = KERNELS)]
+fn dither_diffusion_color(bencher: Bencher, kernel: Kernel) {
+    let algorithm = Algorithm::Diffusion(Diffusion {
+        kernel,
+        ..Diffusion::default()
+    });
+    bench_dither(
+        bencher,
+        Options {
+            mode: Mode::Color,
+            palette: make_palette(&["#172438", "#c45238", "#f3e8c8", "#6a8f6b"]).unwrap(),
             algorithm,
             ..Options::default()
         },

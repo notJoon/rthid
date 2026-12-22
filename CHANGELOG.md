@@ -9,6 +9,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - The minimap shows at every zoom in glyph previews, including Fit. Original at Fit keeps the full preview for native terminal graphics; use `--graphics off` to see the minimap there ([#49]).
 - `--minimap-size WIDTHxHEIGHT` sets the largest minimap image in cells, excluding the border (at least 3x3) ([#49]).
+- Browser version at <https://notjoon.github.io/rthid/>: open or drop an image and dither it with the same engine, compiled to WebAssembly and run in a Web Worker so the page stays responsive ([#123]).
+
+### Changed
+
+- Error diffusion is faster with unchanged output: Color mode with a four color palette takes 25 to 50% less time depending on the kernel (most with Jarvis and Stucki), and Tone mode 15 to 30% less.
+- Tone mode no longer builds unused color channels, so Noise and Bayer with more than two colors take about 25% less time and large images use less memory.
 
 ### Fixed
 
@@ -235,3 +241,4 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 [#13]: https://github.com/notJoon/rthid/pull/13
 [#49]: https://github.com/notJoon/rthid/issues/49
 [#50]: https://github.com/notJoon/rthid/issues/50
+[#123]: https://github.com/notJoon/rthid/pull/123

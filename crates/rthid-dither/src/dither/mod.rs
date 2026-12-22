@@ -17,16 +17,18 @@
 //! pixels not yet visited, so the result depends on visiting order. Bayer and
 //! Noise share another path that only reads a threshold per position and never
 //! changes neighbors. Both paths share preprocessing and the palette selection
-//! rule.
+//! rule. Each receives either one luma buffer and its level count, or three RGB
+//! buffers and their normalized palette.
 //!
 //! # Data flow
 //!
-//! A [`dither`] call validates the input and numeric options, returns all zeros
-//! for a single color palette, normalizes palette colors when Color mode needs
-//! them, converts RGB to `f32` channel buffers with [`Tone`] applied, collapses
-//! them to luma for Tone mode, then runs the selected path. The result is one
-//! palette index per pixel in row major order. Two-level Bayer with default tone
-//! compares byte luma directly against equivalent cutoffs.
+//! A [`dither`] call validates the input and numeric options and returns all
+//! zeros for a single color palette. Bayer in Tone mode with two colors and
+//! default tone then compares byte luma directly against equivalent cutoffs.
+//! Otherwise Tone mode builds luma from adjusted `f32` channel values, storing
+//! whole channels only for sharpening. Color mode builds all three adjusted
+//! channels and normalizes the palette. The result is one palette index per
+//! pixel in row major order.
 //!
 //! Inputs are borrowed and never mutated. Diffusion only changes buffers owned by
 //! the call, so comparing algorithms on the same input leaves no error behind.
@@ -110,6 +112,23 @@ pub enum Mode {
     /// Ties keep the earlier palette index. The distance is a fixed weighted RGB
     /// metric, with no Lab distance or color management.
     Color,
+}
+
+// Prepared channels for one quantization mode. Owned so diffusion can update
+// them in place.
+enum QuantizeInput {
+    Tone {
+        // Rec. 601 luma per pixel in 0..=1 after tone adjustment.
+        luma: Vec<f32>,
+        // Palette length minus 1, at least 1 because one color returns early.
+        levels: f64,
+    },
+    Color {
+        // Tone adjusted R, G and B in 0..=1.
+        rgb: [Vec<f32>; 3],
+        // Palette colors scaled to 0..=1, in palette order so a match is the output index.
+        colors: Vec<[f64; 3]>,
+    },
 }
 
 /// How pixels become palette indices. Defaults to `Diffusion::default()`.
@@ -248,29 +267,43 @@ pub fn make_palette(hexes: &[&str]) -> Result<Vec<PaletteColor>, PaletteError> {
     Ok(palette)
 }
 
-fn to_channels(rgba: &[u8], w: usize, h: usize, tone: &Tone) -> [Vec<f32>; 3] {
-    let n = rgba.len() / 4;
-    let mut channels = [vec![0.0; n], vec![0.0; n], vec![0.0; n]];
+fn normalized_byte(byte: u8) -> f32 {
+    (f64::from(byte) / 255.0) as f32
+}
+
+fn tone_adjustment(tone: &Tone) -> impl Fn(f32) -> f32 {
     let cf = 1.0 + tone.contrast;
     let span = (tone.white - tone.black).max(0.02);
     let g = 1.0 / tone.gamma;
-    let adjust = |value: f32| {
+    move |value: f32| {
         let v = ((f64::from(value) - 0.5) * cf + 0.5 + tone.brightness).clamp(0.0, 1.0);
         ((v.powf(g) - tone.black) / span).clamp(0.0, 1.0) as f32
-    };
-    if tone.sharpen <= 0.0 && n >= 256 {
-        let table: [f32; 256] = std::array::from_fn(|byte| adjust((byte as f64 / 255.0) as f32));
-        for (c, channel) in channels.iter_mut().enumerate() {
-            for (value, pixel) in channel.iter_mut().zip(rgba.as_chunks::<4>().0) {
-                *value = table[usize::from(pixel[c])];
-            }
-        }
-        return channels;
     }
-    for (c, channel) in channels.iter_mut().enumerate() {
-        for (value, pixel) in channel.iter_mut().zip(rgba.as_chunks::<4>().0) {
-            *value = (f64::from(pixel[c]) / 255.0) as f32;
-        }
+}
+
+fn tone_table(adjust: impl Fn(f32) -> f32) -> [f32; 256] {
+    std::array::from_fn(|byte| adjust(normalized_byte(byte as u8)))
+}
+
+fn to_channels(rgba: &[u8], w: usize, h: usize, tone: &Tone) -> [Vec<f32>; 3] {
+    let pixels = rgba.as_chunks::<4>().0;
+    let adjust = tone_adjustment(tone);
+    if tone.sharpen <= 0.0 && pixels.len() >= 256 {
+        let table = tone_table(adjust);
+        return std::array::from_fn(|c| {
+            pixels
+                .iter()
+                .map(|pixel| table[usize::from(pixel[c])])
+                .collect()
+        });
+    }
+    let mut channels: [Vec<f32>; 3] = std::array::from_fn(|c| {
+        pixels
+            .iter()
+            .map(|pixel| normalized_byte(pixel[c]))
+            .collect()
+    });
+    for channel in &mut channels {
         if tone.sharpen > 0.0 {
             let blurred = box_blur3(channel, w, h);
             for (value, blur) in channel.iter_mut().zip(blurred) {
@@ -283,6 +316,31 @@ fn to_channels(rgba: &[u8], w: usize, h: usize, tone: &Tone) -> [Vec<f32>; 3] {
         }
     }
     channels
+}
+
+fn to_luma(rgba: &[u8], w: usize, h: usize, tone: &Tone) -> Vec<f32> {
+    if tone.sharpen > 0.0 {
+        let [mut red, green, blue] = to_channels(rgba, w, h, tone);
+        for ((r, &g), &b) in red.iter_mut().zip(&green).zip(&blue) {
+            *r = luma([*r, g, b].map(f64::from)) as f32;
+        }
+        return red;
+    }
+
+    let pixels = rgba.as_chunks::<4>().0;
+    let adjust = tone_adjustment(tone);
+    if pixels.len() >= 256 {
+        let table = tone_table(adjust);
+        return adjusted_luma(pixels, |byte| table[usize::from(byte)]);
+    }
+    adjusted_luma(pixels, |byte| adjust(normalized_byte(byte)))
+}
+
+fn adjusted_luma(pixels: &[[u8; 4]], adjust: impl Fn(u8) -> f32) -> Vec<f32> {
+    pixels
+        .iter()
+        .map(|&[r, g, b, _]| luma([r, g, b].map(&adjust).map(f64::from)) as f32)
+        .collect()
 }
 
 fn box_blur3(channel: &[f32], w: usize, h: usize) -> Vec<f32> {
@@ -416,52 +474,27 @@ pub fn dither(rgba: &[u8], w: usize, h: usize, options: &Options) -> Vec<u8> {
     {
         return threshold::bayer::binary_tone(rgba, w, size);
     }
-    // Normalized palette for Color mode, built once per call. Tone mode never
-    // reads palette colors.
-    let colors: Vec<_> = match options.mode {
-        Mode::Tone => Vec::new(),
-        Mode::Color => palette
-            .iter()
-            .map(|color| color.rgb.map(|value| f64::from(value) / 255.0))
-            .collect(),
+    let input = match options.mode {
+        Mode::Tone => QuantizeInput::Tone {
+            luma: to_luma(rgba, w, h, &options.tone),
+            levels: (palette.len() - 1) as f64,
+        },
+        Mode::Color => QuantizeInput::Color {
+            rgb: to_channels(rgba, w, h, &options.tone),
+            colors: palette
+                .iter()
+                .map(|color| color.rgb.map(|v| f64::from(v) / 255.0))
+                .collect(),
+        },
     };
-    let mut channels = to_channels(rgba, w, h, &options.tone);
-    let levels = (palette.len() - 1) as f64;
-    // Tone mode quantizes luminance alone.
-    let work = match options.mode {
-        Mode::Tone => {
-            // Luminance replaces the red buffer, rounded to f32 like every stored value.
-            let [red, green, blue] = &mut channels;
-            for ((r, g), b) in red.iter_mut().zip(green).zip(blue) {
-                *r = luma([*r, *g, *b].map(f64::from)) as f32;
-            }
-            &mut channels[..1]
-        }
-        Mode::Color => &mut channels[..],
-    };
-    // Diffusion mutates `work` in place, while thresholds only read it.
     match options.algorithm {
-        Algorithm::Diffusion(d) => {
-            diffusion::diffuse(work, w, h, options.mode, levels, &colors, &d)
+        Algorithm::Diffusion(d) => diffusion::diffuse(input, w, h, &d),
+        Algorithm::Bayer(size) => {
+            threshold::threshold(input, w, h, threshold::bayer::threshold(size))
         }
-        Algorithm::Bayer(size) => threshold::threshold(
-            work,
-            w,
-            h,
-            options.mode,
-            levels,
-            &colors,
-            threshold::bayer::threshold(size),
-        ),
-        Algorithm::Noise { seed } => threshold::threshold(
-            work,
-            w,
-            h,
-            options.mode,
-            levels,
-            &colors,
-            threshold::noise::threshold(seed, w),
-        ),
+        Algorithm::Noise { seed } => {
+            threshold::threshold(input, w, h, threshold::noise::threshold(seed, w))
+        }
     }
 }
 
@@ -811,6 +844,32 @@ mod tests {
         for (i, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
             let single = to_channels(pixel, 1, 1, &tone);
             assert_eq!(channels.each_ref().map(|c| c[i]), single.map(|c| c[0]));
+        }
+    }
+
+    #[test]
+    fn luma_matches_collapsed_channels() {
+        let pixels: Vec<_> = (0..=255u8)
+            .flat_map(|c| [c, c.reverse_bits(), c.wrapping_add(73), 255])
+            .collect();
+        for (w, h, sharpen) in [(256, 1, 0.0), (128, 1, 0.0), (16, 16, 0.8)] {
+            let tone = Tone {
+                brightness: -0.07,
+                contrast: 0.12,
+                gamma: 1.8,
+                black: 0.03,
+                white: 0.94,
+                sharpen,
+            };
+            for rgba in pixels.chunks_exact(w * h * 4) {
+                let channels = to_channels(rgba, w, h, &tone);
+                let values = to_luma(rgba, w, h, &tone);
+                assert_eq!(values.len(), w * h);
+                for (i, value) in values.iter().enumerate() {
+                    let rgb = channels.each_ref().map(|c| f64::from(c[i]));
+                    assert_eq!(value.to_bits(), (luma(rgb) as f32).to_bits());
+                }
+            }
         }
     }
 
