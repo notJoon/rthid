@@ -110,22 +110,27 @@ enum PreviewKey {
 
 impl App {
     /// Ends a gesture and clears its notice when a field takes a key.
-    pub(crate) fn finish_text_key(&mut self) {
+    pub(crate) fn finish_text_key(&mut self) -> bool {
         self.pointer
             .end_active(&mut self.document, &mut self.layers);
         self.notice = None;
+        true
     }
 
     /// Ends the gesture or help overlay and opens a dropped image outside dialogs.
-    pub fn finish_paste(&mut self, text: &str) {
-        self.pointer
+    pub fn finish_paste(&mut self, text: &str) -> bool {
+        let stroke = self.pointer.has_stroke();
+        let reordered = self
+            .pointer
             .end_active(&mut self.document, &mut self.layers);
-        self.keys = None;
+        let closed = self.keys.take().is_some();
         if self.modal.is_none()
             && let Some(path) = rthid_io::paste::dropped_path(text)
         {
             self.request_open(path, None);
+            return true;
         }
+        stroke || reordered || closed || self.modal.is_some()
     }
 
     pub(super) fn apply_step(&mut self, mut step: Step) {
@@ -156,48 +161,51 @@ impl App {
         key: Key,
         geometry: &PreviewGeometry,
         help_scroll_max: u16,
-    ) {
-        self.pointer
+    ) -> bool {
+        let stroke = self.pointer.has_stroke();
+        let reordered = self
+            .pointer
             .end_active(&mut self.document, &mut self.layers);
         if key.kind == KeyKind::Release {
-            return;
+            return stroke || reordered;
         }
         if key.modifiers.control && key.code == KeyCode::Char('c') {
             self.quit = true;
-            return;
+            return true;
         }
-        self.notice = None;
+        let cleared = self.notice.take().is_some();
+        let changed = cleared || stroke || reordered;
         if let Some(keys) = &mut self.keys {
             if !keys.handle_key(key, help_scroll_max) {
                 self.keys = None;
             }
-            return;
+            return true;
         }
         if key.modifiers == Modifiers::CONTROL && key.code == KeyCode::Char('s') {
             if self.modal.is_none() {
                 self.request_session_save();
             }
-            return;
+            return true;
         }
         if key.modifiers == Modifiers::CONTROL && matches!(key.code, KeyCode::Char('z' | 'y')) {
             if self.modal.is_none() {
                 self.layer_history(key.code == KeyCode::Char('y'));
             }
-            return;
+            return true;
         }
         if key.modifiers.control || key.modifiers.alt {
-            return;
+            return changed;
         }
         if let Some(mut modal) = self.modal.take() {
             let step = modal.handle_key(key, self.modal_ctx());
             self.modal = Some(modal);
             self.apply_step(step);
-            return;
+            return true;
         }
         if key.code == KeyCode::Char('?') {
             self.keys = Some(KeyOverlay::default());
             self.pointer.clear_preview();
-            return;
+            return true;
         }
         if matches!(key.code, KeyCode::Char('o' | 'E')) {
             let start = self.picker_start_dir();
@@ -209,7 +217,7 @@ impl App {
                     .map(std::path::Path::to_path_buf)
                 else {
                     self.set_notice("open an image to export".into());
-                    return;
+                    return true;
                 };
                 let generation = self.outbox.next_token();
                 self.show_modal(Modal::export_file(
@@ -222,46 +230,46 @@ impl App {
                 self.open_dialog(start.clone());
             }
             self.request_list(start);
-            return;
+            return true;
         }
         if key.code == KeyCode::Char('P') {
             self.show_modal(Modal::presets(&self.settings, &self.library.palettes));
-            return;
+            return true;
         }
         if key.code == KeyCode::Char('T') {
             self.show_modal(Modal::templates());
-            return;
+            return true;
         }
         if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
             self.focus = self.focus.cycle(key.code == KeyCode::BackTab);
-            return;
+            return true;
         }
         if key.code == KeyCode::Char('b') {
             if self.source_path().is_some() {
                 self.brush.active = !self.brush.active;
                 self.pointer.clear_preview();
             }
-            return;
+            return true;
         }
         if key.code == KeyCode::Char('B') {
             if self.source_path().is_some() {
                 BrushRow::Mode.adjust(&mut self.brush.controls, 1);
             }
-            return;
+            return true;
         }
         if self.handle_layer_key(key.code) {
-            return;
+            return true;
         }
         let preview_key = self.preview_key(key.code, geometry);
         if self.source_path().is_none() && preview_key.is_some() {
-            return;
+            return true;
         }
         // Esc leaves preview focus. Only q or Ctrl+C exits.
         if key.code == KeyCode::Esc {
             if self.focus == Focus::Preview {
                 self.focus = Focus::Parameters;
             }
-            return;
+            return true;
         }
         if let Some(preview_key) = preview_key {
             match preview_key {
@@ -278,15 +286,15 @@ impl App {
                 }
                 PreviewKey::Pan(dx, dy) => self.view.viewport.pan(dx, dy, geometry),
             }
-            return;
+            return true;
         }
         if self.focus == Focus::Brush && self.brush.handle_key(key) {
-            return;
+            return true;
         }
         if self.focus == Focus::Layers
             && self.layers.handle_key(key, self.document.layers().len()) != Outcome::Ignored
         {
-            return;
+            return true;
         }
         if self.focus == Focus::Parameters {
             match self.handle_panel_key(key) {
@@ -295,7 +303,7 @@ impl App {
                     let setting = Setting::ALL[i];
                     if let Some(modal) = Modal::dropdown(setting, &self.settings) {
                         self.show_modal(modal);
-                        return;
+                        return true;
                     }
                     // Enter picks a new seed on an active Seed row. The clock is read only
                     // here, Settings decides the seed and the engine stays deterministic.
@@ -304,9 +312,9 @@ impl App {
                         .unwrap_or_default()
                         .as_nanos() as u64;
                     self.apply_setting(setting, self.settings.reseeded(setting, entropy));
-                    return;
+                    return true;
                 }
-                Outcome::Consumed | Outcome::Cancel => return,
+                Outcome::Consumed | Outcome::Cancel => return true,
             }
         }
         match key.code {
@@ -327,7 +335,7 @@ impl App {
             KeyCode::Char('R') => self.edit_settings(|s| s.rotation = s.rotation.ccw()),
             KeyCode::Char('d') if self.focus == Focus::Parameters => {
                 let Some(setting) = self.selected_setting() else {
-                    return;
+                    return true;
                 };
                 let next = self.settings.with_default(setting, &self.library.palettes);
                 self.set_settings_or_notice(next, self.view.mode);
@@ -338,8 +346,9 @@ impl App {
             KeyCode::Right | KeyCode::Char('l') if self.focus == Focus::Parameters => {
                 self.adjust(1)
             }
-            _ => {}
+            _ => return changed,
         }
+        true
     }
 
     fn handle_panel_key(&mut self, key: Key) -> Outcome<usize> {

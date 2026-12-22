@@ -474,7 +474,16 @@ pub struct IO {
     next_id: u64,
 }
 
+struct WakeOnExit(Arc<dyn Fn() + Send + Sync>);
+
+impl Drop for WakeOnExit {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
 struct Worker {
+    wake: Arc<dyn Fn() + Send + Sync>,
     jobs: Arc<Queue>,
     results: Receiver<Done>,
     local: VecDeque<Done>,
@@ -502,8 +511,21 @@ impl IO {
     /// # Errors
     /// Returns an error if either worker thread cannot be started.
     pub fn new(home: Option<PathBuf>) -> io::Result<Self> {
-        let mut general = Worker::new(home)?;
-        match Worker::new(None) {
+        Self::with_wakeup(home, || {})
+    }
+
+    /// Calls `wake` when results can be polled, including after a worker exits.
+    /// The callback must return promptly on either worker or the submitting thread.
+    ///
+    /// # Errors
+    /// Returns an error if either worker thread cannot be started.
+    pub fn with_wakeup(
+        home: Option<PathBuf>,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
+        let mut general = Worker::new(home, Arc::clone(&wake))?;
+        match Worker::new(None, wake) {
             Ok(export) => Ok(Self {
                 general,
                 export,
@@ -589,7 +611,7 @@ impl IO {
 }
 
 impl Worker {
-    fn new(home: Option<PathBuf>) -> io::Result<Self> {
+    fn new(home: Option<PathBuf>, wake: Arc<dyn Fn() + Send + Sync>) -> io::Result<Self> {
         let jobs = Arc::new(Queue {
             queued: Mutex::new(Queued {
                 slots: [None, None, None, None, None, None],
@@ -604,13 +626,17 @@ impl Worker {
         let abandoned = Arc::new(AtomicBool::new(false));
         let abandon = Arc::clone(&abandoned);
         let (alive, exited) = mpsc::channel();
+        let worker_wake = Arc::clone(&wake);
         let thread = thread::Builder::new()
             .name(WORKER_NAME.into())
             .spawn(move || {
+                // Disconnect both channels before waking the frontend on exit.
+                let on_exit = WakeOnExit(worker_wake);
                 let _alive: Sender<()> = alive;
-                run(queued, finished, home, stop, abandon)
+                run(queued, finished, home, stop, abandon, &*on_exit.0)
             })?;
         Ok(Self {
+            wake,
             jobs,
             results,
             local: VecDeque::new(),
@@ -634,11 +660,11 @@ impl Worker {
             path: path.clone(),
             submitted: Instant::now(),
         };
-        let stopped = self
-            .thread
-            .as_ref()
-            .is_none_or(JoinHandle::is_finished)
-            .then(|| pending.fail(kind, Cause::Stopped));
+        let stopped = matches!(
+            self.exited.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ) || self.thread.as_ref().is_none_or(JoinHandle::is_finished);
+        let stopped = stopped.then(|| pending.fail(kind, Cause::Stopped));
         if matches!(kind, Kind::Export | Kind::Save) {
             if let Some(slot) = self
                 .by_path_pending
@@ -654,6 +680,7 @@ impl Worker {
         }
         if let Some(stopped) = stopped {
             self.local.push_back(stopped);
+            (self.wake)();
         } else {
             let mut queued = self.jobs.queued.lock().unwrap();
             if matches!(kind, Kind::Export | Kind::Save) {
@@ -808,6 +835,7 @@ fn run(
     home: Option<PathBuf>,
     stop: Arc<AtomicBool>,
     abandoned: Arc<AtomicBool>,
+    wake: &dyn Fn(),
 ) {
     loop {
         let (id, tag, job) = {
@@ -862,6 +890,7 @@ fn run(
         if finished.send(outcome).is_err() {
             break;
         }
+        wake();
     }
 }
 
@@ -959,6 +988,24 @@ mod tests {
             path,
             overwrite: true,
             write: Box::new(move |file| file.write_all(&[u8::from(white)])),
+        }
+    }
+
+    #[test]
+    fn both_workers_wake_after_publishing_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let (wake, wakes) = mpsc::channel();
+        let mut worker = IO::with_wakeup(None, move || {
+            let _ = wake.send(());
+        })
+        .unwrap();
+        for (tag, job) in [
+            (1, Job::List(dir.path().into())),
+            (2, export(dir.path().join("out"), true)),
+        ] {
+            worker.submit(job, tag);
+            wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(worker.poll().unwrap().tag, tag);
         }
     }
 
@@ -1564,8 +1611,11 @@ mod tests {
         worker.general.join_until(Instant::now() + SHUTDOWN_WAIT);
         let (finished, results) = mpsc::channel();
         let (release, paused) = mpsc::channel();
+        let (alive, exited) = mpsc::channel();
+        worker.general.exited = exited;
         worker.general.results = results;
         worker.general.thread = Some(thread::spawn(move || {
+            let _alive = alive;
             let _finished = finished;
             paused.recv_timeout(Duration::from_secs(5)).unwrap();
             panic!("worker failed outside a job");
@@ -1608,8 +1658,11 @@ mod tests {
         worker.export.join_until(Instant::now() + SHUTDOWN_WAIT);
         let (finished, results) = mpsc::channel();
         let (release, paused) = mpsc::channel();
+        let (alive, exited) = mpsc::channel();
+        worker.export.exited = exited;
         worker.export.results = results;
         worker.export.thread = Some(thread::spawn(move || {
+            let _alive = alive;
             let _finished = finished;
             paused.recv_timeout(Duration::from_secs(5)).unwrap();
             panic!("export worker failed outside a job");

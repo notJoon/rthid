@@ -1,6 +1,20 @@
 use super::*;
 
 #[test]
+fn ignored_input_only_redraws_when_it_clears_visible_state() {
+    let mut app = App::empty();
+    let geometry = app.geometry(test_layout().preview);
+    let ignored = key(KeyCode::Other);
+    assert!(!app.handle_key_with_limit(ignored, &geometry, 0));
+    app.set_notice("notice".into());
+    assert!(app.handle_key_with_limit(ignored, &geometry, 0));
+    assert!(app.notice().is_none());
+    assert!(!app.finish_paste("plain text"));
+    assert!(app.handle_key_with_limit(key(KeyCode::Char('?')), &geometry, 0));
+    assert!(app.finish_paste("plain text"));
+}
+
+#[test]
 fn tab_cycles_focus_forward() {
     let mut app = App::empty();
     assert_eq!(app.focus, Focus::Parameters);

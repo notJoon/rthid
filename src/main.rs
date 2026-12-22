@@ -66,7 +66,7 @@ use std::{
     fs::File,
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
 
@@ -356,7 +356,11 @@ fn run() -> io::Result<()> {
     }
     apply_mass_flags(&mut app, mass_tones, mass_invert);
     app.record_saved();
-    let mut io = IO::new(std::env::var_os("HOME").map(PathBuf::from))?;
+    let (events, inbox) = mpsc::channel();
+    let wake = events.clone();
+    let mut io = IO::with_wakeup(std::env::var_os("HOME").map(PathBuf::from), move || {
+        let _ = wake.send(Wake::Io);
+    })?;
     let worker_panic = Arc::new(Mutex::new(None::<String>));
     #[allow(clippy::needless_update, reason = "Keep future input modes disabled.")]
     let options = SessionOptions {
@@ -395,6 +399,7 @@ fn run() -> io::Result<()> {
             debug_log.as_mut(),
             config_path.as_deref(),
             &mut io,
+            (inbox, terminal_input(events)?),
         )
     });
     app.finish();
@@ -448,6 +453,33 @@ fn save_on_quit(
     Ok(())
 }
 
+enum Wake {
+    Io,
+    Input(io::Result<Vec<event::Event>>),
+}
+
+// One requested batch at a time keeps the reader idle after a quit key.
+fn terminal_input(events: mpsc::Sender<Wake>) -> io::Result<mpsc::Sender<()>> {
+    let (request, requests) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("terminal input".into())
+        .spawn(move || {
+            while requests.recv().is_ok() {
+                let batch = (|| {
+                    let mut batch = vec![event::read()?];
+                    while event::poll(Duration::ZERO)? {
+                        batch.push(event::read()?);
+                    }
+                    Ok(batch)
+                })();
+                if events.send(Wake::Input(batch)).is_err() {
+                    break;
+                }
+            }
+        })?;
+    Ok(request)
+}
+
 // Syncs and draws when something changed, then waits for input and applies
 // every queued event before the next draw. Runs until the app requests quit.
 fn event_loop(
@@ -457,7 +489,9 @@ fn event_loop(
     mut debug_log: Option<&mut File>,
     config_path: Option<&Path>,
     io: &mut IO,
+    (events, input): (mpsc::Receiver<Wake>, mpsc::Sender<()>),
 ) -> io::Result<()> {
+    let mut reading = false;
     let mut layout = ui::layout(terminal.size()?, app.document.layers().len());
     let mut redraw = true;
     while !app.quit {
@@ -466,7 +500,7 @@ fn event_loop(
             redraw |= app.complete(done);
         }
         // Life generations redraw without a minimap log record each.
-        let ticked = app.preview.life.tick(Instant::now());
+        let ticked = app.tick(Instant::now(), config_path);
         if redraw || ticked {
             layout = ui::layout(layout.screen, app.document.layers().len());
             let started = Instant::now();
@@ -494,58 +528,42 @@ fn event_loop(
             io.submit(job, tag);
         }
         redraw = false;
-        // TODO: The 30 ms tick only polls for worker results. Have the worker wake the event loop
-        //       when a job finishes instead.
-        let timeout = [
-            app.library
-                .retry_at()
-                .map(|deadline| deadline.saturating_duration_since(Instant::now())),
-            io.busy().then_some(Duration::from_millis(30)),
-            app.preview
-                .life
-                .deadline()
-                .map(|deadline| deadline.saturating_duration_since(Instant::now())),
-        ]
-        .into_iter()
-        .flatten()
-        .min();
-        if timeout.map_or(Ok(true), event::poll)? {
-            // Drain queued input so held-down repeats cost one re-dither, not one each.
-            loop {
-                let event = event::read()?;
+        if !reading {
+            input.send(()).map_err(io::Error::other)?;
+            reading = true;
+        }
+        let wake = if let Some(deadline) = app.next_deadline() {
+            match events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(wake) => wake,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(error) => return Err(io::Error::other(error)),
+            }
+        } else {
+            events.recv().map_err(io::Error::other)?
+        };
+        if let Wake::Input(batch) = wake {
+            reading = false;
+            for event in batch? {
                 if let Some(log) = &mut debug_log {
                     writeln!(log, "event {event:?}")?;
                 }
-                let event = ui::terminal::from_event(event);
-                redraw |= !matches!(event, Some(input::Input::Pointer(_)));
-                match event {
+                redraw |= match ui::terminal::from_event(event) {
                     Some(input::Input::Key(key)) => {
                         let geometry = app.geometry(renderer.preview_surface(app, layout.preview));
-                        renderer.handle_key(app, key, &geometry);
+                        renderer.handle_key(app, key, &geometry)
                     }
                     Some(input::Input::Pointer(mouse)) => {
                         let geometry = app.geometry(renderer.preview_surface(app, layout.preview));
-                        redraw |= renderer.pointer(app, mouse, &geometry, &layout);
+                        renderer.pointer(app, mouse, &geometry, &layout)
                     }
                     Some(input::Input::Paste(text)) => renderer.paste(app, &text),
                     Some(input::Input::Resize(width, height)) => {
-                        app.end_layer_drag();
-                        app.end_stroke();
                         layout = ui::layout(Size::new(width, height), app.document.layers().len());
-                        app.clamp_viewport(renderer.preview_surface(app, layout.preview));
+                        app.surface_changed(renderer.preview_surface(app, layout.preview))
                     }
-                    None => {}
-                }
-                if !event::poll(Duration::ZERO)? {
-                    break;
-                }
+                    None => true,
+                };
             }
-        }
-        // Quitting saves synchronously instead, so no job is left behind.
-        if !app.quit
-            && let Some(path) = config_path
-        {
-            app.queue_save(path, Instant::now());
         }
     }
     Ok(())

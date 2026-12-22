@@ -280,6 +280,23 @@ impl App {
         changed
     }
 
+    /// Next wakeup for a save retry or a visible Life generation.
+    pub fn next_deadline(&self) -> Option<Instant> {
+        self.library
+            .retry_at()
+            .into_iter()
+            .chain(self.preview.life.deadline())
+            .min()
+    }
+
+    /// Queues due saves and reports whether a Life generation needs a redraw.
+    pub fn tick(&mut self, now: Instant, config_path: Option<&Path>) -> bool {
+        if let Some(path) = config_path {
+            self.queue_save(path, now);
+        }
+        self.preview.life.tick(now)
+    }
+
     /// Queues a save when edits arrived or the retry deadline passed.
     pub fn queue_save(&mut self, path: &Path, now: Instant) {
         let token = self.outbox.next_token();

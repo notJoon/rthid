@@ -180,7 +180,6 @@ impl PointerState {
         }
     }
 
-    #[cfg(test)]
     pub(super) fn has_stroke(&self) -> bool {
         matches!(self.gesture, Some(Gesture::Stroke(_)))
     }
@@ -197,15 +196,8 @@ impl App {
         self.pointer.is_dragging_preview()
     }
 
-    /// Ends a layer reorder when an unrelated terminal event arrives.
-    ///
-    /// Returns whether the drag moved a layer, which needs a redraw before the
-    /// panel accepts clicks again.
-    pub(crate) fn end_layer_drag(&mut self) -> bool {
-        self.pointer.end_layer_drag(&mut self.layers)
-    }
-
     /// Ends the current exposure stroke before unrelated input changes its context.
+    #[cfg(test)]
     pub(crate) fn end_stroke(&mut self) {
         self.pointer.end_stroke(&mut self.document);
     }

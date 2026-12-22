@@ -919,11 +919,11 @@ impl Renderer {
     }
 
     /// Applies a paste to the current editor before handling a dropped image.
-    pub(crate) fn paste(&mut self, app: &mut App, text: &str) {
+    pub(crate) fn paste(&mut self, app: &mut App, text: &str) -> bool {
         if let Some(modal) = &mut app.modal {
             self.fields.paste(modal, text);
         }
-        app.finish_paste(text);
+        app.finish_paste(text)
     }
     /// Dispatches a key to the active field and its enclosing dialog.
     pub(crate) fn handle_key(
@@ -931,20 +931,20 @@ impl Renderer {
         app: &mut App,
         key: crate::input::Key,
         geometry: &viewport::PreviewGeometry,
-    ) {
+    ) -> bool {
         if app.keys.is_none()
             && let Some(modal) = &mut app.modal
             && self.fields.key(modal, key)
         {
-            app.finish_text_key();
-            return;
+            return app.finish_text_key();
         }
         let max = app
             .keys
             .as_ref()
             .map_or(0, |_| key_help_scroll_max(app, geometry.area.height));
-        app.handle_key_with_limit(key, geometry, max);
+        let redraw = app.handle_key_with_limit(key, geometry, max);
         self.fields.sync(app.modal.as_ref());
+        redraw
     }
 }
 
@@ -1553,6 +1553,8 @@ mod tests {
         let (seeded, .., running) = draw_snapshot(&mut app, &mut terminal, &mut renderer);
         assert!(running);
         assert_eq!(seeded, dither);
+        let deadline = app.next_deadline().unwrap();
+        assert!(app.tick(deadline, None));
 
         let space = key(KeyCode::Char(' '));
         app.handle_key(space, &geometry);
@@ -1560,6 +1562,7 @@ mod tests {
         app.handle_key(space, &geometry);
         app.sync(preview);
         assert!(app.preview.life.board().is_none());
+        assert!(app.next_deadline().is_none());
     }
 
     #[test]

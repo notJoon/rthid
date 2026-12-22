@@ -144,6 +144,14 @@ impl App {
         geometry_with_minimap(&self.view.viewport, self.grid_size(), surface.into())
     }
 
+    /// Ends editing gestures and requests a repaint for the new surface.
+    pub fn surface_changed(&mut self, surface: impl Into<Surface>) -> bool {
+        self.pointer
+            .end_active(&mut self.document, &mut self.layers);
+        self.clamp_viewport(surface);
+        true
+    }
+
     /// Keeps the viewport within the current grid and preview area.
     pub fn clamp_viewport(&mut self, surface: impl Into<Surface>) {
         let surface = surface.into();
