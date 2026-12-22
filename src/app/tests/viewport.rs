@@ -253,7 +253,7 @@ fn mouse_centers_pans_and_scrolls_without_focus_or_redithering() {
     let layout = test_layout();
     let mouse = |app: &mut App, kind, column, row| {
         let version = versions(app);
-        app.handle_mouse(mouse_event(kind, column, row), &app.geometry(area), &layout);
+        app.mouse_at(kind, column, row, &app.geometry(area), layout.screen);
         app.refresh(false);
         assert_eq!(versions(app), version);
         assert!(app.focus != Focus::Preview);
@@ -527,7 +527,7 @@ fn mouse_drag_and_scroll_follow_zoom_without_focus() {
             (MouseEventKind::Drag(MouseButton::Left), 9, 9),
             (MouseEventKind::Drag(MouseButton::Left), 7, 8),
         ] {
-            app.handle_mouse(mouse_event(kind, column, row), &app.geometry(area), &layout);
+            app.mouse_at(kind, column, row, &app.geometry(area), layout.screen);
         }
         assert_eq!(
             (app.view.viewport.x, app.view.viewport.y),
@@ -535,7 +535,7 @@ fn mouse_drag_and_scroll_follow_zoom_without_focus() {
             "{zoom:?}"
         );
         for kind in [MouseEventKind::ScrollRight, MouseEventKind::ScrollDown] {
-            app.handle_mouse(mouse_event(kind, 7, 8), &app.geometry(area), &layout);
+            app.mouse_at(kind, 7, 8, &app.geometry(area), layout.screen);
         }
         assert_eq!(
             (app.view.viewport.x, app.view.viewport.y),

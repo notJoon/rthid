@@ -6,7 +6,6 @@ use super::{
 use crate::{
     Format,
     brush::Brush,
-    cells::Pixels,
     document::ExposureMap,
     modal::{Next, PATH_MAX_CHARS, Step},
     session::Session,
@@ -14,7 +13,8 @@ use crate::{
     store::Change,
     test_support::{click, drag, key, release, test_layout as standard_layout},
     ui::Layout,
-    viewport::{Viewport, Zoom},
+    view::Pixels,
+    viewport::{PreviewGeometry, Viewport, Zoom},
 };
 use ratatui::{
     crossterm::event::{
@@ -37,6 +37,27 @@ mod notices;
 mod session;
 mod settings;
 mod viewport;
+
+impl App {
+    /// Sends a key with the scroll limit used by the terminal.
+    pub(crate) fn handle_key(&mut self, key: KeyEvent, geometry: &PreviewGeometry) {
+        crate::ui::handle_key(self, key, geometry);
+    }
+
+    /// Sends a mouse event at a cell using the supplied preview geometry.
+    pub(crate) fn mouse_at(
+        &mut self,
+        kind: MouseEventKind,
+        column: u16,
+        row: u16,
+        geometry: &PreviewGeometry,
+        screen: Rect,
+    ) -> bool {
+        let layout = crate::ui::layout(screen, self.document.layers().len());
+        let region = layout.region_at((column, row).into(), geometry);
+        self.handle_mouse(mouse_event(kind, column, row), geometry, region)
+    }
+}
 
 fn business_app(source: RgbaImage, preview_png: Option<PathBuf>) -> App {
     let mut app = App::new(None, preview_png, None, None, Loaded::default());

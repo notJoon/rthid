@@ -278,12 +278,7 @@ pub(crate) fn screen_dots(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        app::App,
-        cells::{self, View},
-        settings::Settings,
-        viewport::Zoom,
-    };
+    use crate::{app::App, cells, settings::Settings, view::View, viewport::Zoom};
     use ratatui::{buffer::Buffer, layout::Rect};
 
     #[test]

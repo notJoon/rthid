@@ -11,6 +11,36 @@ use crate::{
 use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use rthid_widgets::{ListPicker, Outcome};
 
+/// Part of the editor under the pointer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Region {
+    /// Preview surface outside the minimap.
+    Preview,
+    /// Image inside the minimap frame.
+    Minimap,
+    /// Minimap frame surrounding its image.
+    MinimapBorder,
+    /// Grouped image settings.
+    Parameters,
+    /// Exposure brush controls.
+    Brush,
+    /// Layer list outside the visibility column.
+    Layers,
+    /// Visibility column of the layer list.
+    LayerVisibility,
+}
+
+impl Region {
+    fn panel_focus(self) -> Option<Focus> {
+        match self {
+            Self::Parameters => Some(Focus::Parameters),
+            Self::Brush => Some(Focus::Brush),
+            Self::Layers | Self::LayerVisibility => Some(Focus::Layers),
+            Self::Preview | Self::Minimap | Self::MinimapBorder => None,
+        }
+    }
+}
+
 /// Active preview or minimap drag anchor.
 #[derive(Clone, Copy)]
 pub(super) struct Drag {
@@ -186,12 +216,6 @@ impl App {
         column: u16,
         row: u16,
     ) -> Option<(f64, f64)> {
-        if geometry
-            .minimap
-            .is_some_and(|map| map.frame.contains((column, row).into()))
-        {
-            return None;
-        }
         self.grid_cache
             .placement(&self.settings)?
             .source_point(geometry.dot_at(column, row)?, self.source_size())
@@ -223,7 +247,7 @@ impl App {
         &mut self,
         mouse: MouseEvent,
         geometry: &PreviewGeometry,
-        layout: &crate::ui::Layout,
+        region: Option<Region>,
     ) -> bool {
         let mut ended = false;
         if mouse.kind != MouseEventKind::Drag(MouseButton::Left) {
@@ -240,7 +264,7 @@ impl App {
                 .end_active(&mut self.document, &mut self.layers);
             if moved && mouse.kind != MouseEventKind::Up(MouseButton::Left) {
                 // A lost release: handle this event too, and redraw for the reorder.
-                self.handle_mouse(mouse, geometry, layout);
+                self.handle_mouse(mouse, geometry, region);
                 return true;
             }
             ended |= moved;
@@ -267,7 +291,11 @@ impl App {
             return was_dragging || changed;
         }
         if let Some(mut stroke) = self.pointer.take_stroke() {
-            let point = self.source_point(geometry, mouse.column, mouse.row);
+            let point = if region == Some(Region::Preview) {
+                self.source_point(geometry, mouse.column, mouse.row)
+            } else {
+                None
+            };
             let brush = self.brush.controls;
             let mut centers = Vec::new();
             stroke
@@ -301,68 +329,60 @@ impl App {
             self.pointer.set_layer(drag);
             return false;
         }
-        if !geometry.area.contains(position) && !matches!(mouse.kind, MouseEventKind::Drag(_)) {
-            for (area, focus) in [
-                (layout.parameters, Focus::Parameters),
-                (layout.brush, Focus::Brush),
-                (layout.layers, Focus::Layers),
-            ] {
-                if !area.contains(position) {
-                    continue;
-                }
-                self.pointer.clear_preview();
-                let interacting = matches!(
-                    mouse.kind,
-                    MouseEventKind::Down(MouseButton::Left)
-                        | MouseEventKind::ScrollUp
-                        | MouseEventKind::ScrollDown
-                );
-                let changed_focus = interacting && self.focus != focus;
-                if interacting {
-                    self.focus = focus;
-                }
-                let outcome = match focus {
-                    Focus::Parameters => self.panel.handle_mouse(mouse, &GROUP_LENS),
-                    Focus::Brush => self.brush.handle_mouse(mouse),
-                    Focus::Layers => {
-                        let before = self.layers.selected(len);
-                        let outcome = self.layers.handle_mouse(mouse, len);
-                        if outcome != Outcome::Ignored
-                            && self.source_path().is_some()
-                            && mouse.kind == MouseEventKind::Down(MouseButton::Left)
-                            && let Some(index) = hit.and_then(|row| self.layer_index(row))
-                        {
-                            // ui::layer_group draws the mark after ListPicker's two-column prefix.
-                            if mouse.column == layout.layers.x + 3 {
-                                self.toggle_layer(index);
-                            } else {
-                                if before != hit {
-                                    self.select_layer(index, false);
-                                }
-                                self.pointer.set_layer(LayerDrag {
-                                    index,
-                                    moved: false,
-                                    toggle: !changed_focus && before == hit,
-                                });
-                            }
-                        }
-                        outcome
-                    }
-                    Focus::Preview => unreachable!(),
-                };
-                let outcome = if changed_focus && matches!(outcome, Outcome::Submit(_)) {
-                    Outcome::Consumed
-                } else {
-                    outcome
-                };
-                if focus == Focus::Parameters
-                    && let Outcome::Submit(i) = outcome
-                    && let Some(modal) = Modal::dropdown(Setting::ALL[i], &self.settings)
-                {
-                    self.show_modal(modal);
-                }
-                return was_dragging || changed_focus || outcome != Outcome::Ignored;
+        if !matches!(mouse.kind, MouseEventKind::Drag(_))
+            && let Some(focus) = region.and_then(Region::panel_focus)
+        {
+            self.pointer.clear_preview();
+            let interacting = matches!(
+                mouse.kind,
+                MouseEventKind::Down(MouseButton::Left)
+                    | MouseEventKind::ScrollUp
+                    | MouseEventKind::ScrollDown
+            );
+            let changed_focus = interacting && self.focus != focus;
+            if interacting {
+                self.focus = focus;
             }
+            let outcome = match focus {
+                Focus::Parameters => self.panel.handle_mouse(mouse, &GROUP_LENS),
+                Focus::Brush => self.brush.handle_mouse(mouse),
+                Focus::Layers => {
+                    let before = self.layers.selected(len);
+                    let outcome = self.layers.handle_mouse(mouse, len);
+                    if outcome != Outcome::Ignored
+                        && self.source_path().is_some()
+                        && mouse.kind == MouseEventKind::Down(MouseButton::Left)
+                        && let Some(index) = hit.and_then(|row| self.layer_index(row))
+                    {
+                        if region == Some(Region::LayerVisibility) {
+                            self.toggle_layer(index);
+                        } else {
+                            if before != hit {
+                                self.select_layer(index, false);
+                            }
+                            self.pointer.set_layer(LayerDrag {
+                                index,
+                                moved: false,
+                                toggle: !changed_focus && before == hit,
+                            });
+                        }
+                    }
+                    outcome
+                }
+                Focus::Preview => unreachable!(),
+            };
+            let outcome = if changed_focus && matches!(outcome, Outcome::Submit(_)) {
+                Outcome::Consumed
+            } else {
+                outcome
+            };
+            if focus == Focus::Parameters
+                && let Outcome::Submit(i) = outcome
+                && let Some(modal) = Modal::dropdown(Setting::ALL[i], &self.settings)
+            {
+                self.show_modal(modal);
+            }
+            return was_dragging || changed_focus || outcome != Outcome::Ignored;
         }
         if self.source_path().is_none() {
             self.pointer.clear_preview();
@@ -370,13 +390,12 @@ impl App {
         }
         if self.brush.active {
             if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+                && region == Some(Region::Preview)
                 && let Some(point) = self.source_point(geometry, mouse.column, mouse.row)
             {
                 return self.start_stroke(point);
             }
-            let minimap = geometry
-                .minimap
-                .is_some_and(|map| map.frame.contains((mouse.column, mouse.row).into()));
+            let minimap = matches!(region, Some(Region::Minimap | Region::MinimapBorder));
             if matches!(
                 mouse.kind,
                 MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Drag(MouseButton::Left)
@@ -390,7 +409,12 @@ impl App {
         let before = (self.view.viewport.x, self.view.viewport.y);
         let prev = self.pointer.take_preview();
         let point = (mouse.column, mouse.row);
-        if !geometry.overflows() || !geometry.area.contains(point.into()) {
+        if !geometry.overflows()
+            || !matches!(
+                region,
+                Some(Region::Preview | Region::Minimap | Region::MinimapBorder)
+            )
+        {
             if let Some(drag) = prev.filter(|drag| {
                 drag.minimap
                     && geometry.overflows()
@@ -407,8 +431,7 @@ impl App {
         let (sx, sy) = ((dx * 6.0).round() as i64, (dy * 6.0).round() as i64);
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Drag(MouseButton::Left) => {
-                if let Some(minimap) = geometry.minimap
-                    && minimap.map.contains(point.into())
+                if region == Some(Region::Minimap)
                     && !(matches!(mouse.kind, MouseEventKind::Drag(_))
                         && prev.is_some_and(|drag| !drag.minimap))
                 {
@@ -420,9 +443,7 @@ impl App {
                         minimap: true,
                     });
                 } else if matches!(mouse.kind, MouseEventKind::Down(_))
-                    && geometry
-                        .minimap
-                        .is_some_and(|minimap| minimap.frame.contains(point.into()))
+                    && region == Some(Region::MinimapBorder)
                 {
                     return was_dragging;
                 } else if matches!(mouse.kind, MouseEventKind::Drag(_))

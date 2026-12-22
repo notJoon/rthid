@@ -426,10 +426,12 @@ fn event_ending_a_moved_layer_drag_is_still_handled() {
     });
     let y = app.view.viewport.y;
     let layout = test_layout();
-    assert!(app.handle_mouse(
-        mouse_event(MouseEventKind::ScrollDown, 13, 12),
+    assert!(app.mouse_at(
+        MouseEventKind::ScrollDown,
+        13,
+        12,
         &app.geometry(area),
-        &layout,
+        layout.screen,
     ));
     assert!(!app.pointer.has_layer_drag());
     assert_ne!(app.view.viewport.y, y);

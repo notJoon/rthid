@@ -6,9 +6,11 @@
 
 use crate::{
     brush::BrushRow,
-    cells::{self, View},
+    cells,
     modal::{Modal, editor_prefix, editor_rows, preset_rows, swatch_span, template_rows},
-    print, viewport,
+    print,
+    view::{Pixels, View},
+    viewport,
 };
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -20,7 +22,7 @@ use rthid_graphics::Graphics;
 use rthid_widgets::{Dialog, Hint, KeyHelp, ListPicker, ListRender, Row, TextInput, hint_line};
 
 use crate::{
-    app::{App, Focus},
+    app::{App, Focus, Region},
     settings::{GROUP_LENS, GROUPS, Setting},
 };
 
@@ -593,6 +595,40 @@ fn brush_group(app: &App) -> (Line<'_>, Vec<Line<'_>>) {
     (title, items)
 }
 
+impl Layout {
+    /// Resolves preview overlays before the preview body and control panels.
+    pub(crate) fn region_at(
+        &self,
+        position: Position,
+        geometry: &viewport::PreviewGeometry,
+    ) -> Option<Region> {
+        if geometry.area.contains(position) {
+            if let Some(map) = geometry.minimap {
+                if map.map.contains(position) {
+                    return Some(Region::Minimap);
+                }
+                if map.frame.contains(position) {
+                    return Some(Region::MinimapBorder);
+                }
+            }
+            Some(Region::Preview)
+        } else if self.parameters.contains(position) {
+            Some(Region::Parameters)
+        } else if self.brush.contains(position) {
+            Some(Region::Brush)
+        } else if self.layers.contains(position) {
+            // The visibility mark follows the panel border and ListPicker's two column prefix.
+            Some(if position.x - self.layers.x == 3 {
+                Region::LayerVisibility
+            } else {
+                Region::Layers
+            })
+        } else {
+            None
+        }
+    }
+}
+
 fn layer_group(app: &App) -> (Line<'_>, Vec<Line<'_>>) {
     let doc = &app.document;
     let dim = Style::default().fg(Color::DarkGray);
@@ -768,8 +804,21 @@ fn key_help_area(app: &App, layout: &Layout) -> Rect {
     )
 }
 
+/// Dispatches a terminal key with the input scroll limit for the current preview.
+pub(crate) fn handle_key(
+    app: &mut App,
+    key: ratatui::crossterm::event::KeyEvent,
+    geometry: &viewport::PreviewGeometry,
+) {
+    let max = app
+        .keys
+        .as_ref()
+        .map_or(0, |_| key_help_scroll_max(app, geometry.area.height));
+    app.handle_key_with_limit(key, geometry, max);
+}
+
 /// Maximum key reference offset for the available content height.
-pub(crate) fn key_help_scroll_max(app: &App, height: u16) -> u16 {
+fn key_help_scroll_max(app: &App, height: u16) -> u16 {
     let (left, right) = key_help(app);
     left.size().1.max(right.size().1).saturating_sub(height)
 }
@@ -1138,7 +1187,7 @@ fn show_image(
 fn draw_glyphs(
     buffer: &mut Buffer,
     app: &App,
-    pixels: cells::Pixels<'_>,
+    pixels: Pixels<'_>,
     geometry: &viewport::PreviewGeometry,
     caches: &mut cells::OverviewCaches,
 ) -> bool {
@@ -1147,7 +1196,7 @@ fn draw_glyphs(
     let palette = app.settings.palette.colors();
     let approximate = match app.preview.life.board() {
         Some((indices, board)) => {
-            let board_pixels = cells::Pixels::Indexed { indices, palette };
+            let board_pixels = Pixels::Indexed { indices, palette };
             let approximate = cells::render(board_pixels, inset, glyphs, board, buffer, caches);
             // The board geometry has no minimap, so the dither minimap is drawn after it.
             cells::draw_minimap(inset, glyphs, geometry, buffer, &mut caches.inset);
@@ -1155,10 +1204,7 @@ fn draw_glyphs(
         }
         None => cells::render(pixels, inset, glyphs, geometry, buffer, caches),
     };
-    let rgb = matches!(
-        pixels,
-        cells::Pixels::Rgb { .. } | cells::Pixels::Blurred { .. }
-    );
+    let rgb = matches!(pixels, Pixels::Rgb { .. } | Pixels::Blurred { .. });
     if app.dragging() && rgb {
         index_colors_outside_minimap(buffer, geometry);
     }
@@ -1490,6 +1536,29 @@ mod tests {
             .collect();
         assert!(rows.iter().any(|row| row.trim_end().ends_with("Layer 1")));
         assert!(!rows.iter().any(|row| row.trim_end().ends_with("Layer 12")));
+    }
+
+    #[test]
+    fn layer_visibility_hit_follows_the_rendered_mark() {
+        let mut app = App::builtin(RgbaImage::new(4, 4), None);
+        app.document.add_layer("Ink".into());
+        let layout = test_layout(100, 40, 1);
+        let geometry = app.geometry(layout.preview);
+        let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
+        draw_text(&mut terminal, &app, &mut Renderer::default());
+        let row = Block::bordered().inner(layout.layers);
+        let mark = row
+            .positions()
+            .find(|&p| terminal.backend().buffer()[p].symbol() == "●")
+            .unwrap();
+        assert_eq!(
+            layout.region_at(mark, &geometry),
+            Some(Region::LayerVisibility)
+        );
+        assert_eq!(
+            layout.region_at((mark.x + 1, mark.y).into(), &geometry),
+            Some(Region::Layers)
+        );
     }
 
     #[test]
@@ -3015,7 +3084,7 @@ mod tests {
         let (mut app, _, _, geometry) = minimap_log_fixture();
         assert!(matches!(
             app.inset(),
-            Some(cells::Pixels::Rgb {
+            Some(Pixels::Rgb {
                 view: View::Mass,
                 ..
             })
@@ -3185,15 +3254,12 @@ mod tests {
         draw_text(&mut terminal, &app, &mut renderer);
         let screen: Rect = terminal.size().unwrap().into();
         let layout = layout(screen, 0);
-        app.handle_mouse(
-            ratatui::crossterm::event::MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: layout.parameters.x + 2,
-                row: layout.parameters.y + 1,
-                modifiers: KeyModifiers::NONE,
-            },
+        app.mouse_at(
+            MouseEventKind::Down(MouseButton::Left),
+            layout.parameters.x + 2,
+            layout.parameters.y + 1,
             &app.geometry(layout.preview),
-            &layout,
+            layout.screen,
         );
         assert!(!app.panel.is_collapsed(0));
     }

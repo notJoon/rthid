@@ -5,6 +5,7 @@
 
 use crate::{
     memo::Memo,
+    view::{Pixels, View},
     viewport::{Minimap, PreviewGeometry, Viewport, Zoom},
 };
 use image::RgbaImage;
@@ -40,66 +41,6 @@ pub struct OverviewCaches {
     pub full: OverviewCache,
     /// Fitted minimap image.
     pub inset: OverviewCache,
-}
-
-/// Which pixels the preview shows.
-#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
-pub enum View {
-    /// Composed card pixels.
-    #[default]
-    Original,
-    /// Palette colors from dithering.
-    Dithered,
-    /// Four tones from the source mass study.
-    Mass,
-}
-
-impl View {
-    /// Label used in preview status text.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Original => "Original",
-            Self::Dithered => "Dithered",
-            Self::Mass => "Mass",
-        }
-    }
-}
-
-/// Borrowed pixels of the selected view.
-#[derive(Clone, Copy)]
-pub enum Pixels<'a> {
-    /// Dithered pixels as palette indices and their colors.
-    Indexed {
-        /// One palette index per grid pixel.
-        indices: &'a [u8],
-        /// Colors referenced by the indices.
-        palette: &'a [PaletteColor],
-    },
-    /// Screen layers sampled directly by enlarged previews.
-    Blurred {
-        dots: crate::grid::BlurPreview<'a>,
-        version: u64,
-    },
-    /// Original or Mass pixels with their overview cache identity.
-    Rgb {
-        /// Colors at grid dimensions.
-        image: &'a RgbaImage,
-        /// Build count of the source cache.
-        version: u64,
-        /// Distinguishes caches with equal build counts.
-        view: View,
-    },
-}
-
-impl Pixels<'_> {
-    fn rgb(self, x: u32, y: u32, width: u32) -> [u8; 3] {
-        let i = (y * width + x) as usize;
-        match self {
-            Self::Blurred { dots, .. } => dots.rgb(x, y),
-            Self::Indexed { indices, palette } => palette[usize::from(indices[i])].rgb,
-            Self::Rgb { image, .. } => image.as_raw()[i * 4..i * 4 + 3].try_into().unwrap(),
-        }
-    }
 }
 
 /// Glyph set for sampled Dithered previews and the minimap.

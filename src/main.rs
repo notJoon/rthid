@@ -55,6 +55,7 @@ mod store;
 pub(crate) mod test_support;
 /// Screen layout, panels and status line.
 mod ui;
+mod view;
 /// Preview coordinates for Fit, zoom levels and the minimap.
 mod viewport;
 
@@ -511,9 +512,14 @@ fn event_loop(
                     writeln!(log, "event {event:?}")?;
                 }
                 match &event {
-                    Event::Key(key) => app.handle_key(*key, &app.geometry(layout.preview)),
+                    Event::Key(key) => {
+                        let geometry = app.geometry(layout.preview);
+                        ui::handle_key(app, *key, &geometry);
+                    }
                     Event::Mouse(mouse) => {
-                        redraw |= app.handle_mouse(*mouse, &app.geometry(layout.preview), &layout);
+                        let geometry = app.geometry(layout.preview);
+                        let region = layout.region_at((mouse.column, mouse.row).into(), &geometry);
+                        redraw |= app.handle_mouse(*mouse, &geometry, region);
                     }
                     Event::Paste(text) => app.handle_paste(text),
                     Event::Resize(width, height) => {

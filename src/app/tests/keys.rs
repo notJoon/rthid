@@ -187,10 +187,12 @@ fn empty_preview_ignores_navigation_but_keeps_panel_edits() {
             }
         }
         let layout = test_layout();
-        app.handle_mouse(
-            mouse_event(MouseEventKind::Down(MouseButton::Left), 2, 3),
+        app.mouse_at(
+            MouseEventKind::Down(MouseButton::Left),
+            2,
+            3,
             &app.geometry(layout.preview),
-            &layout,
+            layout.screen,
         );
         assert_eq!(app.view.viewport.zoom, Zoom::Fit);
         assert_eq!((app.view.viewport.x, app.view.viewport.y), (0, 0));

@@ -17,10 +17,10 @@ mod view;
 
 pub(crate) use complete::LoadedDocument;
 pub(crate) use input::KeyOverlay;
+pub(crate) use mouse::Region;
 
 use crate::{
     brush::BrushRow,
-    cells::View,
     document::Document,
     export::Export,
     grid::GridCache,
@@ -28,6 +28,7 @@ use crate::{
     session::ViewState,
     settings::{GROUP_LENS, Setting, Settings},
     store::{Library, Loaded},
+    view::View,
 };
 use document::{LoadedSource, SessionTracker};
 use export::Exports;
@@ -35,8 +36,6 @@ use export::Exports;
 use image::RgbaImage;
 use input::BrushState;
 use mouse::Pointer;
-#[cfg(test)]
-use ratatui::layout::Rect;
 use rthid_io::{
     dir::Entry,
     io::{Done, Job},
@@ -388,20 +387,6 @@ impl App {
         app.view.viewport.zoom = crate::viewport::Zoom::In(1);
         app.view.viewport.hide_minimap = true;
         app
-    }
-
-    /// Sends a mouse event at a cell using the supplied preview geometry.
-    #[cfg(test)]
-    pub(crate) fn mouse_at(
-        &mut self,
-        kind: ratatui::crossterm::event::MouseEventKind,
-        column: u16,
-        row: u16,
-        geometry: &crate::viewport::PreviewGeometry,
-        screen: Rect,
-    ) -> bool {
-        let layout = crate::ui::layout(screen, self.document.layers().len());
-        self.handle_mouse(mouse::mouse_event(kind, column, row), geometry, &layout)
     }
 
     /// Builds an app without an image for tests.

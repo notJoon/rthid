@@ -185,14 +185,12 @@ fn modal_pointer_motion_preserves_notice_until_an_effect() {
     app.open_dialog(".".into());
     app.set_notice("open: failed".into());
     let layout = test_layout();
-    app.handle_mouse(
-        mouse_event(
-            MouseEventKind::Moved,
-            layout.screen.width / 2,
-            layout.screen.height / 2,
-        ),
+    app.mouse_at(
+        MouseEventKind::Moved,
+        layout.screen.width / 2,
+        layout.screen.height / 2,
         &app.geometry(layout.preview),
-        &layout,
+        layout.screen,
     );
     assert!(matches!(app.modal, Some(Modal::OpenFile(_))));
     assert_eq!(app.notice(), Some("open: failed"));

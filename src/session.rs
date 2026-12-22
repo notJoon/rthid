@@ -1,10 +1,10 @@
 //! Versioned editing snapshots with a manifest committed after immutable pixel files.
 
 use crate::{
-    cells::View,
     document::{Document, ExposureMap, LUMA16_MIDPOINT, Layer},
     settings::{Rotation, Setting, Settings, Template, Templates, validate_name},
     store::FileTemplate,
+    view::View,
     viewport::{PreviewGeometry, Viewport, Zoom},
 };
 use image::{DynamicImage, ImageBuffer, ImageFormat, Luma, RgbaImage};

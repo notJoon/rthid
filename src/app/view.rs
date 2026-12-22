@@ -2,10 +2,11 @@
 
 use super::{App, Source};
 use crate::{
-    cells::{Glyphs, Pixels, View},
+    cells::Glyphs,
     grid::GridCache,
     life::{Life, Preview},
     print::Placement,
+    view::{Pixels, View},
     viewport::{
         CELL_ASPECT, PreviewGeometry, Viewport, Zoom, default_minimap_inner, geometry_with_minimap,
     },

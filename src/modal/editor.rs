@@ -2,8 +2,8 @@
 
 use super::{Ctx, Effect, Next, Step};
 use crate::{
-    cells::View,
     settings::{MAX_COLORS, MAX_NAME_CHARS, Preset, Settings, build_palette},
+    view::View,
 };
 use ratatui::{
     crossterm::event::{KeyCode, KeyEvent},

@@ -3,10 +3,10 @@
 use super::{App, Focus};
 use crate::{
     brush::{Brush, BrushRow},
-    cells::View,
     modal::{Effect, Modal, Next, Step},
     settings::{GROUP_LENS, Setting, Settings, Template},
     store::Change,
+    view::View,
     viewport::{PreviewGeometry, Zoom},
 };
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent};
@@ -151,7 +151,12 @@ impl App {
     }
 
     /// Handles global zoom and focus keys, then preview panning or parameter edits.
-    pub fn handle_key(&mut self, key: KeyEvent, geometry: &PreviewGeometry) {
+    pub fn handle_key_with_limit(
+        &mut self,
+        key: KeyEvent,
+        geometry: &PreviewGeometry,
+        help_scroll_max: u16,
+    ) {
         self.pointer
             .end_active(&mut self.document, &mut self.layers);
         if key.kind == KeyEventKind::Release {
@@ -162,9 +167,8 @@ impl App {
             return;
         }
         self.notice = None;
-        if self.keys.is_some() {
-            let max = crate::ui::key_help_scroll_max(self, geometry.area.height);
-            if !self.keys.as_mut().unwrap().handle_key(key, max) {
+        if let Some(keys) = &mut self.keys {
+            if !keys.handle_key(key, help_scroll_max) {
                 self.keys = None;
             }
             return;

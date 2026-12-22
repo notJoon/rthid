@@ -19,8 +19,8 @@ pub use file_picker::FilePicker;
 use crate::{
     Format,
     app::LoadedDocument,
-    cells::View,
     settings::{MAX_NAME_CHARS, Palettes, Preset, Setting, Settings, Templates, validate_name},
+    view::View,
 };
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent};
 use rthid_widgets::{Confirm, Hint, ListPicker, Outcome, TextInput};

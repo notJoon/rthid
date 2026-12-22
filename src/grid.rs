@@ -856,7 +856,7 @@ mod tests {
 
     #[test]
     fn mass_raster_and_svg_contours_are_built_by_their_consumers() {
-        use crate::{app::App, cells::View, ui};
+        use crate::{app::App, ui, view::View};
         use ratatui::{Terminal, backend::TestBackend, layout::Rect};
         use rthid_io::io::Job;
 
