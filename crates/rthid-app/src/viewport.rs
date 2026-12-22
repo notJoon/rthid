@@ -127,7 +127,7 @@ impl Zoom {
 
     /// Next scale in the chosen direction, skipping scales no larger than Fit.
     pub fn step(self, inward: bool, grid: (u32, u32), area: Area, units: DisplayUnits) -> Self {
-        let steps = [
+        let mut steps = [
             Self::Out(4),
             Self::Out(3),
             Self::Out(2),
@@ -136,6 +136,10 @@ impl Zoom {
             Self::In(3),
             Self::In(4),
         ];
+        steps.sort_by(|a, b| {
+            a.scale(grid, area, units)
+                .total_cmp(&b.scale(grid, area, units))
+        });
         let fit = Self::Fit.scale(grid, area, units);
         let current = self.scale(grid, area, units);
         if inward {

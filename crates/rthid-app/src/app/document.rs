@@ -336,12 +336,19 @@ impl App {
     }
 
     /// Replaces the source and resets image composition and preview navigation.
+    /// A conflict with an export path leaves the current document open and sets a notice.
     pub fn open_image(
         &mut self,
         path: PathBuf,
         image: RgbaImage,
         original: Option<Arc<RgbaImage>>,
     ) {
+        if let Err(cause) =
+            crate::export::check_export_source(&path, &self.exports.protected_paths())
+        {
+            self.set_notice(format!("open: {cause}"));
+            return;
+        }
         self.set_image(LoadedSource::from_image(path, original), image.into());
         self.refresh(false);
         self.record_saved();
@@ -397,7 +404,14 @@ impl App {
     }
 
     /// Replaces source, settings and layers with a validated session and fresh history.
+    /// A conflict with an export path leaves the current document open and sets a notice.
     pub fn open_session(&mut self, dir: PathBuf, (session, original): session::LoadedSession) {
+        if let Err(error) =
+            session::check_destinations(&dir, &session, &self.exports.protected_paths())
+        {
+            self.set_notice(format!("open: {error}"));
+            return;
+        }
         let row = self
             .layers
             .selected(self.document.layers().len())

@@ -148,6 +148,9 @@ impl Board {
             return None;
         }
         let (indices, geometry) = sample_board(dither, preview.samples, &preview.geometry);
+        if indices.is_empty() {
+            return None;
+        }
         Some(Self {
             geometry,
             paper: preview.paper,
