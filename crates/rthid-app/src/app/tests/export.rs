@@ -115,7 +115,7 @@ fn sized_export_samples_original_detail_and_preview_coordinate_exposure() {
     full.settings.rgb_blur = 1;
     full.refresh(false);
     let screened = encoded_export(jobs(&mut full).pop().unwrap()).1;
-    // The full-resolution worker shifts by one dot (two output pixels).
+    // The full resolution worker shifts by one dot (two output pixels).
     let (x, y) = (578, 4);
     assert_eq!(
         screened.get_pixel(x, y).0,
@@ -385,7 +385,7 @@ fn export_jobs_protect_the_destination_and_retain_errors_until_success() {
     assert!(app.export_result().is_err());
     let grid_version = app.grid_cache.grid.version();
     for code in [KeyCode::Char('r'), KeyCode::Char('q'), KeyCode::Char('y')] {
-        app.handle_key(key(code), &app.geometry(preview_area()));
+        app.handle_key(key(code), &app.geometry(preview_area().into()));
     }
     assert!(app.quit);
     assert_eq!(app.grid_cache.grid.version(), grid_version);
@@ -586,7 +586,7 @@ fn completed_exports_refresh_only_the_requested_export_directory() {
     let Some(Modal::OpenFile(picker)) = &app.modal else {
         panic!("expected export picker")
     };
-    let index = picker.list.selected(picker.entries.len()).unwrap();
+    let index = picker.cursor.selected(picker.entries.len()).unwrap();
     assert!(!picker.typed);
     assert_eq!(picker.entries[index].name, "selected.png");
 
@@ -600,7 +600,7 @@ fn completed_exports_refresh_only_the_requested_export_directory() {
     app.complete(done(&app, IoOutcome::Exported(Ok(sub.join("new.png")))));
     assert!(matches!(jobs(&mut app).as_slice(), [Job::ListExports(path)] if path == &sub));
 
-    // User-initiated navigation still clears the status notice once its listing arrives.
+    // User initiated navigation still clears the status notice once its listing arrives.
     app.request_list(sub.clone());
     jobs(&mut app);
     let sub_listing = rthid_io::dir::list_dir(&sub).unwrap();

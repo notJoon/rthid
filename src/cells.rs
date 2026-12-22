@@ -547,9 +547,9 @@ fn average_cells(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::geometry;
     use crate::ui::CELL_ASPECT;
     use crate::viewport::Viewport;
-    use crate::{test_support::geometry, viewport::fit_aspect};
     use image::Rgba;
     use ratatui::layout::Constraint;
     use ratatui::{buffer::Buffer, layout::Rect, style::Color};
@@ -718,21 +718,12 @@ mod tests {
         for (x, y) in [(0, 0), (60, 60), (1, 1), (120, 120), (0, 0), (1, 0), (1, 1)] {
             viewport.x = x;
             viewport.y = y;
-            let viewport_rect = viewport.viewport_rect(
-                w,
-                h,
-                viewport.visible(
-                    w,
-                    h,
-                    crate::ui::area(area),
-                    crate::ui::terminal_units(CELL_ASPECT),
-                ),
-                map,
-            );
+            let geometry = crate::test_support::geometry(&viewport, (w, h), area, CELL_ASPECT);
+            let viewport_rect = geometry.minimap.unwrap().viewport;
             render_with_new_caches(
                 indexed(&indices, &palette),
                 Glyphs::default(),
-                &crate::test_support::geometry(&viewport, (w, h), area, CELL_ASPECT),
+                &geometry,
                 &mut current,
             );
             for pos in crate::ui::rect(frame).positions() {
@@ -961,7 +952,7 @@ mod tests {
             viewport.hide_minimap = true;
             let mut buffer = Buffer::empty(area);
             let before = geometry(&viewport, (16, 16), area, CELL_ASPECT);
-            viewport.pan(i64::MAX, i64::MAX, &before);
+            viewport.test_pan(i64::MAX, i64::MAX, &before);
             let after = geometry(&viewport, (16, 16), area, CELL_ASPECT);
             for source in [
                 indexed(&indices, &palette),
@@ -1024,7 +1015,8 @@ mod tests {
                 &crate::test_support::geometry(&Viewport::default(), (4, 4), area, CELL_ASPECT),
                 &mut buffer,
             ));
-            let (cw, ch) = fit_aspect(4, 4, crate::ui::area(area), CELL_ASPECT);
+            let (cw, ch) =
+                rthid_app::test_util::test_fit_aspect(4, 4, crate::ui::area(area), CELL_ASPECT);
             let target = area.centered(Constraint::Length(cw), Constraint::Length(ch));
             assert_eq!((cw, ch), (width, 1));
             for (x, value) in expected.into_iter().enumerate() {
@@ -1076,7 +1068,8 @@ mod tests {
             &crate::test_support::geometry(&Viewport::default(), (1, 2), area, CELL_ASPECT),
             &mut buffer,
         ));
-        let (cw, ch) = fit_aspect(1, 2, crate::ui::area(area), CELL_ASPECT);
+        let (cw, ch) =
+            rthid_app::test_util::test_fit_aspect(1, 2, crate::ui::area(area), CELL_ASPECT);
         let target = area.centered(Constraint::Length(cw), Constraint::Length(ch));
         assert_eq!((cw, ch), (3, 2));
         for y in 0..ch {

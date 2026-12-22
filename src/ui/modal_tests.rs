@@ -3,7 +3,6 @@ use crate::input::Modifiers;
 use crate::{
     input::{Key, KeyCode, KeyKind},
     modal::*,
-    settings::{Palettes, Settings, Templates},
     view::View,
 };
 use crate::{settings::Template, test_support::key};
@@ -11,53 +10,32 @@ use rthid_io::dir::Entry;
 use std::path::PathBuf;
 
 struct Harness {
-    fields: std::cell::RefCell<crate::ui::Fields>,
-    palettes: Palettes,
-    templates: Templates,
-    settings: Settings,
+    app: crate::test_support::TestApp,
 }
-
 impl Default for Harness {
     fn default() -> Self {
         Self {
-            fields: Default::default(),
-            palettes: Palettes::builtin(),
-            templates: Templates::default(),
-            settings: Settings::default(),
+            app: crate::test_support::TestApp::empty(),
         }
     }
 }
-
 impl Harness {
-    fn ctx(&self) -> Ctx<'_> {
-        Ctx {
-            palettes: &self.palettes,
-            templates: &self.templates,
-            settings: &self.settings,
-            view: View::Original,
-        }
+    fn send(&mut self, key: Key) {
+        let geometry = self.app.geometry(ratatui::layout::Rect::new(0, 0, 80, 24));
+        self.app.handle_key(key, &geometry);
     }
-
-    fn press(&self, modal: &mut Modal, code: KeyCode) -> Step {
-        if self.fields.borrow_mut().key(modal, key(code)) {
-            return Step {
-                next: Next::Stay,
-                effect: None,
-            };
-        }
-        let step = modal.handle_key(key(code), self.ctx());
-        self.fields.borrow_mut().sync(Some(modal));
-        step
+    fn press(&mut self, code: KeyCode) {
+        self.send(key(code));
+    }
+    fn modal(&self) -> &Modal {
+        self.app.modal.as_ref().unwrap()
     }
 }
 
-fn listed_open_file() -> (Harness, Modal) {
-    let harness = Harness::default();
-    let mut modal = Modal::open_file(PathBuf::from("/images"), 1);
-    let Modal::OpenFile(picker) = &mut modal else {
-        unreachable!()
-    };
-    picker.set_listing(
+fn listed_open_file() -> Harness {
+    let mut harness = Harness::default();
+    harness.app.modal = Some(Modal::test_open_file(PathBuf::from("/images"), 1));
+    harness.app.test_set_listing(
         PathBuf::from("/images"),
         vec![
             Entry {
@@ -77,184 +55,186 @@ fn listed_open_file() -> (Harness, Modal) {
             },
         ],
     );
-    (harness, modal)
+    harness
 }
 
 #[test]
 fn open_file_routes_selected_directories_and_files() {
-    let (harness, mut modal) = listed_open_file();
-    let step = modal.handle_key(key(KeyCode::Enter), harness.ctx());
-    assert!(matches!(step.next, Next::Stay));
+    let mut h = listed_open_file();
+    h.press(KeyCode::Enter);
     assert!(
-        matches!(step.effect, Some(Effect::ListDir(path)) if path == std::path::Path::new("/images/album"))
+        matches!(h.app.take_jobs().as_slice(),[(rthid_io::io::Job::List(path),_)] if path == std::path::Path::new("/images/album"))
     );
-    modal.handle_key(key(KeyCode::Down), harness.ctx());
-    let step = modal.handle_key(key(KeyCode::Enter), harness.ctx());
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Enter);
     assert!(
-        matches!(step.effect, Some(Effect::Open(path, dir)) if path == std::path::Path::new("photo.png") && dir == std::path::Path::new("/images"))
+        matches!(h.app.take_jobs().as_slice(),[(rthid_io::io::Job::Open{path,dir:Some(dir),..},_)] if path == std::path::Path::new("photo.png") && dir == std::path::Path::new("/images"))
     );
-    modal.handle_key(key(KeyCode::Up), harness.ctx());
-    harness.press(&mut modal, KeyCode::Char('j'));
-    let Modal::OpenFile(picker) = &modal else {
-        unreachable!()
-    };
-    assert_eq!(picker.list.selected(picker.entries.len()), Some(1));
-    assert_eq!(picker.input.as_str(), "/images/j");
+    h.press(KeyCode::Up);
+    h.press(KeyCode::Char('j'));
+    assert!(matches!(h.modal(),Modal::OpenFile(p) if p.cursor.index()==1 && p.input=="/images/j"));
 }
 
 #[test]
 fn open_file_routes_typed_text_then_returns_to_selection() {
-    let (harness, mut modal) = listed_open_file();
-    let Modal::OpenFile(picker) = &mut modal else {
-        unreachable!()
-    };
-    picker.input = "~/raw path.png".into();
-    picker.typed = true;
+    let mut h = listed_open_file();
+    h.app.set_text("~/raw path.png".into());
     let mut release = key(KeyCode::Down);
     release.kind = KeyKind::Release;
-    modal.handle_key(release, harness.ctx());
-    assert!(matches!(&modal, Modal::OpenFile(picker) if picker.typed));
-    let step = modal.handle_key(key(KeyCode::Enter), harness.ctx());
-    assert!(matches!(step.next, Next::Stay));
+    h.send(release);
+    assert!(matches!(h.modal(),Modal::OpenFile(p) if p.typed));
+    h.press(KeyCode::Enter);
     assert!(
-        matches!(step.effect, Some(Effect::Open(path, dir)) if path == std::path::Path::new("~/raw path.png") && dir == std::path::Path::new("/images"))
+        matches!(h.app.take_jobs().as_slice(),[(rthid_io::io::Job::Open{path,dir:Some(dir),..},_)] if path == std::path::Path::new("~/raw path.png") && dir == std::path::Path::new("/images"))
     );
-    modal.handle_key(key(KeyCode::Down), harness.ctx());
-    let step = modal.handle_key(key(KeyCode::Enter), harness.ctx());
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Enter);
     assert!(
-        matches!(step.effect, Some(Effect::Open(path, dir)) if path == std::path::Path::new("photo.png") && dir == std::path::Path::new("/images"))
+        matches!(h.app.take_jobs().as_slice(),[(rthid_io::io::Job::Open{path,..},_)] if path == std::path::Path::new("photo.png"))
     );
 }
 
 #[test]
 fn editor_rejects_invalid_input_previews_colors_and_restores_snapshot() {
     let mut harness = Harness::default();
-    harness.settings.tone.brightness = 0.2;
-    let original = harness.settings.clone();
-    let mut modal = Modal::presets(&harness.settings, &harness.palettes);
-    let step = modal.handle_key(key(KeyCode::Char('n')), harness.ctx());
-    let Next::Replace(mut modal) = step.next else {
-        panic!("expected editor")
-    };
-    harness.press(&mut modal, KeyCode::Enter);
-    assert!(matches!(
-        harness.press(&mut modal, KeyCode::Enter).effect,
-        Some(Effect::Notice(_))
+    harness.app.settings.tone.brightness = 0.2;
+    let original = harness.app.settings.clone();
+    harness.app.modal = Some(Modal::test_presets(
+        &harness.app.settings,
+        &harness.app.library.palettes,
     ));
-    assert!(matches!(&modal, Modal::Editor(e) if e.input.is_some()));
+    harness.press(KeyCode::Char('n'));
+    harness.press(KeyCode::Enter);
+    harness.press(KeyCode::Enter);
+    assert!(harness.app.notice().is_some());
+    assert!(matches!(harness.modal(), Modal::Editor(e) if e.input.is_some()));
     for c in "Paper".chars() {
-        harness.press(&mut modal, KeyCode::Char(c));
+        harness.press(KeyCode::Char(c));
     }
-    harness.press(&mut modal, KeyCode::Enter);
-    harness.press(&mut modal, KeyCode::Down);
-    harness.press(&mut modal, KeyCode::Char('e'));
+    harness.press(KeyCode::Enter);
+    harness.press(KeyCode::Down);
+    harness.press(KeyCode::Char('e'));
     for _ in 0..4 {
-        harness.press(&mut modal, KeyCode::Backspace);
+        harness.press(KeyCode::Backspace);
     }
     for c in "oops".chars() {
-        harness.press(&mut modal, KeyCode::Char(c));
+        harness.press(KeyCode::Char(c));
     }
-    harness.press(&mut modal, KeyCode::Enter);
+    harness.press(KeyCode::Enter);
     assert!(
-        matches!(&modal, Modal::Editor(e) if e.invalid_hex() && e.input.is_some() && e.draft.colors[0] == "#000")
+        matches!(harness.modal(), Modal::Editor(e) if e.invalid_hex() && e.input.is_some() && e.draft.colors[0] == "#000")
     );
     for _ in 0..4 {
-        harness.press(&mut modal, KeyCode::Backspace);
+        harness.press(KeyCode::Backspace);
     }
     // Typing previews nothing until the value is committed.
     for c in "#123456".chars() {
-        let step = harness.press(&mut modal, KeyCode::Char(c));
-        assert!(step.effect.is_none());
+        let before = harness.app.settings.clone();
+        harness.press(KeyCode::Char(c));
+        assert!(harness.app.settings == before);
     }
     // Row moves and commands must not drop or misplace an open edit.
-    harness.press(&mut modal, KeyCode::Down);
-    modal.handle_key(
-        Key::new(KeyCode::Char('x'), Modifiers::CONTROL),
-        harness.ctx(),
+    harness.press(KeyCode::Down);
+    harness.send(Key::new(KeyCode::Char('x'), Modifiers::CONTROL));
+    assert!(
+        matches!(harness.modal(), Modal::Editor(e) if e.cursor.selected(e.draft.colors.len() + 2) == Some(1) && e.draft.colors.len() == 2 && e.input.as_ref().is_some_and(|i| i.as_str() == "#123456"))
+    );
+    harness.press(KeyCode::Enter);
+    assert_eq!(
+        harness.app.settings.palette.colors()[0].rgb,
+        [0x12, 0x34, 0x56]
     );
     assert!(
-        matches!(&modal, Modal::Editor(e) if e.rows.selected(e.draft.colors.len() + 2) == Some(1) && e.draft.colors.len() == 2 && e.input.as_ref().is_some_and(|i| i.as_str() == "#123456"))
+        matches!(harness.modal(), Modal::Editor(e) if e.input.is_none() && e.draft.colors[0] == "#123456")
     );
-    let step = harness.press(&mut modal, KeyCode::Enter);
-    assert!(matches!(step.effect, Some(Effect::Preview(s)) if s.palette.hex()[0] == "#123456"));
-    assert!(
-        matches!(&modal, Modal::Editor(e) if e.input.is_none() && e.draft.colors[0] == "#123456")
-    );
-    harness.press(&mut modal, KeyCode::Enter);
-    harness.press(&mut modal, KeyCode::Esc);
-    assert!(matches!(&modal, Modal::Editor(e) if e.input.is_none()));
-    let step = harness.press(&mut modal, KeyCode::Esc);
-    assert!(matches!(step.next, Next::Close));
-    assert!(
-        matches!(step.effect, Some(Effect::Restore { settings, view: View::Original }) if settings == original)
-    );
+    harness.press(KeyCode::Enter);
+    harness.press(KeyCode::Esc);
+    assert!(matches!(harness.modal(), Modal::Editor(e) if e.input.is_none()));
+    harness.press(KeyCode::Esc);
+    assert!(harness.app.modal.is_none());
+    assert!(harness.app.settings == original);
+    assert_eq!(harness.app.view.mode, View::Original);
 }
 
 #[test]
 fn template_overwrite_cancel_retains_text_cursor_and_list_selection() {
     let mut harness = Harness::default();
+    let settings = harness.app.settings.clone();
     for name in ["First", "Zine"] {
         harness
+            .app
+            .library
             .templates
-            .upsert(Template::capture(name.into(), &harness.settings))
+            .test_upsert(Template::test_capture(name.into(), &settings))
             .unwrap();
     }
-    let mut modal = Modal::templates();
-    harness.press(&mut modal, KeyCode::Down);
-    harness.press(&mut modal, KeyCode::Char('n'));
-    assert!(matches!(
-        harness.press(&mut modal, KeyCode::Enter).effect,
-        Some(Effect::Notice(_))
-    ));
+    harness.press(KeyCode::Char('T'));
+    harness.press(KeyCode::Down);
+    harness.press(KeyCode::Char('n'));
+    harness.press(KeyCode::Enter);
+    assert!(harness.app.notice().is_some());
     for c in "Zine".chars() {
-        harness.press(&mut modal, KeyCode::Char(c));
+        harness.press(KeyCode::Char(c));
     }
-    harness.press(&mut modal, KeyCode::Left);
-    harness.press(&mut modal, KeyCode::Left);
-    harness.press(&mut modal, KeyCode::Enter);
+    harness.press(KeyCode::Left);
+    harness.press(KeyCode::Left);
+    harness.press(KeyCode::Enter);
     assert!(matches!(
-        &modal,
+        harness.modal(),
         Modal::Templates {
             confirm: Some(_),
             ..
         }
     ));
-    harness.press(&mut modal, KeyCode::Esc);
+    harness.press(KeyCode::Esc);
     assert!(
-        matches!(&modal, Modal::Templates { list, prompt: Some(input), confirm: None } if input.as_str() == "Zine" && list.selected(harness.templates.len()) == Some(1))
+        matches!(harness.modal(), Modal::Templates { cursor: list, prompt: Some(input), confirm: None } if input.as_str() == "Zine" && list.selected(harness.app.library.templates.len()) == Some(1))
     );
-    harness.press(&mut modal, KeyCode::Char('!'));
+    harness.press(KeyCode::Char('!'));
     assert!(
-        matches!(&modal, Modal::Templates { prompt: Some(input), .. } if input.as_str() == "Zi!ne")
+        matches!(harness.modal(), Modal::Templates { prompt: Some(input), .. } if input.as_str() == "Zi!ne")
     );
-    harness.press(&mut modal, KeyCode::Backspace);
-    harness.press(&mut modal, KeyCode::Enter);
-    let step = harness.press(&mut modal, KeyCode::Char('y'));
-    assert!(matches!(step.next, Next::Close));
-    assert!(matches!(step.effect, Some(Effect::SaveTemplate(name)) if name == "Zine"));
-    harness.press(&mut modal, KeyCode::Esc);
-    harness.press(&mut modal, KeyCode::Char('x'));
-    harness.press(&mut modal, KeyCode::Esc);
+    harness.press(KeyCode::Backspace);
+    harness.press(KeyCode::Enter);
+    harness.press(KeyCode::Char('y'));
+    assert!(harness.app.modal.is_none());
     assert!(
-        matches!(&modal, Modal::Templates { list, prompt: None, confirm: None } if list.selected(harness.templates.len()) == Some(1))
+        harness
+            .app
+            .library
+            .templates
+            .iter()
+            .any(|t| t.name == "Zine")
     );
-    harness.press(&mut modal, KeyCode::Char('x'));
-    assert!(matches!(
-        harness.press(&mut modal, KeyCode::Char('y'))
-        .effect,
-        Some(Effect::RemoveTemplate(name)) if name == "Zine"
-    ));
+    harness.press(KeyCode::Char('T'));
+    harness.press(KeyCode::Down);
+
+    harness.press(KeyCode::Char('x'));
+    harness.press(KeyCode::Esc);
+    assert!(
+        matches!(harness.modal(), Modal::Templates { cursor: list, prompt: None, confirm: None } if list.selected(harness.app.library.templates.len()) == Some(1))
+    );
+    harness.press(KeyCode::Char('x'));
+    harness.press(KeyCode::Char('y'));
+    assert!(
+        harness
+            .app
+            .library
+            .templates
+            .iter()
+            .all(|t| t.name != "Zine")
+    );
 }
 
 #[test]
 fn export_fields_keep_independent_cursors_when_focus_changes() {
-    let harness = Harness::default();
-    let mut modal = Modal::export_file(
+    let mut harness = Harness::default();
+    harness.app.modal = Some(Modal::test_export_file(
         "/images".into(),
         1,
         "test.png".into(),
-        harness.settings.card,
-    );
+        harness.app.settings.card,
+    ));
     for code in [
         KeyCode::Char('a'),
         KeyCode::Char('b'),
@@ -268,11 +248,56 @@ fn export_fields_keep_independent_cursors_when_focus_changes() {
         KeyCode::F(2),
         KeyCode::Char('1'),
     ] {
-        harness.press(&mut modal, code);
+        harness.press(code);
     }
-    let Modal::OpenFile(picker) = modal else {
+    let Modal::OpenFile(picker) = harness.modal() else {
         unreachable!()
     };
     assert_eq!(picker.input, "axb");
-    assert_eq!(picker.export.unwrap().dpi, "130");
+    assert_eq!(picker.export.as_ref().unwrap().dpi, "130");
+}
+
+#[test]
+fn typed_template_name_reaches_the_library() {
+    let mut harness = Harness::default();
+    harness.press(KeyCode::Char('T'));
+    harness.press(KeyCode::Char('n'));
+    for c in "Paper".chars() {
+        harness.press(KeyCode::Char(c));
+    }
+    harness.press(KeyCode::Enter);
+    assert!(harness.app.modal.is_none());
+    assert!(
+        harness
+            .app
+            .library
+            .templates
+            .iter()
+            .any(|t| t.name == "Paper")
+    );
+}
+
+#[test]
+fn field_shortcuts_and_releases_leave_text_unchanged() {
+    let mut harness = Harness::default();
+    harness.press(KeyCode::Char('T'));
+    harness.press(KeyCode::Char('n'));
+    for modifiers in [
+        Modifiers::CONTROL,
+        Modifiers {
+            alt: true,
+            ..Modifiers::NONE
+        },
+    ] {
+        harness.send(Key::new(KeyCode::Char('a'), modifiers));
+    }
+    harness.send(Key {
+        kind: KeyKind::Release,
+        ..key(KeyCode::Char('a'))
+    });
+    harness.press(KeyCode::Tab);
+    harness.press(KeyCode::Char('\n'));
+    assert_eq!(harness.app.text_field().unwrap().value, "");
+    harness.press(KeyCode::Esc);
+    assert!(harness.app.text_field().is_none());
 }

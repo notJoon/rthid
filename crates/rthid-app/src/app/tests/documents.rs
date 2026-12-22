@@ -347,7 +347,7 @@ fn key_overlay_yields_to_new_modals() {
 fn reverted_grid_resize_keeps_saved_and_open_snapshots_equal() {
     let area = Area::new(0, 0, 20, 10);
     let mut app = grid_resize_fixture();
-    app.sync(area);
+    app.sync(area.into());
     app.view.viewport = Viewport {
         zoom: Zoom::In(1),
         x: 180,
@@ -359,9 +359,9 @@ fn reverted_grid_resize_keeps_saved_and_open_snapshots_equal() {
     let original = app.settings.clone();
 
     app.settings = Settings::for_pixels(120, 120);
-    app.sync(area);
+    app.sync(area.into());
     app.settings = original;
-    app.sync(area);
+    app.sync(area.into());
 
     assert_eq!((app.view.viewport.x, app.view.viewport.y), (180, 180));
     assert!(!app.modified());

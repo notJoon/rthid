@@ -35,7 +35,7 @@ pub struct Palette {
 }
 
 impl Palette {
-    /// Validates colors and keeps their original and dither-ready forms together.
+    /// Validates colors and keeps their original and dither ready forms together.
     pub(crate) fn new(name: String, hex: Vec<String>) -> Result<Self, String> {
         let colors = build_palette(&hex)?;
         Ok(Self { name, hex, colors })
@@ -47,7 +47,7 @@ impl Palette {
     }
 
     /// Hex colors in their original order.
-    pub fn hex(&self) -> &[String] {
+    pub(crate) fn hex(&self) -> &[String] {
         &self.hex
     }
 
@@ -91,7 +91,7 @@ pub(crate) fn validate_name(name: &str, kind: &str) -> Result<(), String> {
     Ok(())
 }
 
-// TODO: Derive built-in status from the position in Palettes instead of storing a flag that
+// TODO: Derive builtin status from the position in Palettes instead of storing a flag that
 // every upsert and test literal must keep false.
 /// A named palette that the Palette row can select.
 #[derive(Clone, Debug, PartialEq)]
@@ -106,7 +106,7 @@ pub struct Preset {
     pub builtin: bool,
 }
 
-/// Built-in palettes followed by validated user presets.
+/// Builtin palettes followed by validated user presets.
 #[derive(Debug, PartialEq)]
 pub struct Palettes {
     presets: Cow<'static, [Preset]>,
@@ -114,7 +114,7 @@ pub struct Palettes {
 
 impl Palettes {
     /// Original presets in selection order, with the default first.
-    pub fn builtin() -> Self {
+    pub(crate) fn builtin() -> Self {
         static PRESETS: std::sync::LazyLock<Vec<Preset>> = std::sync::LazyLock::new(|| {
             [
                 ("Black/white", vec!["#000", "#fff"], None),
@@ -196,7 +196,7 @@ impl Palettes {
         }
     }
 
-    /// Removes a user preset, rejecting built-ins and missing indices.
+    /// Removes a user preset, rejecting builtin presets and missing indices.
     pub(crate) fn remove(&mut self, i: usize) -> Result<(), String> {
         match self.get(i) {
             None => Err("preset does not exist".into()),
@@ -394,7 +394,7 @@ pub(crate) fn round(value: f64) -> f64 {
 
 impl Card {
     /// Unknown template identifiers select the default card.
-    pub fn from_id(id: &str) -> Self {
+    pub(crate) fn from_id(id: &str) -> Self {
         CARDS
             .iter()
             .find(|card| card.id == id)
@@ -442,7 +442,7 @@ pub struct Template {
 
 impl Template {
     /// Copies settings so later preset edits cannot alter this template.
-    pub fn capture(name: String, settings: &Settings) -> Self {
+    pub(crate) fn capture(name: String, settings: &Settings) -> Self {
         Self {
             name,
             palette_name: settings.palette.name().into(),
@@ -511,12 +511,12 @@ impl Templates {
     }
 
     /// Selection index for an exact name match.
-    pub fn find(&self, name: &str) -> Option<usize> {
+    pub(crate) fn find(&self, name: &str) -> Option<usize> {
         self.iter().position(|template| template.name == name)
     }
 
     /// Validates and replaces a template by name, or appends it.
-    pub fn upsert(&mut self, mut template: Template) -> Result<usize, String> {
+    pub(crate) fn upsert(&mut self, mut template: Template) -> Result<usize, String> {
         validate_name(&template.name, "template")?;
         // TODO: Templates and presets are separate lists, so decide whether this clash rule is
         // needed at all.

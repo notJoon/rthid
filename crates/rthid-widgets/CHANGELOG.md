@@ -20,10 +20,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `TextInput::insert_str` returns the number of characters inserted.
   `TextInput::edit` accepts cursor and editing operations directly.
 
-### Changed
-
-- Unused `Outcome` values trigger a warning. Match the result or explicitly
-  discard it with `let _ =` when only the state change matters.
+- Remove `Outcome` and `TextInput::handle_key`. Frontends bind input to
+  `Edit` and handle submit and cancel.
+- Remove `ListView::invalidate`. Use `reset_scroll` when replacing a list.
 
 ### Fixed
 

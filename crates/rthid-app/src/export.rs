@@ -1,4 +1,4 @@
-//! Companion PNG and mass-study SVG destinations and latest write errors.
+//! Companion PNG and mass study SVG destinations and latest write errors.
 
 use crate::{
     Format,
@@ -119,7 +119,7 @@ impl ExportState {
     }
 
     /// Updates the retained error and reports whether the status changed.
-    /// Export errors are always `Op::Encode` and use the same reason-before-path shape.
+    /// Export errors are always `Op::Encode` and use the same reason before path shape.
     pub(crate) fn complete(&mut self, result: Result<(), &IoError>) -> bool {
         let error = result
             .err()
@@ -362,14 +362,14 @@ impl Export {
     }
 }
 
-/// Mass-study SVG destination and latest status.
+/// Mass study SVG destination and latest status.
 pub(crate) struct MassExport {
     state: ExportState,
     version: Option<u64>,
 }
 
 impl MassExport {
-    /// Retains the destination for future mass-study writes.
+    /// Retains the destination for future mass study writes.
     pub(crate) fn new(path: PathBuf) -> Self {
         Self {
             state: ExportState::new(path, "SVG"),

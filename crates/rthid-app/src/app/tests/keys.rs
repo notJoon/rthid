@@ -3,15 +3,15 @@ use super::*;
 #[test]
 fn ignored_input_only_redraws_when_it_clears_visible_state() {
     let mut app = App::empty();
-    let geometry = app.geometry(preview_area());
+    let geometry = app.geometry(preview_area().into());
     let ignored = key(KeyCode::Other);
-    assert!(!app.handle_key_with_limit(ignored, &geometry, 0));
+    assert!(!app.handle_key(ignored, &geometry));
     app.set_notice("notice".into());
-    assert!(app.handle_key_with_limit(ignored, &geometry, 0));
+    assert!(app.handle_key(ignored, &geometry));
     assert!(app.notice().is_none());
-    assert!(!app.finish_paste("plain text"));
-    assert!(app.handle_key_with_limit(key(KeyCode::Char('?')), &geometry, 0));
-    assert!(app.finish_paste("plain text"));
+    assert!(!app.paste("plain text", None));
+    assert!(app.handle_key(key(KeyCode::Char('?')), &geometry));
+    assert!(app.paste("plain text", None));
 }
 
 #[test]
@@ -46,7 +46,7 @@ fn backtab_cycles_focus_backward() {
                     ..Modifiers::NONE
                 },
             ),
-            &app.geometry(preview_area()),
+            &app.geometry(preview_area().into()),
         );
         assert_eq!(app.focus, expected);
     }
@@ -107,7 +107,7 @@ fn local_keys_only_change_the_focused_block() {
     let mut app = app_at(Setting::Brightness);
     app.focus = Focus::Brush;
     press(&mut app, KeyCode::Down);
-    assert_eq!(app.brush.picker.selected(BrushRow::ALL.len()), Some(1));
+    assert_eq!(app.brush.cursor.selected(BrushRow::ALL.len()), Some(1));
 
     let mut app = app_at(Setting::Brightness);
     press(&mut app, KeyCode::Char('n'));
@@ -160,7 +160,7 @@ fn empty_preview_ignores_navigation_but_keeps_panel_edits() {
             PointerKind::Down(PointerButton::Left),
             2,
             3,
-            &app.geometry(area),
+            &app.geometry(area.into()),
         );
         assert_eq!(app.view.viewport.zoom, Zoom::Fit);
         assert_eq!((app.view.viewport.x, app.view.viewport.y), (0, 0));
@@ -193,7 +193,7 @@ fn quit_keys_and_ctrl_chords() {
     let mut app = app_at(Setting::Card);
     let mut release = key(KeyCode::Char('q'));
     release.kind = KeyKind::Release;
-    app.handle_key(release, &app.geometry(preview_area()));
+    app.handle_key(release, &app.geometry(preview_area().into()));
     assert!(!app.quit);
     let version = versions(&app);
     ctrl(&mut app, 'r');

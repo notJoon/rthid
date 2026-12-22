@@ -1,4 +1,4 @@
-//! List navigation, group visibility and confirmation decisions.
+//! List navigation and group visibility.
 
 use crate::input::{Key, KeyCode, KeyKind, Modifiers};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,7 +19,7 @@ pub enum Outcome<T> {
 
 /// Pointer action resolved against the displayed list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ListAction {
+pub enum ListHit {
     /// Left click on a visible row.
     Click(usize),
     /// Left drag over a visible row.
@@ -40,7 +40,7 @@ pub struct Selection {
 }
 impl Selection {
     /// Starts a fresh list at the preferred index.
-    pub fn new(selected: usize) -> Self {
+    pub(crate) fn new(selected: usize) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
             selected,
@@ -49,7 +49,7 @@ impl Selection {
         }
     }
     /// Marks rows that changed order.
-    pub fn invalidate(&mut self) {
+    pub(crate) fn invalidate(&mut self) {
         self.revision += 1;
     }
     /// Preferred row before clamping to available items.
@@ -63,12 +63,12 @@ impl Selection {
     }
 
     /// Sets the preferred row.
-    pub fn select(&mut self, index: usize) {
+    pub(crate) fn select(&mut self, index: usize) {
         self.selected = index;
     }
 
     /// Navigates, submits or cancels using the current row count.
-    pub fn handle_key(&mut self, key: Key, len: usize) -> Outcome<usize> {
+    pub(crate) fn handle_key(&mut self, key: Key, len: usize) -> Outcome<usize> {
         if key.kind == KeyKind::Release {
             return Outcome::Consumed;
         }
@@ -91,9 +91,9 @@ impl Selection {
     }
 
     /// A second click on the selected row activates it.
-    pub fn act(&mut self, action: Option<ListAction>, len: usize) -> Outcome<usize> {
+    pub(crate) fn act(&mut self, action: Option<ListHit>, len: usize) -> Outcome<usize> {
         match action {
-            Some(ListAction::Click(i)) if i < len => {
+            Some(ListHit::Click(i)) if i < len => {
                 let selected = self.selected(len);
                 self.select(i);
                 if selected == Some(i) {
@@ -102,10 +102,8 @@ impl Selection {
                     Outcome::Consumed
                 }
             }
-            Some(ListAction::Up) => self.handle_key(Key::new(KeyCode::Up, Modifiers::NONE), len),
-            Some(ListAction::Down) => {
-                self.handle_key(Key::new(KeyCode::Down, Modifiers::NONE), len)
-            }
+            Some(ListHit::Up) => self.handle_key(Key::new(KeyCode::Up, Modifiers::NONE), len),
+            Some(ListHit::Down) => self.handle_key(Key::new(KeyCode::Down, Modifiers::NONE), len),
             _ => Outcome::Ignored,
         }
     }
@@ -122,7 +120,7 @@ pub enum Row {
 /// Visible groups and their shared cursor.
 pub struct Outline {
     /// Cursor in flattened display order.
-    pub picker: Selection,
+    pub cursor: Selection,
     collapsed: Vec<bool>,
 }
 impl Outline {
@@ -130,9 +128,9 @@ impl Outline {
     ///
     /// The cursor starts on the first item when group zero has items, or the
     /// first header otherwise.
-    pub fn new(lens: &[usize]) -> Self {
+    pub(crate) fn new(lens: &[usize]) -> Self {
         Self {
-            picker: Selection::new(usize::from(lens.first().is_some_and(|&len| len > 0))),
+            cursor: Selection::new(usize::from(lens.first().is_some_and(|&len| len > 0))),
             collapsed: Vec::new(),
         }
     }
@@ -143,7 +141,7 @@ impl Outline {
     /// groups. Returns `None` only when there are no groups. The cursor keeps its visible position when group sizes change.
     pub fn selected(&self, lens: &[usize]) -> Option<Row> {
         let count = self.rows(lens).count();
-        self.picker
+        self.cursor
             .selected(count)
             .and_then(|index| self.rows(lens).nth(index))
     }
@@ -151,7 +149,7 @@ impl Outline {
     /// Selects `row`, clamping a missing row to the last visible row.
     ///
     /// Selecting an item inside a collapsed group expands that group first.
-    pub fn select(&mut self, row: Row, lens: &[usize]) {
+    pub(crate) fn select(&mut self, row: Row, lens: &[usize]) {
         self.resize(lens);
         if let Row::Item(item) = row
             && let Some(group) = item_group(item, lens)
@@ -162,7 +160,7 @@ impl Outline {
             .rows(lens)
             .position(|candidate| candidate == row)
             .unwrap_or_else(|| self.rows(lens).count().saturating_sub(1));
-        self.picker.select(index);
+        self.cursor.select(index);
     }
 
     /// Returns whether `group` is collapsed.
@@ -178,14 +176,14 @@ impl Outline {
     /// [`Selection::handle_key`]. Enter submits a selected item by its flat
     /// index, while Enter, Left/h, and Right/l toggle, collapse, and expand a
     /// selected header. Enter on an outline with no groups is consumed.
-    pub fn handle_key(&mut self, key: Key, lens: &[usize]) -> Outcome<usize> {
+    pub(crate) fn handle_key(&mut self, key: Key, lens: &[usize]) -> Outcome<usize> {
         self.resize(lens);
         let count = self.rows(lens).count();
-        match self.picker.handle_key(key, count) {
+        match self.cursor.handle_key(key, count) {
             Outcome::Submit(index) => self.activate_index(index, lens),
             Outcome::Ignored if !(key.modifiers.control || key.modifiers.alt) => {
                 let Some(Row::Header(group)) = self
-                    .picker
+                    .cursor
                     .selected(count)
                     .and_then(|i| self.rows(lens).nth(i))
                 else {
@@ -203,11 +201,11 @@ impl Outline {
     }
 
     /// Headers toggle on the first click.
-    pub fn act(&mut self, action: Option<ListAction>, lens: &[usize]) -> Outcome<usize> {
+    pub(crate) fn act(&mut self, action: Option<ListHit>, lens: &[usize]) -> Outcome<usize> {
         self.resize(lens);
         let count = self.rows(lens).count();
-        let outcome = self.picker.act(action, count);
-        if let Some(ListAction::Click(index)) = action
+        let outcome = self.cursor.act(action, count);
+        if let Some(ListHit::Click(index)) = action
             && outcome != Outcome::Ignored
             && matches!(self.rows(lens).nth(index), Some(Row::Header(_)))
         {
@@ -233,7 +231,7 @@ impl Outline {
     fn set_collapsed(&mut self, group: usize, collapsed: bool) {
         if self.collapsed[group] != collapsed {
             self.collapsed[group] = collapsed;
-            self.picker.invalidate();
+            self.cursor.invalidate();
         }
     }
 
@@ -268,47 +266,6 @@ fn item_group(item: usize, lens: &[usize]) -> Option<usize> {
         first += len;
     }
     None
-}
-
-/// Question and action retained until the user decides.
-pub struct Confirm {
-    message: String,
-    /// Verb shown for an affirmative answer.
-    pub action: &'static str,
-    /// Optional context above the choices.
-    pub detail: Option<String>,
-}
-impl Confirm {
-    /// Opens a question with the default affirmative label.
-    pub fn new(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-            action: "yes",
-            detail: None,
-        }
-    }
-    /// Names the affirmative action.
-    pub fn action_label(mut self, label: &'static str) -> Self {
-        self.action = label;
-        self
-    }
-    /// Adds context to the question.
-    pub fn detail(mut self, detail: impl Into<String>) -> Self {
-        self.detail = Some(detail.into());
-        self
-    }
-    /// Title of the pending question.
-    pub fn message(&self) -> &str {
-        &self.message
-    }
-    /// Only an unmodified lowercase y confirms.
-    pub(crate) fn handle_key(&self, key: Key) -> Outcome<()> {
-        match (key.kind, key.code, key.modifiers) {
-            (KeyKind::Release, ..) => Outcome::Consumed,
-            (_, KeyCode::Char('y'), Modifiers::NONE) => Outcome::Submit(()),
-            _ => Outcome::Cancel,
-        }
-    }
 }
 
 #[cfg(test)]

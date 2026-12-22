@@ -1,4 +1,4 @@
-//! Fixed-choice parameter dropdowns with non-selectable section headers.
+//! Fixed choice parameter dropdowns with non selectable section headers.
 
 use super::{Effect, Next, Step};
 use crate::selection::{Outcome, Selection};
@@ -9,7 +9,7 @@ pub struct Dropdown {
     /// Parameter applied only on confirmation.
     pub setting: Setting,
     /// Cursor over labels and section headers.
-    pub list: Selection,
+    pub cursor: Selection,
 }
 
 impl Dropdown {
@@ -40,7 +40,7 @@ impl Dropdown {
         settings: &Settings,
     ) -> Step {
         let entries = self.entries();
-        let selected = self.list.selected(entries.len()).unwrap();
+        let selected = self.cursor.selected(entries.len()).unwrap();
         if entries[selected].0.is_none() {
             let next = if mouse_click {
                 before
@@ -53,7 +53,7 @@ impl Dropdown {
                 }
                 .unwrap_or(before)
             };
-            self.list.select(next);
+            self.cursor.select(next);
             return Step::stay();
         }
         match outcome {

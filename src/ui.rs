@@ -21,7 +21,7 @@ use crate::{
     view::{Pixels, View},
     viewport,
 };
-pub(crate) use fields::Fields;
+pub(crate) use fields::TextFields;
 use lists::Lists;
 use modal::{confirm_lines, modal_hints, modal_layout};
 use modal::{dropdown_rows, editor_prefix, editor_rows, preset_rows, swatch_span, template_rows};
@@ -239,9 +239,9 @@ fn zoom_hint(app: &App, geometry: &viewport::PreviewGeometry) -> Option<Hint> {
     Some(Hint::new(key, "zoom"))
 }
 
-fn hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hint> {
+fn hints(scroll: u16, app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hint> {
     if app.overlay_open() || app.source_path().is_none() {
-        return main_hints(app, geometry);
+        return main_hints(scroll, app, geometry);
     }
 
     // Priority: focus controls, layer actions, brush toggle, history, generic hints.
@@ -293,10 +293,10 @@ fn brush_hints(app: &App) -> Vec<Hint> {
     .collect()
 }
 
-fn main_hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hint> {
+fn main_hints(scroll: u16, app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hint> {
     if let Some(keys) = &app.keys {
         let max = key_help_scroll_max(app, geometry.area.height);
-        let offset = keys.scroll.min(max);
+        let offset = scroll.min(max);
         let mut hints = vec![
             Hint::new("Esc", "close"),
             Hint::new("?", if keys.all { "this region" } else { "all keys" }),
@@ -505,10 +505,10 @@ pub fn layout(screen: impl Into<Rect>, layer_count: usize) -> Layout {
 pub(crate) const CELL_ASPECT: f64 = 2.25;
 
 /// Enlarged dots use the two halves of a terminal cell.
-pub(crate) fn terminal_units(aspect: f64) -> viewport::Units {
-    viewport::Units {
+pub(crate) fn terminal_units(aspect: f64) -> viewport::DisplayUnits {
+    viewport::DisplayUnits {
         aspect,
-        exact: (1, 2),
+        native_dots: (1, 2),
     }
 }
 
@@ -532,7 +532,8 @@ pub struct Renderer {
     /// Requested maximum inset size.
     pub(crate) minimap_inner: Option<ratatui::layout::Size>,
     lists: Lists,
-    fields: Fields,
+    fields: TextFields,
+    help_scroll: u16,
     graphics: Option<Graphics>,
     overviews: cells::OverviewCaches,
 }
@@ -559,7 +560,7 @@ impl Renderer {
     }
 
     /// Measures the available preview and inset in terminal cells.
-    pub(crate) fn preview_surface(&self, app: &App, area: Rect) -> viewport::Surface {
+    pub(crate) fn preview_surface(&self, app: &App, area: Rect) -> viewport::PreviewSurface {
         self.surface(area, self.image_mode(app))
     }
 
@@ -572,7 +573,7 @@ impl Renderer {
     }
 
     /// Describes sampling and the space available for a minimap.
-    pub(super) fn surface(&self, area: Rect, image: bool) -> viewport::Surface {
+    pub(super) fn surface(&self, area: Rect, image: bool) -> viewport::PreviewSurface {
         let aspect = self.cell_aspect.unwrap_or(CELL_ASPECT);
         let minimap = (!image).then(|| {
             self.minimap_inner.unwrap_or_else(|| {
@@ -580,12 +581,14 @@ impl Renderer {
                 Block::bordered().inner(frame).as_size()
             })
         });
-        viewport::Surface {
+        viewport::PreviewSurface {
             area: crate::ui::area(area),
             units: terminal_units(aspect),
             border: 1,
             minimap: minimap.map(|size| (size.width, size.height)),
-            samples: self.glyphs.subcells(),
+            wheel_step: 6,
+            key_step: 1,
+            life_samples: self.glyphs.subcells(),
         }
     }
 }
@@ -689,16 +692,8 @@ impl Layout {
         position: Position,
         geometry: &viewport::PreviewGeometry,
     ) -> Option<Region> {
-        if geometry.area.contains(position.into()) {
-            if let Some(map) = geometry.minimap {
-                if map.map.contains(position.into()) {
-                    return Some(Region::Minimap);
-                }
-                if map.frame.contains(position.into()) {
-                    return Some(Region::MinimapBorder);
-                }
-            }
-            Some(Region::Preview)
+        if let Some(region) = geometry.region_at(position.into()) {
+            Some(region)
         } else if self.parameters.contains(position) {
             Some(Region::Parameters)
         } else if self.brush.contains(position) {
@@ -795,8 +790,8 @@ pub fn draw(frame: &mut Frame, app: &App, layout: &Layout, renderer: &mut Render
         .border_style(focus_style(app.focus == Focus::Parameters));
     let highlight = Style::default().fg(Color::Black).bg(Color::Cyan);
     rthid_widgets::render_outline(
-        renderer.lists.panel.prepare(&app.panel.picker),
-        app.panel.picker.index(),
+        renderer.lists.panel.prepare(&app.panel.cursor),
+        app.panel.cursor.index(),
         groups,
         ListRender {
             block: Some(block),
@@ -808,7 +803,7 @@ pub fn draw(frame: &mut Frame, app: &App, layout: &Layout, renderer: &mut Render
     for (cache, picker, (title, rows), area, focus) in [
         (
             &renderer.lists.brush,
-            &app.brush.picker,
+            &app.brush.cursor,
             brush_group(app),
             layout.brush,
             Focus::Brush,
@@ -838,7 +833,7 @@ pub fn draw(frame: &mut Frame, app: &App, layout: &Layout, renderer: &mut Render
     }
     frame.render_widget(
         Paragraph::new(hint_line(
-            &hints(app, &geometry),
+            &hints(renderer.help_scroll, app, &geometry),
             more_hint(app),
             layout.help.width,
         )),
@@ -849,9 +844,9 @@ pub fn draw(frame: &mut Frame, app: &App, layout: &Layout, renderer: &mut Render
         layout.status,
     );
     if app.keys.is_some() {
-        draw_key_help(frame, app, layout);
+        draw_key_help(frame, app, layout, renderer.help_scroll);
     } else if app.modal.is_some() {
-        renderer.fields.sync(app.modal.as_ref());
+        renderer.fields.sync(app);
         draw_modal(frame, app, layout, renderer);
     }
 }
@@ -916,10 +911,10 @@ impl Renderer {
 
     /// Applies a paste to the current editor before handling a dropped image.
     pub(crate) fn paste(&mut self, app: &mut App, text: &str) -> bool {
-        if let Some(modal) = &mut app.modal {
-            self.fields.paste(modal, text);
-        }
-        app.finish_paste(text)
+        let edited = app
+            .text_field()
+            .map(|field| self.fields.pasted(field, text));
+        app.paste(text, edited)
     }
     /// Dispatches a key to the active field and its enclosing dialog.
     pub(crate) fn handle_key(
@@ -928,18 +923,28 @@ impl Renderer {
         key: crate::input::Key,
         geometry: &viewport::PreviewGeometry,
     ) -> bool {
-        if app.keys.is_none()
-            && let Some(modal) = &mut app.modal
-            && self.fields.key(modal, key)
-        {
-            return app.finish_text_key();
+        use crate::input::KeyCode;
+        if app.keys.is_none() && self.fields.key(app, key) {
+            return true;
         }
-        let max = app
-            .keys
-            .as_ref()
-            .map_or(0, |_| key_help_scroll_max(app, geometry.area.height));
-        let redraw = app.handle_key_with_limit(key, geometry, max);
-        self.fields.sync(app.modal.as_ref());
+        if app.keys.is_none() {
+            self.help_scroll = 0;
+        } else if key.kind != crate::input::KeyKind::Release {
+            let max = key_help_scroll_max(app, geometry.area.height);
+            self.help_scroll = self.help_scroll.min(max);
+            if !(key.modifiers.control || key.modifiers.alt) {
+                self.help_scroll = match key.code {
+                    KeyCode::Char('?') => 0,
+                    KeyCode::Up | KeyCode::Char('k') => self.help_scroll.saturating_sub(1),
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        self.help_scroll.saturating_add(1).min(max)
+                    }
+                    _ => self.help_scroll,
+                };
+            }
+        }
+        let redraw = app.handle_key(key, geometry);
+        self.fields.sync(app);
         redraw
     }
 }
@@ -950,14 +955,14 @@ fn key_help_scroll_max(app: &App, height: u16) -> u16 {
     left.size().1.max(right.size().1).saturating_sub(height)
 }
 
-fn draw_key_help(frame: &mut Frame, app: &App, layout: &Layout) {
+fn draw_key_help(frame: &mut Frame, app: &App, layout: &Layout, scroll: u16) {
     let (left, right) = key_help(app);
     let area = key_help_area(app, layout);
     let inner = key_help_dialog(app).render(area, frame.buffer_mut());
     let content = inner.inner(Margin::new(1, 0));
     let height = left.size().1.max(right.size().1);
     let max = key_help_scroll_max(app, content.height);
-    let offset = app.keys.as_ref().map_or(0, |keys| keys.scroll).min(max);
+    let offset = scroll.min(max);
     let mut buffer = Buffer::empty(Rect::new(0, 0, content.width, height));
     left.render(buffer.area, &mut buffer);
     let right_offset = left.size().0.saturating_add(KEY_HELP_GAP);
@@ -1026,7 +1031,7 @@ fn draw_modal(frame: &mut Frame, app: &App, screen_layout: &Layout, renderer: &m
         Modal::Dropdown(dropdown) => ModalContent {
             title: dropdown.setting.list_title().unwrap(),
             rows: dropdown_rows(dropdown),
-            picker: Some(&dropdown.list),
+            picker: Some(&dropdown.cursor),
         },
         Modal::Confirm { question, .. }
         | Modal::Presets {
@@ -1113,8 +1118,8 @@ fn draw_modal(frame: &mut Frame, app: &App, screen_layout: &Layout, renderer: &m
             if let Some(cursor) = cursor {
                 frame.set_cursor_position(cursor);
             }
-            renderer.lists.modal.prepare(&picker.list).render(
-                picker.list.index(),
+            renderer.lists.modal.prepare(&picker.cursor).render(
+                picker.cursor.index(),
                 rows,
                 ListRender {
                     highlight: Style::default().bg(Color::DarkGray),
@@ -1124,7 +1129,7 @@ fn draw_modal(frame: &mut Frame, app: &App, screen_layout: &Layout, renderer: &m
             return;
         }
         Modal::Templates {
-            list,
+            cursor: list,
             prompt,
             confirm,
         } => {
@@ -1157,7 +1162,10 @@ fn draw_modal(frame: &mut Frame, app: &App, screen_layout: &Layout, renderer: &m
                 }
             }
         }
-        Modal::Presets { list, confirm } => {
+        Modal::Presets {
+            cursor: list,
+            confirm,
+        } => {
             let rows = preset_rows(&app.modal_ctx());
             ModalContent {
                 title: confirm
@@ -1181,7 +1189,7 @@ fn draw_modal(frame: &mut Frame, app: &App, screen_layout: &Layout, renderer: &m
             ModalContent {
                 title: "Preset editor",
                 rows: editor_rows(editor),
-                picker: Some(&editor.rows),
+                picker: Some(&editor.cursor),
             }
         }
     };
@@ -1495,7 +1503,7 @@ fn brush_field(app: &App) -> String {
 mod tests {
     use super::*;
     use crate::input::{Key, KeyCode, Modifiers, PointerButton, PointerKind};
-    use crate::test_support::TestApp as App;
+    use crate::test_support::TestApp;
     use crate::{
         app::KeyOverlay,
         settings::{BUSINESS_CARD, Dither, Preset, Template},
@@ -1507,7 +1515,11 @@ mod tests {
     };
     use std::io::{self, BufWriter, Write};
 
-    fn status(app: &App, geometry: &viewport::PreviewGeometry, report: PreviewReport) -> String {
+    fn status(
+        app: &TestApp,
+        geometry: &viewport::PreviewGeometry,
+        report: PreviewReport,
+    ) -> String {
         super::status(cells::Glyphs::default(), app, geometry, report)
     }
 
@@ -1539,10 +1551,10 @@ mod tests {
 
     #[test]
     fn g_starts_life_from_the_visible_dither_and_space_turns_it_off() {
-        let mut app = App::builtin(RgbaImage::from_pixel(4, 4, image::Rgba([255; 4])), None);
-        let layer = app.document.add_layer("Burn".into());
+        let mut app = TestApp::builtin(RgbaImage::from_pixel(4, 4, image::Rgba([255; 4])), None);
+        let layer = app.document.test_add_layer("Burn".into());
         app.document
-            .paint(layer, |map| map.add(1, 1, -8 * rthid_app::document::STOP));
+            .test_stroke(layer, 1, 1, -8 * rthid_app::document::STOP);
         app.settings.palette = crate::settings::Palette::custom(&["#000", "#fff"]);
         app.view.mode = View::Dithered;
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
@@ -1573,12 +1585,12 @@ mod tests {
             (Setting::Card, "Postcard 100x148"),
             (Setting::Mode, "color"),
         ] {
-            let mut app = App::builtin(RgbaImage::new(4, 4), None);
+            let mut app = TestApp::builtin(RgbaImage::new(4, 4), None);
             let index = Setting::ALL
                 .iter()
                 .position(|item| *item == setting)
                 .unwrap();
-            app.panel.select(Row::Item(index), &GROUP_LENS);
+            app.panel.test_select(Row::Item(index), &GROUP_LENS);
             let mut terminal = Terminal::new(TestBackend::new(100, 45)).unwrap();
             let mut renderer = Renderer::default();
             let screen = layout(Rect::new(0, 0, 100, 45), 0);
@@ -1628,7 +1640,7 @@ mod tests {
 
     #[test]
     fn brush_title_tracks_active_mode() {
-        let mut app = App::builtin(RgbaImage::new(16, 16), None);
+        let mut app = TestApp::builtin(RgbaImage::new(16, 16), None);
         let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
         let mut renderer = Renderer::default();
         let screen = test_layout(100, 40, 0);
@@ -1651,13 +1663,12 @@ mod tests {
 
     #[test]
     fn discard_choices_are_inside_the_dialog() {
-        let mut app = App::builtin(RgbaImage::new(16, 16), None);
+        let mut app = TestApp::builtin(RgbaImage::new(16, 16), None);
         let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
         let mut renderer = Renderer::default();
         let screen = test_layout(100, 40, 0);
         let geometry = app.geometry(screen.preview);
-        let name = app.document.next_layer_name();
-        app.document.add_layer(name);
+        app.document.test_add_layer("Layer 1".into());
         app.handle_key(key(KeyCode::Char('q')), &geometry);
         draw_text(&mut terminal, &app, &mut renderer);
         let area = modal_layout(
@@ -1688,9 +1699,9 @@ mod tests {
 
     #[test]
     fn independent_blocks_keep_their_titles_and_only_focus_has_a_cyan_border() {
-        let mut app = App::builtin(RgbaImage::new(4, 4), None);
+        let mut app = TestApp::builtin(RgbaImage::new(4, 4), None);
         for index in 0..12 {
-            app.document.add_layer(format!("Layer {}", index + 1));
+            app.document.test_add_layer(format!("Layer {}", index + 1));
         }
         let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
         let mut renderer = Renderer::default();
@@ -1722,7 +1733,7 @@ mod tests {
                 );
             }
         }
-        app.layers.select(11);
+        app.layers.test_select(11);
         draw_text(&mut terminal, &app, &mut renderer);
         assert!(renderer.lists.layers.view.offset() > 0);
         let buffer = terminal.backend().buffer();
@@ -1741,8 +1752,8 @@ mod tests {
 
     #[test]
     fn layer_visibility_hit_follows_the_rendered_mark() {
-        let mut app = App::builtin(RgbaImage::new(4, 4), None);
-        app.document.add_layer("Ink".into());
+        let mut app = TestApp::builtin(RgbaImage::new(4, 4), None);
+        app.document.test_add_layer("Ink".into());
         let layout = test_layout(100, 40, 1);
         let geometry = app.geometry(layout.preview);
         let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
@@ -1764,7 +1775,7 @@ mod tests {
 
     #[test]
     fn brush_panel_changed_count_status_and_hints() {
-        let mut app = App::builtin(RgbaImage::new(120, 120), None);
+        let mut app = TestApp::builtin(RgbaImage::new(120, 120), None);
         let (title, rows) = brush_group(&app);
         assert_eq!(title.to_string(), "Brush");
         assert_eq!(
@@ -1783,7 +1794,7 @@ mod tests {
         assert_eq!(rows.len(), BrushRow::ALL.len());
         app.brush.active = true;
         assert!(status(&app, &geometry, PreviewReport::default()).contains("Brush Dodge 24px 25%"));
-        let actual = hints(&app, &geometry);
+        let actual = hints(0, &app, &geometry);
         let position = |hint| {
             actual
                 .iter()
@@ -1793,16 +1804,16 @@ mod tests {
         assert!(position(BRUSH_TOGGLE) < position(BRUSH_MODE));
         assert!(position(BRUSH_MODE) < position(PAINT_DRAG));
         assert!(position(PAINT_DRAG) < position(Hint::new("n", "new layer")));
-        app.brush.picker.select(1);
-        assert!(hints(&app, &geometry).contains(&Hint::new("d", "reset")));
+        app.brush.cursor.test_select(1);
+        assert!(hints(0, &app, &geometry).contains(&Hint::new("d", "reset")));
         app.brush.active = false;
-        assert!(!hints(&app, &geometry).contains(&PAINT_DRAG));
+        assert!(!hints(0, &app, &geometry).contains(&PAINT_DRAG));
     }
 
     #[test]
     fn layer_block_renders_top_first_visibility_target_and_count() {
         let mut app = hint_fixture(HintState::Layer);
-        app.document.set_visible(1, false);
+        app.document.test_set_visible(1, false);
         let (_, items) = layer_group(&app);
         assert_eq!(
             items.iter().map(ToString::to_string).collect::<Vec<_>>(),
@@ -1834,7 +1845,7 @@ mod tests {
             Focus::Layers,
         ] {
             app.focus = focus;
-            let hints = hints(&app, &geometry);
+            let hints = hints(0, &app, &geometry);
             for expected in [Hint::new("n", "new layer"), UNDO_PAINT, REDO_PAINT] {
                 assert!(hints.contains(&expected), "{expected:?}");
             }
@@ -1842,10 +1853,10 @@ mod tests {
                 assert_eq!(hints.contains(&expected), focus == Focus::Layers);
             }
         }
-        app.modal = Some(Modal::templates());
-        assert!(!hints(&app, &geometry).contains(&Hint::new("n", "new layer")));
-        let app = App::empty();
-        assert!(!hints(&app, &geometry).contains(&Hint::new("n", "new layer")));
+        app.modal = Some(Modal::test_templates());
+        assert!(!hints(0, &app, &geometry).contains(&Hint::new("n", "new layer")));
+        let app = TestApp::empty();
+        assert!(!hints(0, &app, &geometry).contains(&Hint::new("n", "new layer")));
     }
 
     #[test]
@@ -1861,10 +1872,14 @@ mod tests {
         for state in [HintState::Brush, HintState::BrushOn, HintState::Layer] {
             let app = hint_fixture(state);
             let screen = layout(Rect::new(0, 0, 120, 40), app.document.layers().len());
-            before(&hints(&app, &app.geometry(screen.preview)), "b", "Ctrl+Z");
+            before(
+                &hints(0, &app, &app.geometry(screen.preview)),
+                "b",
+                "Ctrl+Z",
+            );
         }
 
-        let hint_row = |app: &App| {
+        let hint_row = |app: &TestApp| {
             let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
             draw_text(&mut terminal, app, &mut Renderer::default());
             let screen = layout(terminal.size().unwrap(), app.document.layers().len());
@@ -1895,7 +1910,7 @@ mod tests {
             let app = hint_fixture(state);
             let screen = test_layout(100, 40, app.document.layers().len());
             assert_eq!(
-                hints(&app, &app.geometry(screen.preview)).contains(&ListView::MOVE),
+                hints(0, &app, &app.geometry(screen.preview)).contains(&ListView::MOVE),
                 shown,
                 "{state:?}"
             );
@@ -1921,7 +1936,7 @@ mod tests {
 
     fn draw_text(
         terminal: &mut Terminal<TestBackend>,
-        app: &App,
+        app: &TestApp,
         renderer: &mut Renderer,
     ) -> String {
         terminal
@@ -1978,28 +1993,32 @@ mod tests {
         EditorInput,
     }
 
-    fn hint_fixture(state: HintState) -> App {
+    fn hint_fixture(state: HintState) -> TestApp {
+        use crate::modal::Confirm;
         use crate::modal::{Editor, OnYes};
-        use crate::selection::Confirm;
 
         let mut app = match state {
-            HintState::EmptyPanel | HintState::EmptyPreview | HintState::OpenFile => App::empty(),
-            HintState::SmallFitPreview => App::builtin(RgbaImage::new(10, 10), None),
-            _ => App::builtin(RgbaImage::new(120, 120), None),
+            HintState::EmptyPanel | HintState::EmptyPreview | HintState::OpenFile => {
+                TestApp::empty()
+            }
+            HintState::SmallFitPreview => TestApp::builtin(RgbaImage::new(10, 10), None),
+            _ => TestApp::builtin(RgbaImage::new(120, 120), None),
         };
-        let add_templates = |app: &mut App| {
+        let add_templates = |app: &mut TestApp| {
             for (name, seed) in [("One", 1), ("Two", 2), ("Three", 3)] {
                 let mut settings = app.settings.clone();
                 settings.seed = seed;
                 app.library
                     .templates
-                    .upsert(Template::capture(name.into(), &settings))
+                    .test_upsert(Template::test_capture(name.into(), &settings))
                     .unwrap();
             }
         };
         let row = |setting| Setting::ALL.iter().position(|s| *s == setting).unwrap();
         match state {
-            HintState::EmptyPanel => app.panel.select(Row::Item(row(Setting::Zoom)), &GROUP_LENS),
+            HintState::EmptyPanel => app
+                .panel
+                .test_select(Row::Item(row(Setting::Zoom)), &GROUP_LENS),
             HintState::EmptyPreview | HintState::FitPreview | HintState::SmallFitPreview => {
                 app.focus = Focus::Preview
             }
@@ -2014,39 +2033,35 @@ mod tests {
             | HintState::HiddenTarget => {
                 for _ in 0..3 {
                     let name = format!("Layer {}", app.document.layers().len() + 1);
-                    app.document.add_layer(name);
+                    app.document.test_add_layer(name);
                 }
-                app.document.select(Some(1));
-                let before = app.document.layers()[1].exposure.clone();
-                app.document.paint(1, |map| map.add(0, 0, 256));
-                app.document.commit_stroke(1, before);
-                let before = app.document.layers()[1].exposure.clone();
-                app.document.paint(1, |map| map.add(0, 0, 256));
-                app.document.commit_stroke(1, before);
+                app.document.test_select(Some(1));
+                app.document.test_stroke(1, 0, 0, 256);
+                app.document.test_stroke(1, 0, 0, 256);
                 if matches!(state, HintState::LayerRedo) {
-                    app.document.undo(1);
+                    app.document.test_undo(1);
                 }
                 app.focus = if matches!(state, HintState::Brush | HintState::BrushOn) {
-                    app.brush.picker.select(1);
+                    app.brush.cursor.test_select(1);
                     Focus::Brush
                 } else {
                     Focus::Layers
                 };
                 app.brush.active = matches!(state, HintState::BrushOn | HintState::HiddenTarget);
                 if matches!(state, HintState::HiddenTarget) {
-                    app.document.set_visible(1, false);
+                    app.document.test_set_visible(1, false);
                 }
-                app.layers.select(1);
+                app.layers.test_select(1);
             }
             HintState::LayersEmpty => app.focus = Focus::Layers,
             HintState::LayerOne => {
-                app.document.add_layer("Layer 1".into());
+                app.document.test_add_layer("Layer 1".into());
                 app.focus = Focus::Layers;
-                app.layers.select(0);
+                app.layers.test_select(0);
             }
             HintState::FitPanel => {
                 app.panel
-                    .select(Row::Item(row(Setting::Brightness)), &GROUP_LENS);
+                    .test_select(Row::Item(row(Setting::Brightness)), &GROUP_LENS);
                 app.settings.tone.brightness = 0.1;
             }
             HintState::OverflowPreview => {
@@ -2054,7 +2069,8 @@ mod tests {
                 app.view.viewport.zoom = viewport::Zoom::In(1);
             }
             HintState::Seed | HintState::SeedPreview => {
-                app.panel.select(Row::Item(row(Setting::Seed)), &GROUP_LENS);
+                app.panel
+                    .test_select(Row::Item(row(Setting::Seed)), &GROUP_LENS);
                 app.settings.dither = Dither::Noise;
                 app.settings.seed = 7;
                 app.focus = if matches!(state, HintState::SeedPreview) {
@@ -2064,20 +2080,22 @@ mod tests {
                 };
             }
             HintState::Header | HintState::CollapsedHeader => {
-                app.panel.select(Row::Header(1), &GROUP_LENS);
+                app.panel.test_select(Row::Header(1), &GROUP_LENS);
                 if matches!(state, HintState::CollapsedHeader) {
-                    let _ = app.panel.handle_key(key(KeyCode::Enter), &GROUP_LENS);
+                    let _ = app.panel.test_handle_key(key(KeyCode::Enter), &GROUP_LENS);
                 }
             }
             HintState::DiffusionSkip => {
                 app.panel
-                    .select(Row::Item(row(Setting::Serpentine)), &GROUP_LENS);
+                    .test_select(Row::Item(row(Setting::Serpentine)), &GROUP_LENS);
             }
-            HintState::InactiveRow => app.panel.select(Row::Item(row(Setting::Seed)), &GROUP_LENS),
+            HintState::InactiveRow => app
+                .panel
+                .test_select(Row::Item(row(Setting::Seed)), &GROUP_LENS),
             HintState::Keys => app.keys = Some(KeyOverlay::default()),
             HintState::OpenFile => {
-                app.modal = Some(Modal::open_file("/images".into(), 1));
-                app.set_listing(
+                app.modal = Some(Modal::test_open_file("/images".into(), 1));
+                app.test_set_listing(
                     "/images".into(),
                     (0..3)
                         .map(|i| rthid_io::dir::Entry {
@@ -2088,37 +2106,37 @@ mod tests {
                         .collect(),
                 );
                 if let Some(Modal::OpenFile(picker)) = &mut app.modal {
-                    picker.list.select(1);
+                    picker.cursor.test_select(1);
                     picker.input = "/images/abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz.png".into();
                 }
             }
             HintState::Presets => {
-                app.modal = Some(Modal::presets(&app.settings, &app.library.palettes));
-                if let Some(Modal::Presets { list, .. }) = &mut app.modal {
-                    list.select(2);
+                app.modal = Some(Modal::test_presets(&app.settings, &app.library.palettes));
+                if let Some(Modal::Presets { cursor: list, .. }) = &mut app.modal {
+                    list.test_select(2);
                 }
             }
             HintState::PresetsConfirm => {
                 app.modal = Some(Modal::Presets {
-                    list: Selection::new(2),
+                    cursor: Selection::test_new(2),
                     confirm: Some((
-                        Confirm::new("Delete preset?").action_label("delete"),
+                        Confirm::test_question("Delete preset?", "delete", None),
                         OnYes::RemovePreset("Warm".into()),
                     )),
                 });
             }
-            HintState::TemplatesEmpty => app.modal = Some(Modal::templates()),
+            HintState::TemplatesEmpty => app.modal = Some(Modal::test_templates()),
             HintState::Templates => {
                 add_templates(&mut app);
                 app.modal = Some(Modal::Templates {
-                    list: Selection::new(1),
+                    cursor: Selection::test_new(1),
                     prompt: None,
                     confirm: None,
                 });
             }
             HintState::TemplatesPrompt => {
                 app.modal = Some(Modal::Templates {
-                    list: Selection::new(0),
+                    cursor: Selection::test_new(0),
                     prompt: Some("abcdefghijklmnopqrstuvwxyzabcdef".into()),
                     confirm: None,
                 });
@@ -2126,16 +2144,16 @@ mod tests {
             HintState::TemplatesConfirm => {
                 add_templates(&mut app);
                 app.modal = Some(Modal::Templates {
-                    list: Selection::new(1),
+                    cursor: Selection::test_new(1),
                     prompt: Some("Two".into()),
                     confirm: Some((
-                        Confirm::new("Overwrite template?").action_label("overwrite"),
+                        Confirm::test_question("Overwrite template?", "overwrite", None),
                         OnYes::OverwriteTemplate("Two".into()),
                     )),
                 });
             }
             HintState::EditorColor | HintState::EditorMode | HintState::EditorInput => {
-                let mut editor = Editor::new(
+                let mut editor = Editor::test_new(
                     &app.modal_ctx(),
                     Preset {
                         name: "Draft".into(),
@@ -2144,7 +2162,7 @@ mod tests {
                         builtin: false,
                     },
                 );
-                editor.rows.select(match state {
+                editor.cursor.test_select(match state {
                     HintState::EditorMode => 4,
                     HintState::EditorInput => 0,
                     _ => 2,
@@ -2227,8 +2245,8 @@ mod tests {
         HintState::EditorInput,
     ];
 
-    fn state_hints(app: &App, screen: &Layout) -> Vec<Hint> {
-        let mut result = hints(app, &app.geometry(screen.preview));
+    fn state_hints(app: &TestApp, screen: &Layout) -> Vec<Hint> {
+        let mut result = hints(0, app, &app.geometry(screen.preview));
         result.extend(more_hint(app));
         result
     }
@@ -2244,12 +2262,9 @@ mod tests {
             app.view.viewport.x = (geometry.grid.0 - geometry.visible.0) / 2;
             app.view.viewport.y = (geometry.grid.1 - geometry.visible.1) / 2;
         }
-        if matches!(key.code, KeyCode::Right | KeyCode::End)
-            && let Some(modal) = &mut app.modal
-            && modal.text_input_mut().is_some()
-        {
+        if matches!(key.code, KeyCode::Right | KeyCode::End) && app.text_field().is_some() {
             renderer.fields.key(
-                modal,
+                &mut app,
                 crate::test_support::key(if key.code == KeyCode::Right {
                     KeyCode::Left
                 } else {
@@ -2266,7 +2281,7 @@ mod tests {
     }
 
     fn draw_snapshot(
-        app: &mut App,
+        app: &mut TestApp,
         terminal: &mut Terminal<TestBackend>,
         renderer: &mut Renderer,
     ) -> (Buffer, bool, bool, bool) {
@@ -2314,9 +2329,11 @@ mod tests {
             Focus::Brush,
             Focus::Layers,
         ] {
-            let mut app = App::builtin(image::RgbaImage::new(4, 4), None);
+            let mut app = TestApp::builtin(image::RgbaImage::new(4, 4), None);
             app.focus = focus;
-            assert!(hints(&app, &app.geometry(test_layout(80, 30, 0).preview)).contains(&export));
+            assert!(
+                hints(0, &app, &app.geometry(test_layout(80, 30, 0).preview)).contains(&export)
+            );
         }
     }
 
@@ -2417,7 +2434,7 @@ mod tests {
         assert_eq!(app.focus, Focus::Preview);
         assert_eq!(app.panel.selected(&GROUP_LENS), selected);
         assert!(app.keys.is_some());
-        app.set_notice("notice".into());
+        app.test_set_notice("notice".into());
         app.handle_key(key(KeyCode::Esc), &geometry);
         assert!(app.keys.is_none());
         assert!(app.notice().is_none());
@@ -2486,39 +2503,51 @@ mod tests {
         let before = draw_text(&mut terminal, &app, &mut renderer);
         assert!(before.contains("↓ more"));
         assert!(!before.contains("↑ more"));
-        assert!(main_hints(&app, &geometry).contains(&Hint::new("Down/j", "scroll down")));
-        assert!(!main_hints(&app, &geometry).contains(&Hint::new("Up/k", "scroll up")));
+        assert!(
+            main_hints(renderer.help_scroll, &app, &geometry)
+                .contains(&Hint::new("Down/j", "scroll down"))
+        );
+        assert!(
+            !main_hints(renderer.help_scroll, &app, &geometry)
+                .contains(&Hint::new("Up/k", "scroll up"))
+        );
         for _ in 0..50 {
-            app.handle_key(key(KeyCode::Down), &geometry);
+            renderer.handle_key(&mut app, key(KeyCode::Down), &geometry);
         }
         let after = draw_text(&mut terminal, &app, &mut renderer);
         assert!(after.contains("Mouse: dialogs"));
         assert!(after.contains(ListView::WHEEL.label));
         assert!(after.contains("↑ more"));
         assert!(!after.contains("↓ more"));
-        assert!(!main_hints(&app, &geometry).contains(&Hint::new("Down/j", "scroll down")));
-        assert!(main_hints(&app, &geometry).contains(&Hint::new("Up/k", "scroll up")));
+        assert!(
+            !main_hints(renderer.help_scroll, &app, &geometry)
+                .contains(&Hint::new("Down/j", "scroll down"))
+        );
+        assert!(
+            main_hints(renderer.help_scroll, &app, &geometry)
+                .contains(&Hint::new("Up/k", "scroll up"))
+        );
         assert_eq!(
-            app.keys.as_ref().unwrap().scroll,
+            renderer.help_scroll,
             key_help_scroll_max(&app, geometry.area.height)
         );
-        app.handle_key(key(KeyCode::Up), &geometry);
+        renderer.handle_key(&mut app, key(KeyCode::Up), &geometry);
         assert_eq!(
-            app.keys.as_ref().unwrap().scroll,
+            renderer.help_scroll,
             key_help_scroll_max(&app, geometry.area.height) - 1
         );
         for _ in 0..50 {
-            app.handle_key(key(KeyCode::Char('k')), &geometry);
+            renderer.handle_key(&mut app, key(KeyCode::Char('k')), &geometry);
         }
-        assert_eq!(app.keys.as_ref().unwrap().scroll, 0);
-        app.handle_key(key(KeyCode::Char('j')), &geometry);
-        assert_eq!(app.keys.as_ref().unwrap().scroll, 1);
-        app.handle_key(key(KeyCode::Char('?')), &geometry);
-        app.handle_key(key(KeyCode::Char('?')), &geometry);
-        assert_eq!(app.keys.as_ref().unwrap().scroll, 0);
+        assert_eq!(renderer.help_scroll, 0);
+        renderer.handle_key(&mut app, key(KeyCode::Char('j')), &geometry);
+        assert_eq!(renderer.help_scroll, 1);
+        renderer.handle_key(&mut app, key(KeyCode::Char('?')), &geometry);
+        renderer.handle_key(&mut app, key(KeyCode::Char('?')), &geometry);
+        assert_eq!(renderer.help_scroll, 0);
         let large = app.geometry(layout(Rect::new(0, 0, 120, 70), 0).preview);
         assert_eq!(
-            main_hints(&app, &large),
+            main_hints(renderer.help_scroll, &app, &large),
             vec![Hint::new("Esc", "close"), Hint::new("?", "this region")]
         );
     }
@@ -2595,11 +2624,11 @@ mod tests {
         let focused_area = key_help_area(&app, &layout(Rect::new(0, 0, 120, 70), 0));
         let focused_max = key_help_scroll_max(&app, geometry.area.height);
         for all in [true, false] {
-            app.keys.as_mut().unwrap().scroll = 3;
-            app.handle_key(key(KeyCode::Char('?')), &geometry);
+            renderer.help_scroll = 3;
+            renderer.handle_key(&mut app, key(KeyCode::Char('?')), &geometry);
             let keys = app.keys.as_ref().unwrap();
             assert_eq!(keys.all, all);
-            assert_eq!(keys.scroll, 0);
+            assert_eq!(renderer.help_scroll, 0);
             assert_eq!(app.focus, Focus::Layers);
             let text = draw_text(&mut terminal, &app, &mut renderer);
             assert!(text.contains(if all { "Keys · All" } else { "Keys · Layers" }));
@@ -2615,13 +2644,13 @@ mod tests {
                 assert_eq!(right.sections, KEY_HELP_RIGHT);
             }
         }
-        app.handle_key(key(KeyCode::Char('?')), &geometry);
-        app.handle_key(key(KeyCode::Esc), &geometry);
+        renderer.handle_key(&mut app, key(KeyCode::Char('?')), &geometry);
+        renderer.handle_key(&mut app, key(KeyCode::Esc), &geometry);
         assert!(app.keys.is_none());
-        app.handle_key(key(KeyCode::Char('?')), &geometry);
+        renderer.handle_key(&mut app, key(KeyCode::Char('?')), &geometry);
         let keys = app.keys.as_ref().unwrap();
         assert!(!keys.all);
-        assert_eq!(keys.scroll, 0);
+        assert_eq!(renderer.help_scroll, 0);
     }
 
     #[test]
@@ -2636,26 +2665,11 @@ mod tests {
     fn question_mark_stays_text_inside_a_dialog() {
         let mut app = hint_fixture(HintState::OpenFile);
         let screen = test_layout(80, 30, 0);
-        let before = app
-            .modal
-            .as_mut()
-            .unwrap()
-            .text_input_mut()
-            .unwrap()
-            .as_str()
-            .to_owned();
+        let before = app.text_field().unwrap().value.to_owned();
         let geometry = app.geometry(screen.preview);
         app.handle_key(key(KeyCode::Char('?')), &geometry);
         assert!(app.keys.is_none());
-        assert_eq!(
-            app.modal
-                .as_mut()
-                .unwrap()
-                .text_input_mut()
-                .unwrap()
-                .as_str(),
-            format!("{before}?")
-        );
+        assert_eq!(app.text_field().unwrap().value, format!("{before}?"));
     }
 
     #[test]
@@ -2675,7 +2689,8 @@ mod tests {
         ] {
             let mut app = hint_fixture(state);
             app.sync(screen.preview);
-            let line = hint_line(&hints(&app, &app.geometry(screen.preview)), None, 80).to_string();
+            let line =
+                hint_line(&hints(0, &app, &app.geometry(screen.preview)), None, 80).to_string();
             assert!(
                 line.contains("Esc") || line.contains("any other key"),
                 "{state:?}: {line}"
@@ -2683,7 +2698,7 @@ mod tests {
         }
         let mut app = hint_fixture(HintState::FitPanel);
         app.sync(screen.preview);
-        let line = hint_line(&hints(&app, &app.geometry(screen.preview)), None, 80).to_string();
+        let line = hint_line(&hints(0, &app, &app.geometry(screen.preview)), None, 80).to_string();
         assert!(line.contains("change"), "{line}");
     }
 
@@ -2730,7 +2745,7 @@ mod tests {
         );
         for (k, view, budget) in cases {
             let zoom = viewport::Zoom::In(k);
-            let mut app = App::builtin(source.clone(), None);
+            let mut app = TestApp::builtin(source.clone(), None);
             let mut renderer = Renderer::new(None);
             let mut terminal = Terminal::with_options(
                 rthid_term::ElidingBackend::new(BufWriter::with_capacity(
@@ -2744,7 +2759,7 @@ mod tests {
             .unwrap();
             let layout = layout(AREA, 0);
             let geometry = app.geometry(layout.preview);
-            app.view.viewport.set_zoom(zoom, &geometry);
+            app.view.viewport.test_set_zoom(zoom, &geometry);
             app.view.mode = view;
             app.sync(layout.preview);
 
@@ -2807,7 +2822,7 @@ mod tests {
         let image = RgbaImage::from_fn(120, 120, |x, y| {
             image::Rgba([x as u8, y as u8, (x + y) as u8, 255])
         });
-        let mut app = App::builtin(image, None);
+        let mut app = TestApp::builtin(image, None);
         let mut renderer = Renderer::default();
         let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
         for zoom in [
@@ -2878,7 +2893,7 @@ mod tests {
 
     #[test]
     fn original_click_and_drag_end_keep_full_color() {
-        let mut app = App::drag_fixture();
+        let mut app = TestApp::drag_fixture();
         let mut renderer = Renderer::default();
         let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
         let layout = layout(terminal.size().unwrap(), 0);
@@ -2914,7 +2929,7 @@ mod tests {
 
     #[test]
     fn empty_preview_draws_hint_and_logs_only_header() {
-        let mut app = App::empty();
+        let mut app = TestApp::empty();
         let mut renderer = Renderer::default();
         let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
         let text = draw_text(&mut terminal, &app, &mut renderer);
@@ -2940,7 +2955,7 @@ mod tests {
         let log = String::from_utf8(log).unwrap();
         assert!(log.starts_with("[minimap]"));
         assert_eq!(log.lines().count(), 1);
-        app.set_notice("Config notice".into());
+        app.test_set_notice("Config notice".into());
         assert_eq!(
             status(&app, &geometry, PreviewReport::default()),
             "Config notice"
@@ -2951,11 +2966,11 @@ mod tests {
     fn preset_modal_draws_text_without_terminal_images() {
         let [graphics, ..] = Graphics::fakes();
         let mut renderer = Renderer::new(Some(graphics));
-        let mut app = App::builtin(RgbaImage::new(12, 12), None);
+        let mut app = TestApp::builtin(RgbaImage::new(12, 12), None);
 
         let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
         draw_text(&mut terminal, &app, &mut renderer);
-        app.modal = Some(Modal::presets(&app.settings, &app.library.palettes));
+        app.modal = Some(Modal::test_presets(&app.settings, &app.library.palettes));
         let text = draw_text(&mut terminal, &app, &mut renderer);
         assert!(text.contains("(built-in)") && text.contains("Presets"));
         assert!(!text.contains(&format!(
@@ -2968,9 +2983,9 @@ mod tests {
     fn editor_modal_draws_swatches_errors_cursor_and_tiny_layouts() {
         use crate::{modal::Editor, settings::Preset};
         let mut renderer = Renderer::default();
-        let mut app = App::builtin(RgbaImage::new(12, 12), None);
+        let mut app = TestApp::builtin(RgbaImage::new(12, 12), None);
         let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
-        app.modal = Some(Modal::Editor(Box::new(Editor::new(
+        app.modal = Some(Modal::Editor(Box::new(Editor::test_new(
             &app.modal_ctx(),
             Preset {
                 name: "Paper".into(),
@@ -2990,7 +3005,7 @@ mod tests {
                 .any(|cell| cell.symbol() == "█" && cell.fg == Color::Rgb(0, 0, 0))
         );
         if let Some(Modal::Editor(editor)) = &mut app.modal {
-            editor.rows = Selection::new(1);
+            editor.cursor = Selection::test_new(1);
             editor.input = Some("oops".into());
         }
         draw_text(&mut terminal, &app, &mut renderer);
@@ -3026,11 +3041,11 @@ mod tests {
     fn template_modal_draws_prompt_rows_and_cursor() {
         use crate::settings::Settings;
         let mut renderer = Renderer::default();
-        let mut app = App::builtin(RgbaImage::new(12, 12), None);
+        let mut app = TestApp::builtin(RgbaImage::new(12, 12), None);
         let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
         let layout = layout(terminal.size().unwrap(), 0);
         app.modal = Some(Modal::Templates {
-            list: Selection::new(0),
+            cursor: Selection::test_new(0),
             prompt: Some("Z".into()),
             confirm: None,
         });
@@ -3042,10 +3057,10 @@ mod tests {
                 .area
                 .contains(terminal.get_cursor_position().unwrap())
         );
-        app.modal = Some(Modal::templates());
+        app.modal = Some(Modal::test_templates());
         app.library
             .templates
-            .upsert(crate::settings::Template::capture(
+            .test_upsert(crate::settings::Template::test_capture(
                 "Z".into(),
                 &Settings::default(),
             ))
@@ -3054,20 +3069,20 @@ mod tests {
             draw_text(&mut terminal, &app, &mut renderer)
                 .contains("Z | Black/white | tone | Atkinson | Image 0.20 mm")
         );
-        let mut print = crate::settings::Template::capture("P".into(), &Settings::default());
+        let mut print = crate::settings::Template::test_capture("P".into(), &Settings::default());
         (print.card, print.dot, print.margin, print.bleed) =
-            (crate::settings::Card::from_id("postcard"), 12, 15, 3);
-        app.library.templates.upsert(print).unwrap();
+            (rthid_app::test_util::POSTCARD, 12, 15, 3);
+        app.library.templates.test_upsert(print).unwrap();
         assert!(
             template_rows(&app.modal_ctx()).iter().any(|row| row.to_string()
                 == "P | Black/white | tone | Atkinson | Postcard 100x148 0.12 mm +1.5 mm margin +3 mm bleed")
         );
-        let mut template = crate::settings::Template::capture(
+        let mut template = crate::settings::Template::test_capture(
             "A template with a long name".into(),
             &Settings::default(),
         );
         template.palette_name = "A palette with a long name".into();
-        app.library.templates.upsert(template).unwrap();
+        app.library.templates.test_upsert(template).unwrap();
         assert!(
             usize::from(
                 modal_layout(
@@ -3089,8 +3104,8 @@ mod tests {
     fn editor_field_tracks_selected_row_after_resize() {
         use crate::{modal::Editor, settings::Preset};
 
-        let mut app = App::builtin(RgbaImage::new(12, 12), None);
-        let mut editor = Editor::new(
+        let mut app = TestApp::builtin(RgbaImage::new(12, 12), None);
+        let mut editor = Editor::test_new(
             &app.modal_ctx(),
             Preset {
                 name: "Paper".into(),
@@ -3099,7 +3114,7 @@ mod tests {
                 builtin: false,
             },
         );
-        editor.rows.select(8);
+        editor.cursor.test_select(8);
         editor.input = Some("oops".into());
         app.modal = Some(Modal::Editor(Box::new(editor)));
         let mut renderer = Renderer::new(None);
@@ -3131,7 +3146,7 @@ mod tests {
 
     #[test]
     fn status_excludes_partial_edge_dots_until_panned() {
-        let mut app = App::builtin(RgbaImage::new(16, 16), None);
+        let mut app = TestApp::builtin(RgbaImage::new(16, 16), None);
         for (zoom, area, initial, panned) in [
             // 47 columns at 3x clip the sixteenth column and 31 rows at 4x clip the sixteenth row.
             (
@@ -3151,7 +3166,7 @@ mod tests {
             let before =
                 crate::test_support::geometry(&app.view.viewport, (16, 16), area, CELL_ASPECT);
             assert!(status(&app, &before, PreviewReport::default()).contains(initial));
-            app.view.viewport.pan(i64::MAX, i64::MAX, &before);
+            app.view.viewport.test_pan(i64::MAX, i64::MAX, &before);
             let after =
                 crate::test_support::geometry(&app.view.viewport, (16, 16), area, CELL_ASPECT);
             assert!(status(&app, &after, PreviewReport::default()).contains(panned));
@@ -3160,7 +3175,7 @@ mod tests {
 
     #[test]
     fn status_uses_preview_report_and_prioritizes_notices() {
-        let mut app = App::builtin(RgbaImage::new(4, 6), None);
+        let mut app = TestApp::builtin(RgbaImage::new(4, 6), None);
         let geometry = app.geometry(Rect::new(1, 1, 20, 10));
         assert!(
             status(&app, &geometry, PreviewReport::Glyphs { approximate: true },)
@@ -3191,7 +3206,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         for with_export in [false, true] {
             if with_export {
-                app = App::builtin(RgbaImage::new(4, 6), Some(dir.path().to_path_buf()));
+                app = TestApp::builtin(RgbaImage::new(4, 6), Some(dir.path().to_path_buf()));
                 app.sync(layout(Rect::new(0, 0, 80, 24), 0).preview);
                 app.complete(rthid_io::io::Done::new(
                     0,
@@ -3204,7 +3219,7 @@ mod tests {
                 ));
                 assert!(app.export_result().is_err());
             }
-            app.set_notice("Config notice".into());
+            app.test_set_notice("Config notice".into());
             assert_eq!(
                 status(
                     &app,
@@ -3219,7 +3234,7 @@ mod tests {
         }
 
         let mut renderer = Renderer::default();
-        let mut app = App::builtin(RgbaImage::new(8, 12), None);
+        let mut app = TestApp::builtin(RgbaImage::new(8, 12), None);
         app.settings = crate::settings::Settings::for_pixels(8, 12);
         app.view.mode = View::Dithered;
         app.sync(layout(Rect::new(0, 0, 100, 24), 0).preview);
@@ -3268,13 +3283,14 @@ mod tests {
     }
 
     fn minimap_log_fixture() -> (
-        App,
+        TestApp,
         Terminal<TestBackend>,
         Renderer,
         viewport::PreviewGeometry,
     ) {
         let renderer = Renderer::default();
-        let mut app = App::builtin(RgbaImage::from_pixel(180, 180, image::Rgba([255; 4])), None);
+        let mut app =
+            TestApp::builtin(RgbaImage::from_pixel(180, 180, image::Rgba([255; 4])), None);
         app.settings = crate::settings::Settings::for_pixels(180, 180);
         app.view.mass_tones = Some(
             [rthid_dither::dither::PaletteColor {
@@ -3382,7 +3398,7 @@ mod tests {
     #[test]
     fn draws_settings_and_truecolor_backgrounds() {
         let mut renderer = Renderer::default();
-        let mut app = App::builtin(RgbaImage::from_pixel(3, 3, image::Rgba([255; 4])), None);
+        let mut app = TestApp::builtin(RgbaImage::from_pixel(3, 3, image::Rgba([255; 4])), None);
         app.settings.card = BUSINESS_CARD;
         app.sync(Rect::new(0, 0, 180, 30));
         assert_eq!(app.view.mode, View::Original);
@@ -3442,12 +3458,12 @@ mod tests {
     #[test]
     fn collapsed_group_shows_changed_count_and_hides_items() {
         let mut renderer = Renderer::default();
-        let mut app = App::empty();
+        let mut app = TestApp::empty();
         app.settings.tone.brightness = 0.1;
         app.settings.tone.contrast = 0.1;
-        app.panel.select(Row::Header(2), &GROUP_LENS);
-        let _ = app.panel.handle_key(key(KeyCode::Enter), &GROUP_LENS);
-        app.panel.select(Row::Item(0), &GROUP_LENS);
+        app.panel.test_select(Row::Header(2), &GROUP_LENS);
+        let _ = app.panel.test_handle_key(key(KeyCode::Enter), &GROUP_LENS);
+        app.panel.test_select(Row::Item(0), &GROUP_LENS);
         let mut terminal = Terminal::new(TestBackend::new(80, 32)).unwrap();
         let text = draw_text(&mut terminal, &app, &mut renderer);
         assert!(text.contains("▸ Tone  2 changed"), "{text}");
@@ -3457,8 +3473,8 @@ mod tests {
 
     #[test]
     fn modal_clicks_resolve_against_the_displayed_list() {
-        let mut app = App::empty();
-        app.modal = Some(Modal::presets(&app.settings, &app.library.palettes));
+        let mut app = TestApp::empty();
+        app.modal = Some(Modal::test_presets(&app.settings, &app.library.palettes));
         let mut renderer = Renderer::default();
         let screen = test_layout(80, 24, 0);
         let geometry = app.geometry(screen.preview);
@@ -3475,18 +3491,23 @@ mod tests {
         .unwrap();
         let click = crate::input::Pointer {
             kind: PointerKind::Down(PointerButton::Left),
-            column: area.x,
-            row: area.y + 1,
+            x: area.x,
+            y: area.y + 1,
             modifiers: Modifiers::NONE,
         };
         assert!(renderer.pointer(&mut app, click, &geometry, &screen));
         assert_eq!(
-            app.modal.as_ref().unwrap().selection(&app.modal_ctx()).0,
+            app.modal
+                .as_ref()
+                .unwrap()
+                .cursor()
+                .unwrap()
+                .selected(app.modal.as_ref().unwrap().row_count(&app.modal_ctx())),
             Some(1)
         );
         assert!(renderer.pointer(&mut app, click, &geometry, &screen));
         assert!(app.modal.is_none());
-        app.modal = Some(Modal::presets(&app.settings, &app.library.palettes));
+        app.modal = Some(Modal::test_presets(&app.settings, &app.library.palettes));
         assert!(!renderer.pointer(&mut app, click, &geometry, &screen));
         assert!(app.modal.is_some());
     }
@@ -3494,10 +3515,10 @@ mod tests {
     #[test]
     fn collapsed_group_header_click_expands_after_draw() {
         let mut renderer = Renderer::default();
-        let mut app = App::empty();
+        let mut app = TestApp::empty();
         for group in [1, 0] {
-            app.panel.select(Row::Header(group), &GROUP_LENS);
-            let _ = app.panel.handle_key(key(KeyCode::Enter), &GROUP_LENS);
+            app.panel.test_select(Row::Header(group), &GROUP_LENS);
+            let _ = app.panel.test_handle_key(key(KeyCode::Enter), &GROUP_LENS);
             assert!(app.panel.is_collapsed(group));
         }
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
@@ -3509,8 +3530,8 @@ mod tests {
             &mut app,
             crate::input::Pointer {
                 kind: PointerKind::Down(PointerButton::Left),
-                column: layout.parameters.x + 2,
-                row: layout.parameters.y + 1,
+                x: layout.parameters.x + 2,
+                y: layout.parameters.y + 1,
                 modifiers: Modifiers::NONE,
             },
             &geometry,
@@ -3521,14 +3542,14 @@ mod tests {
     #[test]
     fn export_picker_shows_and_submits_the_selected_file_after_pasting_dpi() {
         use rthid_io::dir::Entry;
-        let mut app = App::builtin(RgbaImage::new(4, 4), None);
-        app.modal = Some(Modal::export_file(
+        let mut app = TestApp::builtin(RgbaImage::new(4, 4), None);
+        app.modal = Some(Modal::test_export_file(
             "/images".into(),
             1,
             "source.jpg".into(),
             app.settings.card,
         ));
-        app.set_listing(
+        app.test_set_listing(
             "/images".into(),
             vec![Entry {
                 file_name: "selected.png".into(),
@@ -3536,30 +3557,27 @@ mod tests {
                 dir: false,
             }],
         );
-        let mut modal = app.modal.take().unwrap();
-        Fields::default().paste(&mut modal, "stale.png");
+        let geometry = app.geometry(Rect::new(0, 0, 80, 24));
+        app.handle_paste("stale.png");
         for code in [KeyCode::Down, KeyCode::F(2)] {
-            modal.handle_key(key(code), app.modal_ctx());
+            app.handle_key(key(code), &geometry);
         }
-        Fields::default().paste(&mut modal, "300");
-        let step = modal.handle_key(key(KeyCode::Enter), app.modal_ctx());
-        assert!(
-            matches!(step.effect, Some(crate::modal::Effect::Export { path, dpi: Some(300), .. })
-            if path == std::path::Path::new("/images/selected.png"))
-        );
-        app.modal = Some(modal);
+        app.handle_paste("300");
+        assert_eq!(app.text_field().unwrap().value, "300");
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         let text = draw_text(&mut terminal, &app, &mut Renderer::default());
         assert!(text.contains("/images/selected.png"));
         assert!(!text.contains("stale.png"));
+        app.handle_key(key(KeyCode::Enter), &geometry);
+        assert!(app.take_jobs().iter().any(|(job,_)| matches!(job,rthid_io::io::Job::Export{path,..} if path == std::path::Path::new("/images/selected.png"))));
     }
 
     #[test]
     fn open_dialog_keeps_path_above_scrolled_entries() {
         use rthid_io::dir::Entry;
-        let mut app = App::empty();
-        app.modal = Some(Modal::open_file("/images".into(), 1));
-        app.set_listing(
+        let mut app = TestApp::empty();
+        app.modal = Some(Modal::test_open_file("/images".into(), 1));
+        app.test_set_listing(
             "/images".into(),
             (0..30)
                 .map(|i| Entry {
@@ -3596,7 +3614,7 @@ mod tests {
     #[test]
     fn setting_list_keeps_scroll_offset_when_moving_within_visible_rows() {
         let mut renderer = Renderer::default();
-        let mut app = App::builtin(RgbaImage::new(4, 4), None);
+        let mut app = TestApp::builtin(RgbaImage::new(4, 4), None);
         let mut terminal = Terminal::new(TestBackend::new(60, 15)).unwrap();
         for _ in 0..16 {
             app.handle_key(
@@ -3645,7 +3663,7 @@ mod tests {
             (View::Original, viewport::Zoom::Fit, true),
         ] {
             let [_, iterm2, _] = Graphics::fakes();
-            let mut app = App::builtin(RgbaImage::new(12, 12), None);
+            let mut app = TestApp::builtin(RgbaImage::new(12, 12), None);
             let mut renderer = Renderer::new(Some(iterm2));
 
             let geometry = app.core.geometry(
@@ -3717,7 +3735,7 @@ mod tests {
         let [graphics, ..] = Graphics::fakes();
         let mut renderer = Renderer::new(Some(graphics));
         let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
-        let mut app = App::builtin(RgbaImage::new(400, 400), None);
+        let mut app = TestApp::builtin(RgbaImage::new(400, 400), None);
 
         for view in [View::Original, View::Dithered, View::Mass] {
             app.view.mode = view;
@@ -3754,8 +3772,8 @@ mod tests {
     }
     #[test]
     fn image_status_uses_resolved_physical_size() {
-        let mut app = App::builtin(RgbaImage::new(30, 20), None);
-        let text = |app: &App| {
+        let mut app = TestApp::builtin(RgbaImage::new(30, 20), None);
+        let text = |app: &TestApp| {
             status(
                 app,
                 &app.geometry(Rect::new(0, 0, 100, 20)),
@@ -3771,7 +3789,7 @@ mod tests {
         assert!(text(&app).starts_with("modified | Card 18.4x22.4mm | Dots 46x56 @0.40mm"));
         assert_eq!(
             status(
-                &App::empty(),
+                &TestApp::empty(),
                 &app.geometry(Rect::default()),
                 PreviewReport::default()
             ),
@@ -3781,7 +3799,7 @@ mod tests {
 
     #[test]
     fn print_status_includes_bleed_and_empty_area_and_truncates() {
-        let mut app = App::builtin(RgbaImage::new(8, 8), None);
+        let mut app = TestApp::builtin(RgbaImage::new(8, 8), None);
         app.settings.card = BUSINESS_CARD;
         app.sync(Rect::new(0, 0, 180, 30));
         app.settings.bleed = 3;
@@ -3794,7 +3812,7 @@ mod tests {
         );
         assert!(!text.contains("PNG"));
         let with_dpi = |dpi| {
-            let mut exporting = App::new(
+            let mut exporting = TestApp::new(
                 Some(("test.png".into(), RgbaImage::new(8, 8))),
                 Some("p.png".into()),
                 None,
@@ -3832,3 +3850,6 @@ mod tests {
         assert_eq!(row, text.chars().take(20).collect::<String>());
     }
 }
+
+#[cfg(test)]
+mod modal_pointer_tests;

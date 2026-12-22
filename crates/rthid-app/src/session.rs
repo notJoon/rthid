@@ -21,7 +21,7 @@ use std::{
     sync::Arc,
 };
 
-/// User-controlled preview view, mass study options, and viewport state persisted in sessions.
+/// User controlled preview view, mass study options, and viewport state persisted in sessions.
 #[derive(Clone, PartialEq)]
 pub struct ViewState {
     /// Active preview mode (`Original`, `Dithered`, or `Mass`).
@@ -52,7 +52,7 @@ impl Default for ViewState {
 }
 
 impl ViewState {
-    /// Resets per-image navigation and active view while preserving mass study preferences.
+    /// Resets per image navigation and active view while preserving mass study preferences.
     pub(crate) fn reset_for_new_image(&mut self) {
         self.viewport = Viewport::default();
         self.mode = View::Original;

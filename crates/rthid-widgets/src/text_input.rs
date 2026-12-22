@@ -2,14 +2,13 @@
 
 use ratatui::{
     buffer::Buffer,
-    crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
     layout::{Position, Rect},
     style::Style,
     text::{Line, Span},
     widgets::Widget,
 };
 
-use crate::{Hint, Outcome, outcome::is_release};
+use crate::Hint;
 
 /// Cursor movements and edits accepted by a single line field.
 pub enum Edit {
@@ -34,20 +33,6 @@ pub enum Edit {
 /// The limit and the cursor count Unicode scalar values (`char`), not bytes,
 /// so multibyte text edits one character at a time. Drawing measures display
 /// width instead, so wide characters take two columns on screen.
-///
-/// # Examples
-///
-/// ```
-/// use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-/// use rthid_widgets::{Outcome, TextInput};
-///
-/// let mut input = TextInput::new("café", 16);
-/// let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
-/// let _ = input.handle_key(key(KeyCode::Backspace));
-/// let _ = input.handle_key(key(KeyCode::Char('e')));
-/// assert_eq!(input.handle_key(key(KeyCode::Enter)), Outcome::Submit(()));
-/// assert_eq!(input.text(), "cafe");
-/// ```
 pub struct TextInput {
     text: String,
     cursor: usize,
@@ -97,40 +82,12 @@ impl TextInput {
     }
 
     /// Returns the current value.
-    ///
-    /// Submitting does not clear the field, so the caller reads the value
-    /// here after `Submit` and can keep the field open if it is invalid.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    /// use rthid_widgets::TextInput;
-    ///
-    /// let mut input = TextInput::new("warm", 16);
-    /// let _ = input.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    /// assert_eq!(input.text(), "warm");
-    /// ```
     pub fn text(&self) -> &str {
         &self.text
     }
 
     /// Inserts printable characters at the cursor up to the character limit.
     /// Returns the number of Unicode scalar values inserted.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    /// use rthid_widgets::TextInput;
-    ///
-    /// let mut input = TextInput::new("éz", 4);
-    /// let _ = input.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
-    /// assert_eq!(input.insert_str("猫\n界extra"), 2);
-    /// assert_eq!(input.text(), "é猫界z");
-    /// let _ = input.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
-    /// assert_eq!(input.text(), "é猫z");
-    /// ```
     pub fn insert_str(&mut self, text: &str) -> usize {
         let remaining = self.max.saturating_sub(self.text.chars().count());
         let inserted: String = text
@@ -150,61 +107,6 @@ impl TextInput {
             .char_indices()
             .nth(self.cursor)
             .map_or(self.text.len(), |(byte, _)| byte)
-    }
-
-    /// Applies an editing key and reports whether the field used it.
-    ///
-    /// - A printable character without Ctrl or Alt is inserted at the cursor.
-    ///   Shift is allowed. At the limit the character is dropped but the key
-    ///   still returns `Consumed`.
-    /// - Backspace deletes before the cursor and Delete deletes at it.
-    /// - Left, Right, Home and End move the cursor within the text.
-    /// - All of the above return `Consumed`, even when nothing changes.
-    /// - Enter returns `Submit(())` and Esc returns `Cancel`.
-    /// - Any other key, including Tab, Up, Down, control characters and
-    ///   characters with Ctrl or Alt, returns `Ignored`.
-    /// - A key release returns `Consumed`, so each press edits once.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    /// use rthid_widgets::{Outcome, TextInput};
-    ///
-    /// let mut input = TextInput::new("ab", 3);
-    /// let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
-    /// let _ = input.handle_key(key(KeyCode::Home));
-    /// assert_eq!(input.handle_key(key(KeyCode::Char('x'))), Outcome::Consumed);
-    /// assert_eq!(input.handle_key(key(KeyCode::Char('y'))), Outcome::Consumed);
-    /// assert_eq!(input.text(), "xab");
-    /// let ctrl_a = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL);
-    /// assert_eq!(input.handle_key(ctrl_a), Outcome::Ignored);
-    /// ```
-    pub fn handle_key(&mut self, key: KeyEvent) -> Outcome<()> {
-        if is_release(&key) {
-            return Outcome::Consumed;
-        }
-        let edit = match key.code {
-            KeyCode::Char(c)
-                if !c.is_control()
-                    && !key
-                        .modifiers
-                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-            {
-                Edit::Insert(c)
-            }
-            KeyCode::Backspace => Edit::Backspace,
-            KeyCode::Delete => Edit::Delete,
-            KeyCode::Left => Edit::Left,
-            KeyCode::Right => Edit::Right,
-            KeyCode::Home => Edit::Home,
-            KeyCode::End => Edit::End,
-            KeyCode::Enter => return Outcome::Submit(()),
-            KeyCode::Esc => return Outcome::Cancel,
-            _ => return Outcome::Ignored,
-        };
-        self.edit(edit);
-        Outcome::Consumed
     }
 
     /// Applies a cursor or text change from a frontend binding.
@@ -296,10 +198,6 @@ mod tests {
     use super::*;
     use ratatui::style::Color;
 
-    fn key(code: KeyCode) -> KeyEvent {
-        KeyEvent::new(code, KeyModifiers::NONE)
-    }
-
     #[test]
     fn initial_text_and_paste_apply_the_same_printable_character_limit() {
         for max in [0, 1, 3, 10] {
@@ -317,44 +215,28 @@ mod tests {
     fn edits_multibyte_characters_with_a_character_limit() {
         let mut input = TextInput::new("é界ab", 3);
         assert_eq!(input.text(), "é界a");
-        assert_eq!(input.handle_key(key(KeyCode::Char('x'))), Outcome::Consumed);
+        input.edit(Edit::Insert('x'));
         assert_eq!(input.text(), "é界a");
-        for code in [KeyCode::Left, KeyCode::Backspace, KeyCode::Char('猫')] {
-            assert_eq!(input.handle_key(key(code)), Outcome::Consumed);
+        for code in [Edit::Left, Edit::Backspace, Edit::Insert('猫')] {
+            input.edit(code);
         }
         assert_eq!(input.text(), "é猫a");
-        let _ = input.handle_key(key(KeyCode::Home));
-        let _ = input.handle_key(key(KeyCode::Delete));
-        let _ = input.handle_key(KeyEvent::new(KeyCode::Char('É'), KeyModifiers::SHIFT));
+        input.edit(Edit::Home);
+        input.edit(Edit::Delete);
+        input.edit(Edit::Insert('É'));
         assert_eq!(input.text(), "É猫a");
-        let _ = input.handle_key(key(KeyCode::End));
-        let _ = input.handle_key(key(KeyCode::Right));
-        let _ = input.handle_key(key(KeyCode::Backspace));
+        input.edit(Edit::End);
+        input.edit(Edit::Right);
+        input.edit(Edit::Backspace);
         assert_eq!(input.text(), "É猫");
-        for code in [KeyCode::Home, KeyCode::Left, KeyCode::Backspace] {
-            assert_eq!(input.handle_key(key(code)), Outcome::Consumed);
+        for code in [Edit::Home, Edit::Left, Edit::Backspace] {
+            input.edit(code);
         }
         let mut empty = TextInput::new("", 0);
-        for code in [KeyCode::Delete, KeyCode::Right, KeyCode::Char('a')] {
-            assert_eq!(empty.handle_key(key(code)), Outcome::Consumed);
+        for code in [Edit::Delete, Edit::Right, Edit::Insert('a')] {
+            empty.edit(code);
         }
         assert_eq!(empty.text(), "");
-    }
-
-    #[test]
-    fn submits_cancels_and_ignores_unowned_keys() {
-        let mut input = TextInput::new("keep", 10);
-        assert_eq!(input.handle_key(key(KeyCode::Enter)), Outcome::Submit(()));
-        assert_eq!(input.handle_key(key(KeyCode::Esc)), Outcome::Cancel);
-        for event in [
-            key(KeyCode::Tab),
-            key(KeyCode::Char('\n')),
-            KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL),
-            KeyEvent::new(KeyCode::Char('a'), KeyModifiers::ALT),
-        ] {
-            assert_eq!(input.handle_key(event), Outcome::Ignored);
-        }
-        assert_eq!(input.text(), "keep");
     }
 
     #[test]
@@ -372,7 +254,7 @@ mod tests {
         expected[(4, 1)].set_style(style);
         expected[(5, 1)].set_style(style);
         assert_eq!(buf, expected);
-        let _ = input.handle_key(key(KeyCode::Home));
+        input.edit(Edit::Home);
         let mut buf = Buffer::empty(area);
         assert_eq!(
             input.render("> ", style, area, &mut buf),
@@ -382,7 +264,7 @@ mod tests {
         assert_eq!(buf[(4, 1)].style().fg, Some(Color::Green));
         assert_eq!(input.render("", style, Rect::ZERO, &mut buf), None);
         let mut narrow = Buffer::empty(Rect::new(0, 0, 1, 1));
-        let _ = input.handle_key(key(KeyCode::End));
+        input.edit(Edit::End);
         assert_eq!(
             input.render("", style, narrow.area, &mut narrow),
             Some(Position::new(0, 0))

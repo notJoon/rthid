@@ -28,7 +28,7 @@ struct Saving {
 
 /// Named configuration lists and their pending saves.
 pub struct Library {
-    /// Built in and user palette presets in selection order.
+    /// Builtin and user palette presets in selection order.
     pub palettes: Palettes,
     /// Saved settings with independent palette colors.
     pub templates: Templates,
@@ -190,7 +190,7 @@ impl Change {
         }
     }
 
-    /// Applies this edit to in-memory lists with the rules used by the UI.
+    /// Applies this edit to in memory lists with the rules used by the UI.
     pub(crate) fn apply(
         &self,
         palettes: &mut Palettes,
@@ -212,7 +212,7 @@ impl Change {
 
 /// Parsed entries and diagnostics that protect an unreadable file from replacement.
 pub struct Loaded {
-    /// Built-ins followed by valid user presets.
+    /// Builtin presets followed by valid user presets.
     pub(crate) palettes: Palettes,
     /// Valid settings snapshots.
     pub templates: Templates,
@@ -250,7 +250,7 @@ impl Default for Loaded {
     }
 }
 
-/// Uses built-ins and disables saving when no configuration path is available.
+/// Uses builtin presets and disables saving when no configuration path is available.
 pub fn load_or_builtin(path: Option<&Path>) -> Loaded {
     path.map_or_else(
         || Loaded {
@@ -405,7 +405,7 @@ impl From<FileTemplate> for Template {
             strength: t.strength,
             serpentine: t.serpentine,
             card: Card::from_id(&t.card),
-            // Saturating casts only; `Templates::upsert` snaps and clamps every template.
+            // Saturating casts only. `Templates::upsert` snaps and clamps every template.
             dot: (t.dot_mm * 100.0).round() as i32,
             margin: (t.margin_mm * 10.0).round() as i32,
             bleed: t.bleed_mm.round() as i32,

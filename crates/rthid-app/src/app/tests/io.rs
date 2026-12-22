@@ -162,15 +162,7 @@ fn open_dialog_requests_listing_and_retains_failed_open() {
         assert_eq!(picker.input.as_str(), "/tmp/My Photo.png");
         assert!(picker.typed);
         app.handle_paste("/tmp/My Photo.png suffix");
-        assert_eq!(
-            app.modal
-                .as_mut()
-                .unwrap()
-                .text_input_mut()
-                .unwrap()
-                .as_str(),
-            "/tmp/My Photo.png suffix"
-        );
+        assert_eq!(app.text_field().unwrap().value, "/tmp/My Photo.png suffix");
         for path in ["/typed.png", "relative.png"] {
             app.handle_paste(path);
             press(&mut app, KeyCode::Enter);
@@ -190,7 +182,7 @@ fn directory_completion_opens_modal_and_ends_drag() {
         (PointerKind::Down(PointerButton::Left), 10),
         (PointerKind::Drag(PointerButton::Left), 9),
     ] {
-        app.mouse_at(kind, column, area.y + 1, &app.geometry(area));
+        app.mouse_at(kind, column, area.y + 1, &app.geometry(area.into()));
     }
     assert!(app.dragging());
     assert!(app.modal.is_none());

@@ -6,7 +6,7 @@ use crate::{
     life::{Life, Preview},
     print::Placement,
     view::{Pixels, View},
-    viewport::{Area, PreviewGeometry, Surface, Units, Viewport, geometry_with_minimap},
+    viewport::{Area, DisplayUnits, PreviewGeometry, PreviewSurface, Viewport},
 };
 use rthid_dither::dither::PaletteColor;
 
@@ -20,7 +20,7 @@ pub(crate) struct PreviewRuntime {
     basis: ViewportBasis,
     /// Preview area used by settings edits between draws.
     area: Area,
-    units: Units,
+    units: DisplayUnits,
     /// Whether the last synced preview has a visible minimap.
     minimap_visible: bool,
     /// Easter egg Life animation on the dithered preview.
@@ -55,7 +55,7 @@ impl PreviewRuntime {
         let old = self.basis;
         self.basis = new;
 
-        // Only grid size, rotation and flip move stored coordinates; composition pan and zoom do not.
+        // Only grid size, rotation and flip move stored coordinates. Composition pan and zoom do not.
         let key = |basis: ViewportBasis| basis.map(|p| ((p.width, p.height), p.rotation, p.flip));
         if key(old) == key(new) {
             return false;
@@ -94,7 +94,7 @@ impl App {
     }
 
     /// Card grid dimensions, known before the next cache refresh.
-    pub fn grid_size(&self) -> (u32, u32) {
+    pub(crate) fn grid_size(&self) -> (u32, u32) {
         self.grid_cache
             .placement(&self.settings)
             .map_or((0, 0), |p| (p.width, p.height))
@@ -103,8 +103,7 @@ impl App {
     /// Rebuilds the grid and requested preview pixels, sends a new dither to the
     /// companion PNG and clamps the viewport to the preview area. Call before each draw.
     /// Returns whether the grid, dither or mass study was rebuilt.
-    pub fn sync(&mut self, surface: impl Into<Surface>) -> bool {
-        let surface = surface.into();
+    pub fn sync(&mut self, surface: PreviewSurface) -> bool {
         let preview = surface.area;
         self.preview.units = surface.units;
         let versions = |cache: &GridCache| {
@@ -138,19 +137,19 @@ impl App {
             covered,
             dither,
             paper,
-            samples: surface.samples,
+            samples: surface.life_samples,
             geometry,
         });
         before != versions(&self.grid_cache)
     }
 
     /// Coordinates shared by preview input and rendering.
-    pub fn geometry(&self, surface: impl Into<Surface>) -> PreviewGeometry {
-        geometry_with_minimap(&self.view.viewport, self.grid_size(), surface.into())
+    pub fn geometry(&self, surface: PreviewSurface) -> PreviewGeometry {
+        PreviewGeometry::new(&self.view.viewport, self.grid_size(), surface)
     }
 
     /// Ends editing gestures and requests a repaint for the new surface.
-    pub fn surface_changed(&mut self, surface: impl Into<Surface>) -> bool {
+    pub fn surface_changed(&mut self, surface: PreviewSurface) -> bool {
         self.pointer
             .end_active(&mut self.document, &mut self.layers);
         self.clamp_viewport(surface);
@@ -158,8 +157,7 @@ impl App {
     }
 
     /// Keeps the viewport within the current grid and preview area.
-    pub(crate) fn clamp_viewport(&mut self, surface: impl Into<Surface>) {
-        let surface = surface.into();
+    pub(crate) fn clamp_viewport(&mut self, surface: PreviewSurface) {
         let area = surface.area;
         self.preview.units = surface.units;
         if !self.grid_cache.has_source() {
@@ -168,13 +166,13 @@ impl App {
         self.preview.area = area;
         let (w, h) = self.grid_size();
         self.resize_viewports(area);
-        // Snapshots share the live clamp so a resize (or a grid-shrinking edit) never dirties.
+        // Snapshots share the live clamp so a resize (or a grid shrinking edit) never dirties.
         for viewport in self.viewports_mut() {
             viewport.clamp(w, h, area, surface.units);
         }
     }
 
-    /// Snapshots use live-grid coordinates so reverted edits compare clean. A save job
+    /// Snapshots use live grid coordinates so reverted edits compare clean. A save job
     /// has already captured its manifest, so disk keeps the integer viewport from save time.
     fn viewports_mut(&mut self) -> impl Iterator<Item = &mut Viewport> {
         std::iter::once(&mut self.view.viewport).chain(self.sessions.viewports_mut())

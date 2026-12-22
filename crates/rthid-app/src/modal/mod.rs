@@ -1,6 +1,6 @@
-//! Component-based dialogs and palette drafts with cancel snapshots.
+//! Dialogs and palette drafts with cancel snapshots.
 //!
-//! Each dialog runs without direct I/O and returns a [`Step`] carrying its next state
+//! Each dialog runs without direct I/O and returns a `Step` carrying its next state
 //! and optional [`Effect`] for `App` to validate and execute.
 
 mod dropdown;
@@ -17,7 +17,7 @@ pub(crate) use file_picker::ExportDraft;
 pub use file_picker::FilePicker;
 
 use crate::input::{Key, KeyCode, KeyKind, Modifiers};
-use crate::selection::{Confirm, ListAction, Outcome, Selection};
+use crate::selection::{ListHit, Outcome, Selection};
 use crate::{
     Format,
     app::LoadedDocument,
@@ -25,6 +25,70 @@ use crate::{
     view::View,
 };
 use std::path::PathBuf;
+
+/// Question and action retained until the user decides.
+pub struct Confirm {
+    message: String,
+    /// Verb shown for an affirmative answer.
+    pub action: &'static str,
+    /// Optional context above the choices.
+    pub detail: Option<String>,
+}
+impl Confirm {
+    /// Opens a question with the default affirmative label.
+    pub(crate) fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            action: "yes",
+            detail: None,
+        }
+    }
+    /// Names the affirmative action.
+    pub(crate) fn action_label(mut self, label: &'static str) -> Self {
+        self.action = label;
+        self
+    }
+    /// Adds context to the question.
+    pub(crate) fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+    /// Title of the pending question.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+    /// Only an unmodified lowercase y confirms.
+    pub(crate) fn handle_key(&self, key: Key) -> Outcome<()> {
+        match (key.kind, key.code, key.modifiers) {
+            (KeyKind::Release, ..) => Outcome::Consumed,
+            (_, KeyCode::Char('y'), Modifiers::NONE) => Outcome::Submit(()),
+            _ => Outcome::Cancel,
+        }
+    }
+}
+
+/// Identity retained by a frontend while a text cursor is active.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldId {
+    /// Path for this picker or listing.
+    Path(u64),
+    /// Resolution for this export.
+    Dpi(u64),
+    /// Name for this template list.
+    Template(u64),
+    /// Draft field at this editor row.
+    Editor(u64, usize),
+}
+
+/// Current value and editing constraints for a frontend field.
+pub struct TextField<'a> {
+    /// Identity across draws.
+    pub id: FieldId,
+    /// Complete editable value.
+    pub value: &'a str,
+    /// Maximum number of printable characters.
+    pub max: usize,
+}
 
 /// Character limit of the open dialog's path field.
 pub const PATH_MAX_CHARS: usize = 4096;
@@ -47,7 +111,7 @@ pub struct Ctx<'a> {
 }
 
 /// A modal transition and its optional application change.
-pub struct Step {
+pub(crate) struct Step {
     /// Transition to follow after the effect succeeds.
     pub next: Next,
     /// Change for App to validate and apply.
@@ -79,7 +143,7 @@ impl Step {
 }
 
 /// The modal remains open if applying its effect fails.
-pub enum Next {
+pub(crate) enum Next {
     /// Keep the current dialog.
     Stay,
     /// Dismiss the current dialog.
@@ -176,15 +240,15 @@ pub enum Modal {
     OpenFile(Box<FilePicker>),
     /// Palette selection and optional removal confirmation.
     Presets {
-        /// Current list selection.
-        list: Selection,
+        /// Current cursor selection.
+        cursor: Selection,
         /// Pending question and accepted action.
         confirm: Option<(Confirm, OnYes)>,
     },
     /// Saved settings with a name prompt and optional confirmation.
     Templates {
-        /// Current list selection.
-        list: Selection,
+        /// Current cursor selection.
+        cursor: Selection,
         /// Name retained through overwrite confirmation.
         prompt: Option<String>,
         /// Pending question and accepted action.
@@ -205,7 +269,7 @@ impl Modal {
     }
 
     /// Number of list rows available to the current dialog.
-    pub fn rows(&self, ctx: &Ctx<'_>) -> usize {
+    pub fn row_count(&self, ctx: &Ctx<'_>) -> usize {
         match self {
             Self::Dropdown(dropdown) => dropdown.entries().len(),
             Self::Confirm { .. } => 0,
@@ -216,62 +280,59 @@ impl Modal {
         }
     }
 
-    /// Current list selection and whether the open path field is active.
-    pub fn selection(&self, ctx: &Ctx<'_>) -> (Option<usize>, bool) {
+    /// Current cursor selection and whether the open path field is active.
+    pub(crate) fn selection(&self, ctx: &Ctx<'_>) -> (Option<usize>, bool) {
         (
-            self.list().and_then(|list| list.selected(self.rows(ctx))),
+            self.cursor()
+                .and_then(|cursor| cursor.selected(self.row_count(ctx))),
             matches!(self,Self::OpenFile(picker) if picker.typed),
         )
     }
 
     /// Cursor retained by the current dialog.
-    pub fn list(&self) -> Option<&Selection> {
+    pub fn cursor(&self) -> Option<&Selection> {
         match self {
-            Self::Dropdown(d) => Some(&d.list),
-            Self::OpenFile(p) => Some(&p.list),
-            Self::Editor(e) => Some(&e.rows),
-            Self::Presets { list, .. } | Self::Templates { list, .. } => Some(list),
+            Self::Dropdown(d) => Some(&d.cursor),
+            Self::OpenFile(p) => Some(&p.cursor),
+            Self::Editor(e) => Some(&e.cursor),
+            Self::Presets { cursor, .. } | Self::Templates { cursor, .. } => Some(cursor),
             Self::Confirm { .. } => None,
         }
     }
 
-    /// Routes list mouse outcomes through the same actions as keyboard input.
-    pub(crate) fn handle_mouse(&mut self, action: Option<ListAction>, ctx: Ctx<'_>) -> Step {
+    /// Routes list hits through the same actions as keyboard input.
+    pub(crate) fn handle_mouse(&mut self, action: Option<ListHit>, ctx: Ctx<'_>) -> Step {
         if let Self::Dropdown(dropdown) = self {
             let len = dropdown.entries().len();
-            let before = dropdown.list.selected(len).unwrap();
-            let outcome = dropdown.list.act(action, len);
+            let before = dropdown.cursor.selected(len).unwrap();
+            let outcome = dropdown.cursor.act(action, len);
             return dropdown.outcome(
                 outcome,
                 before,
-                if action == Some(ListAction::Up) {
-                    -1
-                } else {
-                    1
-                },
-                matches!(action, Some(ListAction::Click(_))),
+                if action == Some(ListHit::Up) { -1 } else { 1 },
+                matches!(action, Some(ListHit::Click(_))),
                 ctx.settings,
             );
         }
-        let rows = self.rows(&ctx);
+        let rows = self.row_count(&ctx);
         let outcome = match self {
             Self::OpenFile(picker) => {
-                let outcome = picker.list.act(action, rows);
+                let outcome = picker.cursor.act(action, rows);
                 if matches!(outcome, Outcome::Consumed | Outcome::Submit(_)) {
                     picker.typed = false;
                 }
                 outcome
             }
             Self::Presets {
-                list,
+                cursor,
                 confirm: None,
-            } => list.act(action, rows),
+            } => cursor.act(action, rows),
             Self::Templates {
-                list,
+                cursor,
                 prompt: None,
                 confirm: None,
-            } => list.act(action, rows),
-            Self::Editor(editor) if editor.input.is_none() => editor.rows.act(action, rows),
+            } => cursor.act(action, rows),
+            Self::Editor(editor) if editor.input.is_none() => editor.cursor.act(action, rows),
             _ => return Step::stay(),
         };
         match outcome {
@@ -295,25 +356,25 @@ impl Modal {
         }
         let mut dropdown = Dropdown {
             setting,
-            list: Selection::new(0),
+            cursor: Selection::new(0),
         };
         let row = dropdown
             .entries()
             .iter()
             .position(|(index, _)| *index == Some(current))
             .unwrap();
-        dropdown.list.select(row);
+        dropdown.cursor.select(row);
         Some(Self::Dropdown(dropdown))
     }
 
     /// Opens a path field while the event loop loads the starting directory.
     /// `generation` tells this dialog apart from earlier ones for late IO results.
-    pub fn open_file(start: PathBuf, generation: u64) -> Self {
+    pub(crate) fn open_file(start: PathBuf, generation: u64) -> Self {
         Self::file_picker(start, generation, None)
     }
 
     /// Opens the shared picker with a suggested export name.
-    pub fn export_file(
+    pub(crate) fn export_file(
         start: PathBuf,
         generation: u64,
         source: PathBuf,
@@ -329,7 +390,7 @@ impl Modal {
             } else {
                 FilePicker::directory_text(&start)
             },
-            list: Selection::new(0),
+            cursor: Selection::new(0),
             dir: start,
             entries: Vec::new(),
             sessions: Vec::new(),
@@ -339,59 +400,110 @@ impl Modal {
         }))
     }
 
-    /// Active text field, excluding prompts behind a confirmation.
-    pub fn text_input_mut(&mut self) -> Option<&mut String> {
-        match self {
-            Self::OpenFile(picker) => match &mut picker.export {
-                Some(export) if export.editing_dpi => Some(&mut export.dpi),
-                _ => Some(&mut picker.input),
-            },
+    /// Main and optional resolution fields displayed by this dialog.
+    pub(crate) fn fields(&self) -> [Option<TextField<'_>>; 2] {
+        let (id, value, max) = match self {
+            Self::Confirm {
+                back: Some(back), ..
+            } => return back.fields(),
+            Self::OpenFile(p) => {
+                let id = if p.export.is_some() {
+                    p.generation
+                } else {
+                    p.cursor.id
+                };
+                return [
+                    Some(TextField {
+                        id: FieldId::Path(id),
+                        value: &p.input,
+                        max: PATH_MAX_CHARS,
+                    }),
+                    p.export.as_ref().map(|e| TextField {
+                        id: FieldId::Dpi(p.generation),
+                        value: &e.dpi,
+                        max: 32,
+                    }),
+                ];
+            }
             Self::Templates {
-                prompt,
-                confirm: None,
+                cursor,
+                prompt: Some(value),
                 ..
-            } => prompt.as_mut(),
-            Self::Editor(editor) => editor.input.as_mut(),
+            } => (
+                FieldId::Template(cursor.id),
+                value,
+                crate::settings::MAX_NAME_CHARS,
+            ),
+            Self::Editor(e) if let Some(value) = &e.input => (
+                FieldId::Editor(e.cursor.id, e.cursor.index()),
+                value,
+                e.input_limit(),
+            ),
+            _ => return [None, None],
+        };
+        [Some(TextField { id, value, max }), None]
+    }
+
+    /// Field that accepts edits in this dialog.
+    pub(crate) fn text_field(&self) -> Option<TextField<'_>> {
+        let [primary, dpi] = self.fields();
+        match self {
+            Self::Confirm { .. }
+            | Self::Templates {
+                confirm: Some(_), ..
+            } => None,
+            Self::OpenFile(p) if p.export.as_ref().is_some_and(|e| e.editing_dpi) => dpi,
+            _ => primary,
+        }
+    }
+
+    /// Borrows the active field for an edit and marks a path as typed.
+    pub(crate) fn text_input_mut(&mut self) -> Option<&mut String> {
+        match (self.text_field()?.id, self) {
+            (FieldId::Path(_), Self::OpenFile(p)) => {
+                p.typed = true;
+                Some(&mut p.input)
+            }
+            (FieldId::Dpi(_), Self::OpenFile(p)) => Some(&mut p.export.as_mut()?.dpi),
+            (FieldId::Template(_), Self::Templates { prompt, .. }) => prompt.as_mut(),
+            (FieldId::Editor(..), Self::Editor(e)) => e.input.as_mut(),
             _ => None,
         }
     }
 
     /// Replaces the active field with the complete edited value.
-    pub fn set_text(&mut self, text: String) {
-        if let Self::OpenFile(picker) = self
-            && !picker.export.as_ref().is_some_and(|e| e.editing_dpi)
-        {
-            picker.typed = true;
-        }
-        if let Some(value) = self.text_input_mut() {
-            *value = text;
-        }
+    pub(crate) fn set_text(&mut self, text: String) -> bool {
+        let Some(value) = self.text_input_mut() else {
+            return false;
+        };
+        *value = text;
+        true
     }
 
     /// Opens on the current preset, or the first preset for detached colors.
-    pub fn presets(settings: &Settings, palettes: &Palettes) -> Self {
-        let list = Selection::new(palettes.find(settings.palette.name()).unwrap_or(0));
+    pub(crate) fn presets(settings: &Settings, palettes: &Palettes) -> Self {
+        let cursor = Selection::new(palettes.find(settings.palette.name()).unwrap_or(0));
 
         Self::Presets {
-            list,
+            cursor,
             confirm: None,
         }
     }
 
     /// Opens the saved settings list at the first entry.
-    pub fn templates() -> Self {
-        let list = Selection::new(0);
+    pub(crate) fn templates() -> Self {
+        let cursor = Selection::new(0);
 
         Self::Templates {
-            list,
+            cursor,
             prompt: None,
             confirm: None,
         }
     }
 
     /// Handles component outcomes without mutating application state.
-    pub fn handle_key(&mut self, key: Key, ctx: Ctx<'_>) -> Step {
-        // Releases must not change whether the file picker submits its field or list.
+    pub(crate) fn handle_key(&mut self, key: Key, ctx: Ctx<'_>) -> Step {
+        // Releases must not change whether the file picker submits its field or selected entry.
         if key.kind == KeyKind::Release {
             return Step::stay();
         }
@@ -419,8 +531,8 @@ impl Modal {
         let confirm = match self {
             Self::Dropdown(dropdown) => {
                 let len = dropdown.entries().len();
-                let before = dropdown.list.selected(len).unwrap();
-                let outcome = dropdown.list.handle_key(key, len);
+                let before = dropdown.cursor.selected(len).unwrap();
+                let outcome = dropdown.cursor.handle_key(key, len);
                 return dropdown.outcome(
                     outcome,
                     before,
@@ -458,7 +570,7 @@ impl Modal {
             return Step::stay();
         }
         match self {
-            Self::Presets { list, confirm } => match list.handle_key(key, ctx.palettes.len()) {
+            Self::Presets { cursor, confirm } => match cursor.handle_key(key, ctx.palettes.len()) {
                 Outcome::Cancel => {
                     return Step::close();
                 }
@@ -478,7 +590,7 @@ impl Modal {
                                 builtin: false,
                             }
                         } else {
-                            let Some(preset) = list
+                            let Some(preset) = cursor
                                 .selected(ctx.palettes.len())
                                 .and_then(|i| ctx.palettes.get(i))
                             else {
@@ -499,7 +611,7 @@ impl Modal {
                         );
                     }
                     KeyCode::Char('x') => {
-                        let Some(preset) = list
+                        let Some(preset) = cursor
                             .selected(ctx.palettes.len())
                             .and_then(|i| ctx.palettes.get(i))
                         else {
@@ -518,7 +630,7 @@ impl Modal {
                 _ => {}
             },
             Self::Templates {
-                list,
+                cursor,
                 prompt,
                 confirm,
             } => {
@@ -544,7 +656,7 @@ impl Modal {
                         _ => {}
                     }
                 } else {
-                    match list.handle_key(key, ctx.templates.len()) {
+                    match cursor.handle_key(key, ctx.templates.len()) {
                         Outcome::Cancel => {
                             return Step::close();
                         }
@@ -559,7 +671,7 @@ impl Modal {
                         Outcome::Ignored => match key.code {
                             KeyCode::Char('n') => *prompt = Some(String::new()),
                             KeyCode::Char('x') => {
-                                let Some(template) = list
+                                let Some(template) = cursor
                                     .selected(ctx.templates.len())
                                     .and_then(|i| ctx.templates.get(i))
                                 else {

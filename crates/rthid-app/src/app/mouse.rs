@@ -2,7 +2,7 @@
 
 use super::{App, Focus};
 use crate::input::{Pointer, PointerButton, PointerKind};
-use crate::selection::{ListAction, Outcome, Selection};
+use crate::selection::{ListHit, Outcome, Selection};
 use crate::{
     brush::Stroke,
     document::{Document, ExposureMap},
@@ -149,7 +149,7 @@ impl PointerState {
         self.gesture = Some(Gesture::Stroke(painting));
     }
 
-    /// Ends a layer reorder and invalidates list hit-testing if any row moved.
+    /// Ends a layer reorder and invalidates list hit testing if any row moved.
     pub(super) fn end_layer_drag(&mut self, layers: &mut Selection) -> bool {
         if !self.take_layer().is_some_and(|drag| drag.moved) {
             return false;
@@ -183,11 +183,6 @@ impl PointerState {
     pub(super) fn has_stroke(&self) -> bool {
         matches!(self.gesture, Some(Gesture::Stroke(_)))
     }
-
-    #[cfg(test)]
-    pub(super) fn has_layer_drag(&self) -> bool {
-        matches!(self.gesture, Some(Gesture::Layer(_)))
-    }
 }
 
 impl App {
@@ -197,7 +192,7 @@ impl App {
     }
 
     /// Whether a layer reorder is active during a terminal interaction test.
-    #[cfg(feature = "test-util")]
+    #[cfg(any(test, feature = "test-util"))]
     pub fn has_layer_drag(&self) -> bool {
         self.pointer.layer_drag().is_some()
     }
@@ -211,12 +206,12 @@ impl App {
     pub(super) fn source_point(
         &self,
         geometry: &PreviewGeometry,
-        column: u16,
-        row: u16,
+        x: u16,
+        y: u16,
     ) -> Option<(f64, f64)> {
         self.grid_cache
             .placement(&self.settings)?
-            .source_point(geometry.dot_at(column, row)?, self.source_size())
+            .source_point(geometry.dot_at(x, y)?, self.source_size())
     }
 
     pub(super) fn start_stroke(&mut self, point: (f64, f64)) -> bool {
@@ -246,7 +241,7 @@ impl App {
         mouse: Pointer,
         geometry: &PreviewGeometry,
         region: Option<Region>,
-        action: Option<ListAction>,
+        action: Option<ListHit>,
     ) -> bool {
         let mut ended = false;
         if mouse.kind != PointerKind::Drag(PointerButton::Left) {
@@ -296,7 +291,7 @@ impl App {
         }
         if let Some(mut stroke) = self.pointer.take_stroke() {
             let point = if region == Some(Region::Preview) {
-                self.source_point(geometry, mouse.column, mouse.row)
+                self.source_point(geometry, mouse.x, mouse.y)
             } else {
                 None
             };
@@ -320,7 +315,7 @@ impl App {
         let hit = match (region, action) {
             (
                 Some(Region::Layers | Region::LayerVisibility),
-                Some(ListAction::Click(row) | ListAction::Drag(row)),
+                Some(ListHit::Click(row) | ListHit::Drag(row)),
             ) => Some(row),
             _ => None,
         };
@@ -356,7 +351,7 @@ impl App {
                 Focus::Parameters => self.panel.act(action, &GROUP_LENS),
                 Focus::Brush => self
                     .brush
-                    .picker
+                    .cursor
                     .act(action, crate::brush::BrushRow::ALL.len()),
                 Focus::Layers => {
                     let before = self.layers.selected(len);
@@ -403,7 +398,7 @@ impl App {
         if self.brush.active {
             if mouse.kind == PointerKind::Down(PointerButton::Left)
                 && region == Some(Region::Preview)
-                && let Some(point) = self.source_point(geometry, mouse.column, mouse.row)
+                && let Some(point) = self.source_point(geometry, mouse.x, mouse.y)
             {
                 return self.start_stroke(point);
             }
@@ -420,7 +415,7 @@ impl App {
         }
         let before = (self.view.viewport.x, self.view.viewport.y);
         let prev = self.pointer.take_preview();
-        let point = (mouse.column, mouse.row);
+        let point = (mouse.x, mouse.y);
         if !geometry.overflows()
             || !matches!(
                 region,
@@ -439,7 +434,10 @@ impl App {
         let (dx, dy) = geometry
             .zoom
             .dots_per_unit(geometry.grid, geometry.area, geometry.units);
-        let (sx, sy) = ((dx * 6.0).round() as i64, (dy * 6.0).round() as i64);
+        let (sx, sy) = (
+            (dx * f64::from(geometry.wheel_step)).round() as i64,
+            (dy * f64::from(geometry.wheel_step)).round() as i64,
+        );
         match mouse.kind {
             PointerKind::Down(PointerButton::Left) | PointerKind::Drag(PointerButton::Left) => {
                 if region == Some(Region::Minimap)
@@ -479,8 +477,8 @@ impl App {
                         };
                         let before = (self.view.viewport.x, self.view.viewport.y);
                         self.view.viewport.pan(
-                            (f64::from(i32::from(x) - i32::from(mouse.column)) * dx).round() as i64,
-                            (f64::from(i32::from(y) - i32::from(mouse.row)) * dy).round() as i64,
+                            (f64::from(i32::from(x) - i32::from(mouse.x)) * dx).round() as i64,
+                            (f64::from(i32::from(y) - i32::from(mouse.y)) * dy).round() as i64,
                             &anchored,
                         );
                         drag.moved |= before != (self.view.viewport.x, self.view.viewport.y);
@@ -500,11 +498,11 @@ impl App {
 }
 
 #[cfg(test)]
-pub(super) fn mouse_event(kind: PointerKind, column: u16, row: u16) -> Pointer {
+pub(super) fn mouse_event(kind: PointerKind, x: u16, y: u16) -> Pointer {
     Pointer {
         kind,
-        column,
-        row,
+        x,
+        y,
         modifiers: crate::input::Modifiers::NONE,
     }
 }

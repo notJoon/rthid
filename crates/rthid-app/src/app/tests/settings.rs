@@ -5,17 +5,17 @@ use crate::settings::Palettes;
 fn sync_reports_only_grid_or_dither_rebuilds() {
     let mut app = business_app(RgbaImage::new(4, 2), None);
     let preview = preview_area();
-    assert!(!app.sync(preview));
+    assert!(!app.sync(preview.into()));
     app.settings.dot = 10;
-    assert!(app.sync(preview));
-    assert!(!app.sync(preview));
+    assert!(app.sync(preview.into()));
+    assert!(!app.sync(preview.into()));
     app.view.mode = View::Dithered;
-    assert!(app.sync(preview));
-    assert!(!app.sync(preview));
+    assert!(app.sync(preview.into()));
+    assert!(!app.sync(preview.into()));
     app.settings.strength = 0.5;
-    assert!(app.sync(preview));
-    assert!(!app.sync(preview));
-    assert!(!App::empty().sync(preview));
+    assert!(app.sync(preview.into()));
+    assert!(!app.sync(preview.into()));
+    assert!(!App::empty().sync(preview.into()));
 }
 
 #[test]
@@ -57,10 +57,10 @@ fn preset_editor_saves_and_keeps_failed_save_open() {
     press(&mut app, KeyCode::Down);
     app.handle_key(
         Key::new(KeyCode::Char('x'), Modifiers::CONTROL),
-        &app.geometry(preview_area()),
+        &app.geometry(preview_area().into()),
     );
     assert!(
-        matches!(&app.modal, Some(Modal::Editor(editor)) if editor.draft.colors == app.settings.palette.hex() && editor.rows.selected(editor.draft.colors.len() + 2) == Some(1) && editor.input.is_none())
+        matches!(&app.modal, Some(Modal::Editor(editor)) if editor.draft.colors == app.settings.palette.hex() && editor.cursor.selected(editor.draft.colors.len() + 2) == Some(1) && editor.input.is_none())
     );
     press(&mut app, KeyCode::Up);
     press(&mut app, KeyCode::Enter);
@@ -91,7 +91,7 @@ fn dropdowns_start_current_cancel_and_match_arrow_changes() {
         assert_eq!(dropdown.setting, setting);
         let entries = dropdown.entries();
         assert_eq!(
-            entries[dropdown.list.selected(entries.len()).unwrap()].0,
+            entries[dropdown.cursor.selected(entries.len()).unwrap()].0,
             setting.choice(&before)
         );
         press(&mut app, KeyCode::Down);
@@ -135,23 +135,23 @@ fn grid_cache_rebuilds_only_stale_stages() {
     assert_eq!(app.grid_cache.grid.version(), 1);
     assert_eq!(app.grid_cache.dithered.version(), 0);
     app.view.mode = View::Dithered;
-    app.sync(preview_area());
+    app.sync(preview_area().into());
     assert_eq!(app.grid_cache.dithered.version(), 1);
-    app.sync(preview_area());
+    app.sync(preview_area().into());
     assert_eq!(app.grid_cache.grid.version(), 1);
     assert_eq!(app.grid_cache.dithered.version(), 1);
     app.settings.strength = 0.5;
-    app.sync(preview_area());
+    app.sync(preview_area().into());
     assert_eq!(app.grid_cache.grid.version(), 1);
     assert_eq!(app.grid_cache.dithered.version(), 2);
     app.view.mode = View::Original;
     app.settings.rotation = Rotation::R180;
     app.settings.dot = 19;
-    app.sync(preview_area());
+    app.sync(preview_area().into());
     assert_eq!(app.grid_cache.grid.version(), 2);
     assert_eq!(app.grid_cache.dithered.version(), 2);
     app.view.mode = View::Dithered;
-    app.sync(preview_area());
+    app.sync(preview_area().into());
     assert_eq!(app.grid_cache.dithered.version(), 3);
     assert_eq!(app.grid_size(), (263, 474));
     let (w, h) = app.grid_size();
@@ -163,7 +163,7 @@ fn grid_cache_rebuilds_only_stale_stages() {
     assert!(app.grid_cache.grid().is_none());
     assert!(app.grid_cache.dithered().is_none());
     assert_eq!(versions(&app), before);
-    app.sync(preview_area());
+    app.sync(preview_area().into());
     assert_eq!(versions(&app), (before.0 + 1, before.1 + 1));
     assert_eq!(app.grid_size(), (w, h));
     assert_eq!(app.grid_cache.grid().unwrap().get_pixel(0, 0).0, [255; 4]);
@@ -175,7 +175,7 @@ fn rotation_and_flip_report_invalid_dimensions() {
         let mut app = App::builtin(RgbaImage::new(10, 10), None);
         app.settings.dot = 0;
         let settings = app.settings.clone();
-        app.handle_key(key(code), &app.geometry(Area::new(0, 0, 20, 10)));
+        app.handle_key(key(code), &app.geometry(Area::new(0, 0, 20, 10).into()));
         assert_eq!(
             app.notice.as_ref().map(|notice| notice.text.as_str()),
             Some("invalid print dimensions")
@@ -191,7 +191,7 @@ fn rejected_arrow_adjustment_keeps_settings_and_reports_the_dimension_error() {
     let settings = app.settings.clone();
     assert!(settings.dimensions(app.source_size()).is_ok());
 
-    app.handle_key(key(KeyCode::Right), &app.geometry(preview_area()));
+    app.handle_key(key(KeyCode::Right), &app.geometry(preview_area().into()));
 
     assert!(app.settings == settings);
     assert_eq!(app.notice(), Some("grid exceeds four million dots"));
@@ -206,7 +206,10 @@ fn rejected_parameter_reset_keeps_settings_and_reports_the_dimension_error() {
     let settings = app.settings.clone();
     assert!(settings.dimensions(app.source_size()).is_ok());
 
-    app.handle_key(key(KeyCode::Char('d')), &app.geometry(preview_area()));
+    app.handle_key(
+        key(KeyCode::Char('d')),
+        &app.geometry(preview_area().into()),
+    );
 
     assert!(app.settings == settings);
     assert_eq!(app.notice(), Some("grid exceeds four million dots"));
@@ -221,7 +224,7 @@ fn rejected_dropdown_choice_closes_and_reports_the_dimension_error() {
     assert!(settings.dimensions(app.source_size()).is_ok());
 
     for code in [KeyCode::Enter, KeyCode::Up, KeyCode::Enter] {
-        app.handle_key(key(code), &app.geometry(preview_area()));
+        app.handle_key(key(code), &app.geometry(preview_area().into()));
     }
 
     assert!(app.settings == settings);
@@ -280,11 +283,11 @@ fn mass_toggle_builds_rgb_and_redraws_without_rebuilding_grid() {
         app.settings = Settings::for_pixels(8, 10);
         app.settings.rotation = Rotation::R90;
         let area = preview_area();
-        app.sync(area);
+        app.sync(area.into());
         let grid_version = app.grid_cache.grid_version();
-        app.handle_key(key(KeyCode::Char('a')), &app.geometry(area));
+        app.handle_key(key(KeyCode::Char('a')), &app.geometry(area.into()));
         assert_eq!(app.view.mode, View::Mass);
-        assert!(app.sync(area));
+        assert!(app.sync(area.into()));
         assert_eq!(app.grid_cache.grid_version(), grid_version);
         assert_eq!(app.grid_cache.dithered.version(), 0);
         let Some(Pixels::Rgb {
@@ -297,7 +300,7 @@ fn mass_toggle_builds_rgb_and_redraws_without_rebuilding_grid() {
         };
         assert_eq!(image.dimensions(), (8, 10));
         assert_eq!(version, app.grid_cache.mass_version());
-        assert!(!app.sync(area));
+        assert!(!app.sync(area.into()));
         assert!(!press(&mut app, KeyCode::Char('a')));
         assert_eq!(app.view.mode, View::Original);
         press(&mut app, KeyCode::Char('a'));
@@ -364,10 +367,10 @@ fn mass_error_notice_follows_view_and_minimap_visibility() {
     let area = Area::new(0, 0, 69, 36);
     app.view.mass.sigma = -1.0;
     app.view.mode = View::Mass;
-    app.sync(area);
+    app.sync(area.into());
     let expected = format!("mass study: {}", app.grid_cache.mass_error().unwrap().0);
     assert_eq!(app.notice(), Some(expected.as_str()));
-    assert!(!app.sync(area));
+    assert!(!app.sync(area.into()));
     assert_eq!(app.notice(), Some(expected.as_str()));
     app.set_notice("retained".into());
     assert_eq!(app.notice(), Some("retained"));
@@ -375,22 +378,22 @@ fn mass_error_notice_follows_view_and_minimap_visibility() {
     assert_eq!(app.notice(), Some(expected.as_str()));
 
     app.view.mode = View::Original;
-    app.sync(area);
+    app.sync(area.into());
     assert_eq!(app.notice(), Some(expected.as_str()));
     app.view.viewport.zoom = Zoom::In(2);
-    app.sync(area);
+    app.sync(area.into());
     assert_eq!(app.notice(), Some(expected.as_str()));
     app.view.mass_minimap = false;
-    app.sync(area);
+    app.sync(area.into());
     assert!(app.notice().is_none());
     app.view.mass_minimap = true;
     app.view.viewport.hide_minimap = true;
-    app.sync(area);
+    app.sync(area.into());
     assert!(app.notice().is_none());
 
     app.view.mode = View::Mass;
     app.view.mass = MassOptions::default();
-    app.sync(area);
+    app.sync(area.into());
     assert!(app.notice().is_none());
 }
 
@@ -400,10 +403,10 @@ fn mass_minimap_builds_when_a_hidden_map_becomes_visible() {
     let area = Area::new(0, 0, 69, 36);
     app.view.viewport.hide_minimap = true;
     app.view.viewport.zoom = Zoom::In(2);
-    assert!(!app.sync(area));
+    assert!(!app.sync(area.into()));
     assert_eq!(app.grid_cache.mass_version(), 0);
     app.view.viewport.hide_minimap = false;
-    assert!(app.sync(area));
+    assert!(app.sync(area.into()));
     assert_eq!(app.grid_cache.mass_version(), 1);
     assert!(matches!(
         app.inset(),
@@ -426,12 +429,12 @@ fn hidden_mass_minimap_retains_cache_and_switches_inset_with_view() {
     let mut app = App::builtin(RgbaImage::new(400, 400), None);
     let area = Area::new(0, 0, 69, 36);
     app.view.viewport.zoom = Zoom::In(2);
-    assert!(app.sync(area));
+    assert!(app.sync(area.into()));
     app.view.viewport.hide_minimap = true;
-    assert!(!app.sync(area));
+    assert!(!app.sync(area.into()));
     assert_eq!(app.grid_cache.mass_version(), 1);
     // The cached mass inset is retained while the hidden minimap is not drawn.
-    assert!(app.geometry(area).minimap.is_none());
+    assert!(app.geometry(area.into()).minimap.is_none());
     assert!(matches!(
         app.inset(),
         Some(Pixels::Rgb {
@@ -448,7 +451,7 @@ fn hidden_mass_minimap_retains_cache_and_switches_inset_with_view() {
         })
     ));
     app.view.mode = View::Dithered;
-    app.sync(area);
+    app.sync(area.into());
     assert!(matches!(app.inset(), Some(Pixels::Indexed { .. })));
     assert!(matches!(app.displayed(), Some(Pixels::Indexed { .. })));
 }
@@ -458,9 +461,9 @@ fn mass_minimap_refreshes_after_card_grid_changes() {
     let mut app = App::builtin(RgbaImage::new(400, 400), None);
     let area = Area::new(0, 0, 69, 36);
     app.view.viewport.zoom = Zoom::In(2);
-    assert!(app.sync(area));
+    assert!(app.sync(area.into()));
     app.settings = Settings::for_pixels(200, 200);
-    assert!(app.sync(area));
+    assert!(app.sync(area.into()));
     let Some(Pixels::Rgb {
         image,
         view: View::Mass,
@@ -485,12 +488,12 @@ fn mass_minimap_toggle_preserves_grid_and_visibility() {
             Focus::Parameters
         };
         app.view.viewport.zoom = Zoom::In(2);
-        assert!(app.sync(area));
+        assert!(app.sync(area.into()));
         let before = versions(&app);
         for enabled in [false, true] {
-            app.handle_key(key(KeyCode::Char('M')), &app.geometry(area));
+            app.handle_key(key(KeyCode::Char('M')), &app.geometry(area.into()));
             assert_eq!(app.view.mass_minimap, enabled);
-            assert!(!app.sync(area));
+            assert!(!app.sync(area.into()));
             assert_eq!(versions(&app), before);
             assert_eq!(app.grid_cache.mass_version(), 1);
             assert!(!app.view.viewport.hide_minimap);
@@ -573,10 +576,10 @@ fn mass_tones_follow_palette_changes() {
     assert_eq!(app.view.mass_tones, None);
     app.view.mode = View::Mass;
     let area = preview_area();
-    app.sync(area);
+    app.sync(area.into());
     let version = app.grid_cache.mass_version();
     app.settings.palette = crate::settings::Palette::custom(&["#0a141e", "#d2dce6"]);
-    assert!(app.sync(area));
+    assert!(app.sync(area.into()));
     assert_eq!(app.grid_cache.mass_version(), version + 1);
     assert_eq!(
         app.grid_cache.mass().unwrap().get_pixel(0, 0).0,
@@ -638,7 +641,7 @@ fn keyboard_navigation_skips_inactive_rows_in_both_directions() {
 fn inactive_selected_row_stays_until_navigation() {
     let mut app = app_at(Setting::Seed);
     app.settings.dither = Dither::Atkinson;
-    app.sync(preview_area());
+    app.sync(preview_area().into());
     let settings = app.settings.clone();
     press(&mut app, KeyCode::Right);
     assert!(app.settings == settings);
@@ -665,7 +668,7 @@ fn bayer_ignores_inactive_diffusion_rows() {
     app.settings.serpentine = false;
     app.settings.dither = Dither::Bayer4;
     app.settings.seed = 42;
-    app.sync(preview_area());
+    app.sync(preview_area().into());
     app.view.mode = View::Original;
     for setting in [Setting::Strength, Setting::Serpentine] {
         select(&mut app, setting);
@@ -690,7 +693,7 @@ fn resetting_bayer_retains_other_diffusion_values() {
     app.settings.serpentine = false;
     app.settings.dither = Dither::Bayer4;
     app.settings.seed = 42;
-    app.sync(preview_area());
+    app.sync(preview_area().into());
     select(&mut app, Setting::Dither);
     app.view.mode = View::Dithered;
     assert!(press(&mut app, KeyCode::Char('d')));
@@ -764,7 +767,7 @@ fn toggles_and_palette_cycle() {
     let mut app = app_at(Setting::Palette);
     let palettes = Palettes::builtin();
     let expected: Vec<_> = palettes.iter().collect();
-    // Wrapping back lands on the last built-in and applies its mode, if it has one.
+    // Wrapping back lands on the last builtin and applies its mode, if it has one.
     press(&mut app, KeyCode::Left);
     assert_eq!(
         app.settings.palette,
@@ -801,7 +804,7 @@ fn reset_only_redithers_changed_values_and_preserves_pending_changes() {
         assert!(!press(&mut app, KeyCode::Char('d')), "{setting:?}");
         app.settings.dither = dither;
         app.settings.seed = 0;
-        app.sync(preview_area());
+        app.sync(preview_area().into());
         if !setting.is_active(&app.settings) {
             let before = app.settings.clone();
             app.view.mode = View::Original;
@@ -819,7 +822,7 @@ fn reset_only_redithers_changed_values_and_preserves_pending_changes() {
         }
         if setting == Setting::RgbBlur {
             app.view.mode = View::Dithered;
-            app.sync(preview_area());
+            app.sync(preview_area().into());
         }
         let change = if matches!(
             setting,
@@ -842,8 +845,11 @@ fn reset_only_redithers_changed_values_and_preserves_pending_changes() {
     let mut app = app_at(Setting::Card);
     press(&mut app, KeyCode::Char('r'));
     assert!(!press(&mut app, KeyCode::Char('d')));
-    app.handle_key(key(KeyCode::Right), &app.geometry(preview_area()));
-    app.handle_key(key(KeyCode::Char('d')), &app.geometry(preview_area()));
+    app.handle_key(key(KeyCode::Right), &app.geometry(preview_area().into()));
+    app.handle_key(
+        key(KeyCode::Char('d')),
+        &app.geometry(preview_area().into()),
+    );
     let version = versions(&app);
     app.refresh(false);
     assert_eq!(versions(&app), version);
@@ -928,7 +934,7 @@ fn print_controls_rebuild_once_and_preserve_the_view() {
     assert_eq!(app.grid_size(), (238, 429));
     assert_eq!(versions(&app), (before.0 + 1, before.1));
     assert_eq!(app.view.mode, View::Original);
-    assert!(!app.sync(preview_area()));
+    assert!(!app.sync(preview_area().into()));
     app.view.mode = View::Dithered;
     app.refresh(false);
     for (setting, key) in [
@@ -941,7 +947,7 @@ fn print_controls_rebuild_once_and_preserve_the_view() {
         assert!(press(&mut app, key));
         assert_eq!(versions(&app), (before.0 + 1, before.1 + 1));
         assert_eq!(app.view.mode, View::Dithered);
-        assert!(!app.sync(preview_area()));
+        assert!(!app.sync(preview_area().into()));
     }
     for setting in [Setting::Zoom, Setting::PanX, Setting::PanY] {
         app.settings.zoom = 400;

@@ -2,7 +2,7 @@
 
 use super::App;
 use crate::input::KeyCode;
-use crate::selection::Confirm;
+use crate::modal::Confirm;
 use crate::{
     document::{Document, Revision},
     modal::{Effect, Modal},
@@ -17,7 +17,7 @@ use std::{
     sync::Arc,
 };
 
-/// Loaded source image identity and optional full-resolution backup.
+/// Loaded source image identity and optional full resolution backup.
 pub(super) struct LoadedSource {
     pub(super) path: PathBuf,
     pub(super) original: Option<Arc<RgbaImage>>,
@@ -59,7 +59,7 @@ impl LoadedSource {
     }
 }
 
-/// Snapshot of user-editable state compared against live state to detect unsaved edits.
+/// Snapshot of user editable state compared against live state to detect unsaved edits.
 #[derive(Clone, PartialEq)]
 pub(super) struct SavedState {
     pub(super) revision: Revision,
@@ -68,7 +68,7 @@ pub(super) struct SavedState {
     pub(super) selected: Option<usize>,
 }
 
-/// In-flight session directory write awaiting completion from the IO worker.
+/// Pending session directory write awaiting completion from the IO worker.
 pub(super) struct SessionSave {
     pub(super) token: u64,
     pub(super) document: u64,
@@ -77,7 +77,7 @@ pub(super) struct SessionSave {
     pub(super) superseded: bool,
 }
 
-/// In-flight image or session open request awaiting completion from the IO worker.
+/// Pending image or session open request awaiting completion from the IO worker.
 pub(super) struct OpenRequest {
     pub(super) state: SavedState,
     /// Tag the result echoes, unique to this request.
@@ -98,7 +98,7 @@ pub(super) enum SaveCompletion {
     Failed(IoError),
 }
 
-/// Tracks session directory identity, unsaved-change snapshots, in-flight saves, and open requests.
+/// Tracks session directory identity, unsaved change snapshots, pending saves, and open requests.
 #[derive(Default)]
 pub(super) struct SessionTracker {
     /// Directory used when saving the current editing session.
@@ -123,7 +123,7 @@ impl SessionTracker {
         self.open_request.is_some()
     }
 
-    /// Resets per-document persistence state while retaining in-flight saves for older documents.
+    /// Resets per document persistence state while retaining pending saves for older documents.
     pub(super) fn reset_for_new_document(&mut self) {
         self.saved_token = 0;
         self.save_uncertain = false;
@@ -138,7 +138,7 @@ impl SessionTracker {
         self.saved = Some(state);
     }
 
-    /// Whether live state differs from the last confirmed or in-flight save for `document_id`.
+    /// Whether live state differs from the last confirmed or pending save for `document_id`.
     pub(super) fn modified(&self, document_id: u64, current: impl FnOnce() -> SavedState) -> bool {
         let current = std::cell::LazyCell::new(current);
         self.save_uncertain
@@ -155,7 +155,7 @@ impl SessionTracker {
             .any(|save| save.dir == dir && save.document == document_id)
     }
 
-    /// Records a new in-flight save, replacing any older save targeting the same directory.
+    /// Records a new pending save, replacing any older save targeting the same directory.
     pub(super) fn begin_save(
         &mut self,
         token: u64,

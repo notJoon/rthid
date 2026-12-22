@@ -19,7 +19,8 @@ pub(crate) use complete::LoadedDocument;
 pub use input::KeyOverlay;
 pub use mouse::Region;
 
-use crate::selection::{Confirm, Outline, Row, Selection};
+use crate::modal::Confirm;
+use crate::selection::{Outline, Row, Selection};
 use crate::{
     brush::BrushRow,
     document::Document,
@@ -55,7 +56,7 @@ pub(super) struct Outbox {
 }
 
 impl Outbox {
-    /// Allocates the next non-zero request or dialog generation token.
+    /// Allocates the next nonzero request or dialog generation token.
     pub(super) fn next_token(&mut self) -> u64 {
         self.last_token += 1;
         self.last_token
@@ -131,14 +132,14 @@ pub struct App {
     pub modal: Option<Modal>,
     /// Open keyboard/mouse reference overlay, if active.
     pub keys: Option<KeyOverlay>,
-    /// User-controlled preview mode, mass study options, and viewport state (saved in sessions).
+    /// User controlled preview mode, mass study options, and viewport state (saved in sessions).
     pub view: ViewState,
     /// Measurements and animation state for the preview.
     pub(crate) preview: PreviewRuntime,
     /// Region receiving local keys.
     pub focus: Focus,
     pointer: PointerState,
-    /// Source-pixel brush controls, active toggle, and sidebar cursor.
+    /// Source pixel brush controls, active toggle, and sidebar cursor.
     pub brush: BrushState,
     /// Image processing caches.
     pub grid_cache: GridCache,
@@ -234,7 +235,7 @@ impl App {
     }
 
     /// Supplies directory entries to the open dialog if it is still open.
-    pub fn set_listing(&mut self, dir: PathBuf, entries: Vec<Entry>) {
+    pub(crate) fn set_listing(&mut self, dir: PathBuf, entries: Vec<Entry>) {
         self.route_listing(dir, entries);
         self.notice = None;
     }
@@ -263,7 +264,7 @@ impl App {
     }
 
     /// Reports a notice and returns whether the display changed.
-    pub fn set_notice(&mut self, notice: String) -> bool {
+    pub(crate) fn set_notice(&mut self, notice: String) -> bool {
         self.report_notice(Notice {
             source: Source::Other,
             text: notice,
@@ -383,7 +384,7 @@ impl App {
         app
     }
 
-    /// Builds an app with built-ins and no configuration diagnostics for tests.
+    /// Builds an app with builtin presets and no configuration diagnostics for tests.
     #[cfg(any(test, feature = "test-util"))]
     pub fn builtin(source: RgbaImage, preview_png: Option<PathBuf>) -> Self {
         Self::new(

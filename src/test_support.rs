@@ -6,7 +6,7 @@ use ratatui::layout::Rect;
 use crate::{
     app::App as Core,
     ui::{Layout, Renderer},
-    viewport::{PreviewGeometry, Surface},
+    viewport::{PreviewGeometry, PreviewSurface},
 };
 use image::RgbaImage;
 use std::path::PathBuf;
@@ -77,13 +77,13 @@ pub(crate) struct TestApp {
     /// Editor receiving resolved input.
     pub(crate) core: Core,
     /// Retains the field cursors and list positions across events.
-    pub(crate) test_terminal: Renderer,
+    pub(crate) renderer: Renderer,
 }
 impl From<Core> for TestApp {
     fn from(core: Core) -> Self {
         Self {
             core,
-            test_terminal: Renderer::default(),
+            renderer: Renderer::default(),
         }
     }
 }
@@ -123,11 +123,11 @@ impl TestApp {
     }
     /// Routes a key through the active terminal field.
     pub(crate) fn handle_key(&mut self, key: Key, geometry: &PreviewGeometry) {
-        self.test_terminal.handle_key(&mut self.core, key, geometry);
+        self.renderer.handle_key(&mut self.core, key, geometry);
     }
     /// Pastes at the active field cursor.
     pub(crate) fn handle_paste(&mut self, text: &str) {
-        self.test_terminal.paste(&mut self.core, text);
+        self.renderer.paste(&mut self.core, text);
     }
     /// Resolves a cell against the rendered controls before dispatch.
     pub(crate) fn mouse_at(
@@ -139,12 +139,12 @@ impl TestApp {
         screen: Rect,
     ) -> bool {
         let layout = crate::ui::layout(screen, self.document.layers().len());
-        self.test_terminal.pointer(
+        self.renderer.pointer(
             &mut self.core,
             crate::input::Pointer {
                 kind,
-                column,
-                row,
+                x: column,
+                y: row,
                 modifiers: Modifiers::NONE,
             },
             geometry,
@@ -161,7 +161,7 @@ impl TestApp {
     }
 }
 /// Default terminal measurements for a preview rectangle.
-pub(crate) fn surface(area: Rect) -> Surface {
+pub(crate) fn surface(area: Rect) -> PreviewSurface {
     Renderer::default().surface(area, false)
 }
 /// Projects the viewport using terminal measurements.
@@ -173,7 +173,7 @@ pub(crate) fn geometry(
 ) -> PreviewGeometry {
     let mut surface = surface(area);
     surface.units.aspect = aspect;
-    crate::viewport::geometry_with_minimap(viewport, grid, surface)
+    crate::viewport::PreviewGeometry::new(viewport, grid, surface)
 }
 
 /// A preview viewport at the given scale and default origin.

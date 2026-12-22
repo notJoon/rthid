@@ -50,8 +50,8 @@ pub(crate) fn from_event(event: term::Event) -> Option<Input> {
                     term::MouseEventKind::ScrollLeft => PointerKind::ScrollLeft,
                     term::MouseEventKind::ScrollRight => PointerKind::ScrollRight,
                 },
-                row: mouse.row,
-                column: mouse.column,
+                y: mouse.row,
+                x: mouse.column,
                 modifiers: modifiers(mouse.modifiers),
             }))
         }
@@ -106,7 +106,7 @@ mod tests {
             panic!("expected a pointer");
         };
         assert_eq!(pointer.kind, PointerKind::Drag(PointerButton::Middle));
-        assert_eq!((pointer.column, pointer.row), (42, 7));
+        assert_eq!((pointer.x, pointer.y), (42, 7));
         assert!(pointer.modifiers.alt);
     }
 }

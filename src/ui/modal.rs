@@ -2,8 +2,8 @@
 
 use crate::{
     Format,
+    modal::Confirm,
     modal::{Ctx, Editor, Modal},
-    selection::Confirm,
 };
 use ratatui::{
     layout::{Constraint, Layout, Rect},
@@ -212,7 +212,7 @@ pub(super) fn modal_layout(
     // Reserve the scrollbar width so the scrollbar column does not clip text.
     if layout
         .list
-        .is_some_and(|list| modal.rows(ctx) > usize::from(list.height) && list.height > 2)
+        .is_some_and(|list| modal.row_count(ctx) > usize::from(list.height) && list.height > 2)
     {
         lay_out(width.saturating_add(1))
     } else {

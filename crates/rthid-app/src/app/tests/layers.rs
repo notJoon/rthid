@@ -282,7 +282,7 @@ fn event_ending_a_moved_layer_drag_is_still_handled() {
         toggle: false,
     });
     let y = app.view.viewport.y;
-    assert!(app.mouse_at(PointerKind::ScrollDown, 13, 12, &app.geometry(area)));
-    assert!(!app.pointer.has_layer_drag());
+    assert!(app.mouse_at(PointerKind::ScrollDown, 13, 12, &app.geometry(area.into())));
+    assert!(!app.has_layer_drag());
     assert_ne!(app.view.viewport.y, y);
 }

@@ -1,7 +1,7 @@
 //! Companion and interactive export state, destination protection, and submission.
 
 use super::{App, Outbox};
-use crate::selection::Confirm;
+use crate::modal::Confirm;
 use crate::{
     Format,
     document::Document,
@@ -19,7 +19,7 @@ use std::{
     sync::Arc,
 };
 
-/// Companion PNG/SVG exporters and in-flight interactive export paths.
+/// Companion PNG/SVG exporters and pending interactive export paths.
 pub(super) struct Exports {
     png: Option<Export>,
     mass: Option<MassExport>,
@@ -82,7 +82,7 @@ impl Exports {
             .collect()
     }
 
-    /// Records an in-flight interactive export, coalescing by destination path.
+    /// Records an pending interactive export, coalescing by destination path.
     pub(super) fn track_pending(&mut self, tag: u64, path: &Path) {
         if let Some((slot, _)) = self
             .pending
@@ -106,7 +106,7 @@ impl Exports {
         png.select_card(card).then(|| png.paths())
     }
 
-    /// Queues updated companion PNG and mass-study SVG jobs when their inputs changed.
+    /// Queues updated companion PNG and mass study SVG jobs when their inputs changed.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn sync_companion(
         &mut self,

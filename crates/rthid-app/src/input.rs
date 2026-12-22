@@ -126,9 +126,9 @@ pub struct Pointer {
     /// Action reported at the current position.
     pub kind: PointerKind,
     /// Horizontal display offset from the left edge.
-    pub column: u16,
+    pub x: u16,
     /// Vertical display offset from the top edge.
-    pub row: u16,
+    pub y: u16,
     /// Keyboard modifiers held during this action.
     pub modifiers: Modifiers,
 }

@@ -2,7 +2,8 @@
 
 use super::{App, Focus};
 use crate::input::{Key, KeyCode, KeyKind, Modifiers};
-use crate::selection::{Confirm, Outcome, Row, Selection};
+use crate::modal::Confirm;
+use crate::selection::{Outcome, Row, Selection};
 use crate::{
     brush::{Brush, BrushRow},
     modal::{Effect, Modal, Next, Step},
@@ -18,14 +19,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub struct KeyOverlay {
     /// Whether the overlay shows every region instead of only the focused one.
     pub all: bool,
-    /// Current vertical scroll offset within the overlay.
-    pub scroll: u16,
 }
 
 impl KeyOverlay {
-    /// Handles overlay navigation and toggle keys; returns `false` when Esc closes it.
-    fn handle_key(&mut self, key: Key, max: u16) -> bool {
-        self.scroll = self.scroll.min(max);
+    /// Handles overlay navigation and toggle keys and returns `false` when Esc closes it.
+    fn handle_key(&mut self, key: Key) -> bool {
         if key.modifiers.control || key.modifiers.alt {
             return true;
         }
@@ -33,13 +31,6 @@ impl KeyOverlay {
             KeyCode::Esc => return false,
             KeyCode::Char('?') => {
                 self.all = !self.all;
-                self.scroll = 0;
-            }
-            KeyCode::Up | KeyCode::Char('k') => {
-                self.scroll = self.scroll.saturating_sub(1);
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                self.scroll = self.scroll.saturating_add(1).min(max);
             }
             _ => {}
         }
@@ -47,14 +38,14 @@ impl KeyOverlay {
     }
 }
 
-/// Source-pixel exposure brush controls, toggle state, and sidebar cursor.
+/// Source pixel exposure brush controls, toggle state, and sidebar cursor.
 pub struct BrushState {
     /// Current brush parameters, independent of undo history.
     pub controls: Brush,
     /// Whether left preview drags paint exposure.
     pub active: bool,
     /// Cursor over the brush sidebar rows.
-    pub picker: Selection,
+    pub cursor: Selection,
 }
 
 impl Default for BrushState {
@@ -62,7 +53,7 @@ impl Default for BrushState {
         Self {
             controls: Brush::default(),
             active: false,
-            picker: Selection::new(0),
+            cursor: Selection::new(0),
         }
     }
 }
@@ -70,14 +61,14 @@ impl Default for BrushState {
 impl BrushState {
     /// Returns the control under the Brush cursor.
     pub(crate) fn selected_row(&self) -> Option<BrushRow> {
-        self.picker
+        self.cursor
             .selected(BrushRow::ALL.len())
             .map(|index| BrushRow::ALL[index])
     }
 
     /// Handles brush sidebar navigation and control adjustment keys.
     fn handle_key(&mut self, key: Key) -> bool {
-        if self.picker.handle_key(key, BrushRow::ALL.len()) != Outcome::Ignored {
+        if self.cursor.handle_key(key, BrushRow::ALL.len()) != Outcome::Ignored {
             return true;
         }
         let Some(row) = self.selected_row() else {
@@ -97,7 +88,7 @@ impl BrushState {
     }
 }
 
-/// Preview navigation and view-toggle actions resolved from keys.
+/// Preview navigation and view toggle actions resolved from keys.
 enum PreviewKey {
     ToggleOriginal,
     ToggleMass,
@@ -109,16 +100,39 @@ enum PreviewKey {
 }
 
 impl App {
-    /// Ends a gesture and clears its notice when a field takes a key.
-    pub fn finish_text_key(&mut self) -> bool {
+    /// Fields a frontend displays together, including those behind a confirmation.
+    pub fn text_fields(&self) -> [Option<crate::modal::TextField<'_>>; 2] {
+        self.modal.as_ref().map_or([None, None], Modal::fields)
+    }
+
+    /// Field currently accepting text input.
+    pub fn text_field(&self) -> Option<crate::modal::TextField<'_>> {
+        self.modal.as_ref()?.text_field()
+    }
+
+    /// Replaces the active field, ends any gesture and clears the notice.
+    pub fn set_text(&mut self, text: String) -> bool {
+        if !self.replace_text(text) {
+            return false;
+        }
         self.pointer
             .end_active(&mut self.document, &mut self.layers);
         self.notice = None;
         true
     }
 
-    /// Ends the gesture or help overlay and opens a dropped image outside dialogs.
-    pub fn finish_paste(&mut self, text: &str) -> bool {
+    fn replace_text(&mut self, text: String) -> bool {
+        self.modal
+            .as_mut()
+            .is_some_and(|modal| modal.set_text(text))
+    }
+
+    /// Applies the edited field value or opens a dropped image outside dialogs.
+    /// Pasting ends gestures and preserves validation notices.
+    pub fn paste(&mut self, text: &str, edited: Option<String>) -> bool {
+        if let Some(value) = edited {
+            self.replace_text(value);
+        }
         let stroke = self.pointer.has_stroke();
         let reordered = self
             .pointer
@@ -156,12 +170,7 @@ impl App {
     }
 
     /// Handles global zoom and focus keys, then preview panning or parameter edits.
-    pub fn handle_key_with_limit(
-        &mut self,
-        key: Key,
-        geometry: &PreviewGeometry,
-        help_scroll_max: u16,
-    ) -> bool {
+    pub fn handle_key(&mut self, key: Key, geometry: &PreviewGeometry) -> bool {
         let stroke = self.pointer.has_stroke();
         let reordered = self
             .pointer
@@ -176,7 +185,7 @@ impl App {
         let cleared = self.notice.take().is_some();
         let changed = cleared || stroke || reordered;
         if let Some(keys) = &mut self.keys {
-            if !keys.handle_key(key, help_scroll_max) {
+            if !keys.handle_key(key) {
                 self.keys = None;
             }
             return true;
@@ -494,8 +503,18 @@ pub(super) fn pan_delta(
     visible: (u32, u32),
     step: (u32, u32),
 ) -> Option<(i64, i64)> {
-    let page_x = i64::from(visible.0.saturating_sub(step.0 * 2).max(step.0));
-    let page_y = i64::from(visible.1.saturating_sub(step.1 * 2).max(step.1));
+    let page_x = i64::from(
+        visible
+            .0
+            .saturating_sub(step.0.saturating_mul(2))
+            .max(step.0),
+    );
+    let page_y = i64::from(
+        visible
+            .1
+            .saturating_sub(step.1.saturating_mul(2))
+            .max(step.1),
+    );
     let (sx, sy) = (i64::from(step.0), i64::from(step.1));
     match code {
         KeyCode::Char('H') => Some((-page_x, 0)),

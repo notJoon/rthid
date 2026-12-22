@@ -361,7 +361,7 @@ fn run() -> io::Result<()> {
             debug_log.as_mut(),
             config_path.as_deref(),
             &mut io,
-            (inbox, terminal_input(events)?),
+            (inbox, terminal_input(events, read_input)?),
         )
     });
     app.finish();
@@ -420,20 +420,26 @@ enum Wake {
     Input(io::Result<Vec<event::Event>>),
 }
 
+fn read_input() -> io::Result<Vec<event::Event>> {
+    let mut batch = vec![event::read()?];
+    while event::poll(Duration::ZERO)? {
+        batch.push(event::read()?);
+    }
+    Ok(batch)
+}
+
 // One requested batch at a time keeps the reader idle after a quit key.
-fn terminal_input(events: mpsc::Sender<Wake>) -> io::Result<mpsc::Sender<()>> {
+fn terminal_input(
+    events: mpsc::Sender<Wake>,
+    read: fn() -> io::Result<Vec<event::Event>>,
+) -> io::Result<mpsc::Sender<()>> {
     let (request, requests) = mpsc::channel();
     std::thread::Builder::new()
         .name("terminal input".into())
         .spawn(move || {
             while requests.recv().is_ok() {
-                let batch = (|| {
-                    let mut batch = vec![event::read()?];
-                    while event::poll(Duration::ZERO)? {
-                        batch.push(event::read()?);
-                    }
-                    Ok(batch)
-                })();
+                let batch = std::panic::catch_unwind(read)
+                    .unwrap_or_else(|_| Err(io::Error::other("terminal reader panicked")));
                 if events.send(Wake::Input(batch)).is_err() {
                     break;
                 }
@@ -503,7 +509,8 @@ fn event_loop(
         } else {
             events.recv().map_err(io::Error::other)?
         };
-        if let Wake::Input(batch) = wake {
+        for wake in std::iter::once(wake).chain(events.try_iter()) {
+            let Wake::Input(batch) = wake else { continue };
             reading = false;
             for event in batch? {
                 if let Some(log) = &mut debug_log {
@@ -533,13 +540,24 @@ fn event_loop(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reader_panic_returns_an_input_error() {
+        let (tx, rx) = mpsc::channel();
+        let request = terminal_input(tx, || panic!("read failed")).unwrap();
+        request.send(()).unwrap();
+        let wake = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(
+            matches!(wake,Wake::Input(Err(error)) if error.to_string()=="terminal reader panicked")
+        );
+    }
+
     use super::*;
-    use crate::test_support::TestApp as App;
+    use crate::test_support::TestApp;
 
     #[test]
     fn quit_reports_an_unfinished_interactive_export() {
         use rthid_io::io::{Cause, IoError, Op};
-        let mut app = App::builtin(image::RgbaImage::new(1, 1), None);
+        let mut app = TestApp::builtin(image::RgbaImage::new(1, 1), None);
         let error = IoError {
             op: Op::Encode,
             path: "plates.zip".into(),
@@ -555,7 +573,7 @@ mod tests {
 
     #[test]
     fn explicit_mass_flags_override_restored_state() {
-        let mut app = App::builtin(image::RgbaImage::new(2, 3), None);
+        let mut app = TestApp::builtin(image::RgbaImage::new(2, 3), None);
         app.view.mass_tones = Some(rthid_dither::mass::WARM);
         app.view.mass.invert = true;
         apply_mass_flags(&mut app, None, false);
@@ -575,16 +593,20 @@ mod tests {
     fn quit_retries_pending_changes_and_returns_save_errors() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        let changes = vec![store::Change::UpsertTemplate(settings::Template::capture(
-            "Pending".into(),
-            &settings::Settings::default(),
-        ))];
+        let changes = vec![store::Change::UpsertTemplate(
+            settings::Template::test_capture("Pending".into(), &settings::Settings::default()),
+        )];
         std::fs::write(&path, "version = [").unwrap();
         assert!(store::save(&path, Duration::from_millis(50), &changes).is_err());
         assert!(save_on_quit(Some(&path), &changes, &mut None).is_err());
         std::fs::write(&path, "version = 1").unwrap();
         save_on_quit(Some(&path), &changes, &mut None).unwrap();
-        assert!(store::load(&path).templates.find("Pending").is_some());
+        assert!(
+            store::load(&path)
+                .templates
+                .iter()
+                .any(|t| t.name == "Pending")
+        );
     }
 
     #[test]
@@ -742,7 +764,7 @@ mod tests {
     #[test]
     fn pointer_motion_after_drag_requests_redraw() {
         use crate::input::{PointerButton, PointerKind};
-        let mut app = App::drag_fixture();
+        let mut app = TestApp::drag_fixture();
         let layout = ui::layout(Size::new(100, 24), 0);
         for (kind, column, dragging, redraw) in [
             (PointerKind::Down(PointerButton::Left), 10, false, false),

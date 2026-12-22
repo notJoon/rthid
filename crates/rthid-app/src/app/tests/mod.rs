@@ -33,38 +33,25 @@ mod settings;
 mod viewport;
 
 impl App {
-    fn handle_key(&mut self, key: Key, geometry: &PreviewGeometry) {
-        self.handle_key_with_limit(key, geometry, 0);
-    }
-
     fn handle_paste(&mut self, text: &str) {
-        if let Some(modal) = &mut self.modal {
-            modal.set_text(text.to_owned());
-        }
-        self.finish_paste(text);
+        self.paste(text, self.text_field().map(|_| text.to_owned()));
     }
 
     /// Sends pointer input with a preview or minimap target.
     pub(crate) fn mouse_at(
         &mut self,
         kind: PointerKind,
-        column: u16,
-        row: u16,
+        x: u16,
+        y: u16,
         geometry: &PreviewGeometry,
     ) -> bool {
-        let pos = (column, row);
-        let region = if let Some(map) = geometry.minimap.filter(|m| m.frame.contains(pos)) {
-            if map.map.contains(pos) {
-                Region::Minimap
-            } else {
-                Region::MinimapBorder
-            }
-        } else if geometry.area.contains(pos) {
-            Region::Preview
-        } else {
-            Region::Parameters
-        };
-        self.handle_mouse(mouse_event(kind, column, row), geometry, Some(region), None)
+        let pos = (x, y);
+        self.handle_mouse(
+            mouse_event(kind, x, y),
+            geometry,
+            geometry.region_at(pos),
+            None,
+        )
     }
 }
 
@@ -114,7 +101,7 @@ fn jobs(app: &mut App) -> Vec<Job> {
 fn ctrl(app: &mut App, c: char) {
     app.handle_key(
         Key::new(KeyCode::Char(c), Modifiers::CONTROL),
-        &app.geometry(preview_area()),
+        &app.geometry(preview_area().into()),
     );
 }
 
@@ -149,8 +136,8 @@ fn press(app: &mut App, code: KeyCode) -> bool {
 
 fn press_at(app: &mut App, code: KeyCode, area: Area) -> bool {
     let before = versions(app);
-    app.handle_key(key(code), &app.geometry(area));
-    app.sync(area);
+    app.handle_key(key(code), &app.geometry(area.into()));
+    app.sync(area.into());
     before != versions(app)
 }
 

@@ -32,3 +32,6 @@ pub enum Format {
 
 #[cfg(test)]
 mod test_support;
+
+#[cfg(any(test, feature = "test-util"))]
+pub mod test_util;

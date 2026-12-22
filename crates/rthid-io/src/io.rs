@@ -515,7 +515,7 @@ impl IO {
     }
 
     /// Calls `wake` when results can be polled, including after a worker exits.
-    /// The callback must return promptly on either worker or the submitting thread.
+    /// The callback must return promptly and must not panic, including during worker unwinding.
     ///
     /// # Errors
     /// Returns an error if either worker thread cannot be started.
@@ -1585,11 +1585,19 @@ mod tests {
     #[test]
     fn submissions_after_shutdown_return_stopped_with_their_ids() {
         let dir = tempfile::tempdir().unwrap();
-        let mut worker = IO::new(None).unwrap();
+        let (wake, wakes) = mpsc::channel();
+        let mut worker = IO::with_wakeup(None, move || {
+            let _ = wake.send(());
+        })
+        .unwrap();
         worker.stop_timeout(SHUTDOWN_WAIT);
+        for _ in 0..2 {
+            wakes.recv_timeout(SHUTDOWN_WAIT).unwrap();
+        }
         assert!(!worker.general.abandoned.load(Ordering::SeqCst));
         for _ in 0..2 {
             let id = worker.enqueue(open(dir.path().to_path_buf()), 3);
+            wakes.recv_timeout(SHUTDOWN_WAIT).unwrap();
             assert!(worker.busy());
             let done = wait(&mut worker);
             assert_eq!((done.id, done.tag), (id, 3));

@@ -74,13 +74,13 @@ struct MassViewKey {
 pub struct GridCache {
     /// Loaded image before scaling and rotation.
     pub(crate) source: Option<Arc<RgbaImage>>,
-    /// Visible exposure maps in composition order; edits with identical pixels preserve the version.
+    /// Visible exposure maps in composition order. Edits with identical pixels preserve the version.
     composed: Memo<Vec<u64>, Option<RgbaImage>>,
     /// Composed card image cache.
     pub(crate) grid: Memo<GridKey, RgbaImage>,
     /// Palette indices from the last requested dither.
     pub(crate) dithered: Memo<DitherKey, DitheredDots>,
-    /// Screen-composited dither dots keyed by dither revision and offset.
+    /// Screen composited dither dots keyed by dither revision and offset.
     pub(crate) screen: Memo<(u64, i32), Option<LazyScreen>>,
     /// Four tone colors from the last requested mass study.
     mass: Memo<MassViewKey, OnceCell<RgbaImage>>,
@@ -110,7 +110,7 @@ impl GridCache {
         self.screen.clear();
     }
 
-    /// Exposure snapshot shared with the original-resolution export path.
+    /// Exposure snapshot shared with the original resolution export path.
     pub(crate) fn exposure_ids(&self) -> &[u64] {
         &self.composed.entry().expect("refreshed source").0
     }
@@ -198,12 +198,12 @@ impl GridCache {
     }
 
     /// Sampling view for the current screen blur.
-    pub fn blurred(&self) -> Option<BlurPreview<'_>> {
+    pub(crate) fn blurred(&self) -> Option<BlurPreview<'_>> {
         Some(self.screen.get()?.as_ref()?.preview(self.dithered.get()?))
     }
 
     /// Materializes the blurred image for raster export.
-    pub fn blurred_png(&self) -> Option<Arc<RgbaImage>> {
+    pub(crate) fn blurred_png(&self) -> Option<Arc<RgbaImage>> {
         Some(self.screen.get()?.as_ref()?.png(self.dithered.get()?))
     }
 
@@ -228,7 +228,7 @@ impl GridCache {
     }
 
     /// Shared analysis for SVG export and mass previews.
-    pub fn mass_geometry(&self) -> Option<&Arc<MassGeometry>> {
+    pub(crate) fn mass_geometry(&self) -> Option<&Arc<MassGeometry>> {
         self.analysis.get()?.as_ref().ok()
     }
 
@@ -242,7 +242,7 @@ impl GridCache {
     }
 
     /// Number of mass builds for preview cache invalidation.
-    pub fn mass_version(&self) -> u64 {
+    pub(crate) fn mass_version(&self) -> u64 {
         self.mass.version()
     }
 

@@ -138,6 +138,16 @@ fn resolved_notices_stay_resolved_during_loading() {
 }
 
 #[test]
+fn failed_config_save_wakes_at_retry_time() {
+    let mut app = App::empty();
+    save_failed(&mut app);
+    let retry = app.library.retry_at().unwrap();
+    assert_eq!(app.next_deadline(), Some(retry));
+    app.tick(retry, Some(Path::new("config.toml")));
+    assert!(matches!(jobs(&mut app).as_slice(), [Job::Update { .. }]));
+}
+
+#[test]
 fn notice_regression_save_failure_survives_replacement_and_input() {
     let mut app = App::empty();
     app.request_open("photo.png".into(), None);
@@ -181,7 +191,7 @@ fn modal_pointer_motion_preserves_notice_until_an_effect() {
     app.open_dialog(".".into());
     app.set_notice("open: failed".into());
     let area = preview_area();
-    app.mouse_at(PointerKind::Moved, 20, 4, &app.geometry(area));
+    app.mouse_at(PointerKind::Moved, 20, 4, &app.geometry(area.into()));
     assert!(matches!(app.modal, Some(Modal::OpenFile(_))));
     assert_eq!(app.notice(), Some("open: failed"));
     app.apply_step(Step {
@@ -350,17 +360,17 @@ fn saved_keeps_palette_selection_by_name_and_reports_warnings() {
     let settings = app.settings.clone();
     app.apply(Effect::SaveTemplate("Zine".into())).unwrap();
     let mut preset_confirm = Modal::Presets {
-        list: crate::selection::Selection::new(0),
+        cursor: crate::selection::Selection::new(0),
         confirm: Some((
-            crate::selection::Confirm::new("Delete preset?").action_label("delete"),
+            crate::modal::Confirm::new("Delete preset?").action_label("delete"),
             crate::modal::OnYes::RemovePreset("Selected".into()),
         )),
     };
     let mut template_confirm = Modal::Templates {
-        list: crate::selection::Selection::new(0),
+        cursor: crate::selection::Selection::new(0),
         prompt: None,
         confirm: Some((
-            crate::selection::Confirm::new("Delete template?").action_label("delete"),
+            crate::modal::Confirm::new("Delete template?").action_label("delete"),
             crate::modal::OnYes::RemoveTemplate("Zine".into()),
         )),
     };
@@ -418,7 +428,7 @@ fn notices_and_save_blocking_survive_input() {
         assert!(app.library.unsaved().is_empty());
         app.handle_key(
             key(KeyCode::Char('x')),
-            &app.geometry(Area::new(0, 0, 20, 10)),
+            &app.geometry(Area::new(0, 0, 20, 10).into()),
         );
         assert_eq!(
             app.notice(),

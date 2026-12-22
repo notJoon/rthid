@@ -96,7 +96,7 @@ impl ExposureMap {
     }
 
     /// Adds with saturation, ignoring coordinates outside the source.
-    pub fn add(&mut self, x: u32, y: u32, delta: i16) {
+    pub(crate) fn add(&mut self, x: u32, y: u32, delta: i16) {
         if x >= self.width || y >= self.height {
             return;
         }
@@ -248,7 +248,7 @@ impl Document {
     }
 
     /// Uses the first available numbered layer name, filling gaps after deletion.
-    pub fn next_layer_name(&self) -> String {
+    pub(crate) fn next_layer_name(&self) -> String {
         let mut k = 1;
         while self
             .layers
@@ -261,7 +261,7 @@ impl Document {
     }
 
     /// Adds a layer at the top and selects it.
-    pub fn add_layer(&mut self, name: String) -> usize {
+    pub(crate) fn add_layer(&mut self, name: String) -> usize {
         self.layers.push(Layer::new(name, self.width, self.height));
         let index = self.layers.len() - 1;
         self.selected = Some(index);
@@ -278,7 +278,7 @@ impl Document {
     }
 
     /// Changes visibility when the layer exists.
-    pub fn set_visible(&mut self, index: usize, visible: bool) {
+    pub(crate) fn set_visible(&mut self, index: usize, visible: bool) {
         if let Some(layer) = self.layers.get_mut(index)
             && layer.visible != visible
         {
@@ -307,7 +307,7 @@ impl Document {
     }
 
     /// Sets or clears selection, ignoring invalid indices.
-    pub fn select(&mut self, index: Option<usize>) {
+    pub(crate) fn select(&mut self, index: Option<usize>) {
         if index.is_none_or(|index| index < self.layers.len()) {
             self.selected = index;
         }
@@ -326,7 +326,7 @@ impl Document {
     }
 
     /// Saved layer content in composition order, excluding selection and history.
-    pub fn revision(&self) -> Revision {
+    pub(crate) fn revision(&self) -> Revision {
         Revision {
             document: self.id,
             layers: self
@@ -338,7 +338,7 @@ impl Document {
     }
 
     /// Paints in place after the caller clones the map and before `commit_stroke`.
-    pub fn paint(&mut self, index: usize, paint: impl FnOnce(&mut ExposureMap)) {
+    pub(crate) fn paint(&mut self, index: usize, paint: impl FnOnce(&mut ExposureMap)) {
         if let Some(layer) = self.layers.get_mut(index) {
             layer.exposure.id = next_id();
             paint(&mut layer.exposure);
@@ -346,7 +346,7 @@ impl Document {
     }
 
     /// Ends painting, saving the map captured before the first dab only if it changed.
-    pub fn commit_stroke(&mut self, index: usize, before: ExposureMap) -> bool {
+    pub(crate) fn commit_stroke(&mut self, index: usize, before: ExposureMap) -> bool {
         let Some(layer) = self.layers.get_mut(index) else {
             return false;
         };
@@ -363,7 +363,7 @@ impl Document {
     }
 
     /// Restores the preceding stroke map without changing layer structure.
-    pub fn undo(&mut self, index: usize) -> bool {
+    pub(crate) fn undo(&mut self, index: usize) -> bool {
         let Some(layer) = self.layers.get_mut(index) else {
             return false;
         };
@@ -452,7 +452,7 @@ impl Document {
     }
 }
 
-/// Applies a layer operation inside its half-open bounds.
+/// Applies a layer operation inside its half open bounds.
 pub(crate) fn compose_region(
     image: &mut RgbaImage,
     (left, top, right, bottom): (u32, u32, u32, u32),
@@ -473,7 +473,7 @@ pub(crate) fn screen(base: [u8; 3], layer: [u8; 3]) -> [u8; 3] {
     })
 }
 
-/// Builds a sampler for preview-coordinate exposure maps on the original.
+/// Builds a sampler for preview coordinate exposure maps on the original.
 pub(crate) fn original_exposure(
     maps: &[ExposureMap],
     (w, h): (u32, u32),

@@ -14,7 +14,7 @@ pub struct Editor {
     /// Palette applied to the live preview.
     pub draft: Preset,
     /// Name, colors, then optional mode.
-    pub rows: Selection,
+    pub cursor: Selection,
     /// Uncommitted name or hex text.
     pub input: Option<String>,
     original: Settings,
@@ -23,12 +23,12 @@ pub struct Editor {
 
 impl Editor {
     /// Captures the preview before showing an editable draft.
-    pub fn new(ctx: &Ctx<'_>, draft: Preset) -> Self {
-        let rows = Selection::new(0);
+    pub(crate) fn new(ctx: &Ctx<'_>, draft: Preset) -> Self {
+        let cursor = Selection::new(0);
 
         Self {
             draft,
-            rows,
+            cursor,
             input: None,
             original: ctx.settings.clone(),
             view: ctx.view,
@@ -47,7 +47,7 @@ impl Editor {
 
     /// Selected editor row, if any.
     pub fn selected_row(&self) -> Option<usize> {
-        self.rows.selected(self.row_count())
+        self.cursor.selected(self.row_count())
     }
 
     /// Whether the selected row cycles the palette mode.
@@ -80,7 +80,7 @@ impl Editor {
     }
 
     /// Names use the settings limit and hex fields fit a full RGB color.
-    pub fn input_limit(&self) -> usize {
+    pub(super) fn input_limit(&self) -> usize {
         if self.selected_row() == Some(0) {
             crate::settings::MAX_NAME_CHARS
         } else {
@@ -141,7 +141,7 @@ impl Editor {
             }
         }
         let mode_row = self.draft.colors.len() + 1;
-        match self.rows.handle_key(key, mode_row + 1) {
+        match self.cursor.handle_key(key, mode_row + 1) {
             Outcome::Cancel => {
                 return Step::effect(
                     Next::Close,
@@ -168,11 +168,11 @@ impl Editor {
                 KeyCode::Char('a') if self.can_add() => {
                     let index = row.min(self.draft.colors.len());
                     self.draft.colors.insert(index, "#888888".into());
-                    self.rows = Selection::new(index + 1);
+                    self.cursor = Selection::new(index + 1);
                 }
                 KeyCode::Char('x') if self.can_remove() => {
                     self.draft.colors.remove(row - 1);
-                    self.rows = Selection::new(row.min(self.draft.colors.len()));
+                    self.cursor = Selection::new(row.min(self.draft.colors.len()));
                 }
                 KeyCode::Char('s') => {
                     return Step::effect(

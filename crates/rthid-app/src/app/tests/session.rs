@@ -403,7 +403,7 @@ fn session_open_refreshes_once_with_restored_settings() {
         app.take_jobs().as_slice(),
         [(Job::Export { .. }, _)]
     ));
-    app.sync(Area::new(0, 0, 1, 1));
+    app.sync(Area::new(0, 0, 1, 1).into());
     assert!(!app.modified());
 }
 
@@ -564,7 +564,7 @@ fn session_modified_tracks_view_and_selection_but_excludes_brush_controls() {
     app.view.viewport.zoom = Zoom::In(2);
     app.view.viewport.x = 200;
     app.view.viewport.y = 300;
-    app.sync(Area::new(0, 0, 8, 4));
+    app.sync(Area::new(0, 0, 8, 4).into());
     assert!(app.modified());
     app.record_saved();
     app.document.add_layer("One".into());
@@ -599,7 +599,7 @@ fn panned_clean_app() -> App {
     app.view.viewport.zoom = Zoom::In(1);
     app.view.viewport.x = 100;
     app.view.viewport.y = 100;
-    app.sync(Area::new(0, 0, 20, 10));
+    app.sync(Area::new(0, 0, 20, 10).into());
     app.record_saved();
     app
 }
@@ -607,8 +607,8 @@ fn panned_clean_app() -> App {
 // Grows the terminal the way the event loop does: clamp on resize, then sync.
 fn grow_terminal(app: &mut App) {
     let resized = Area::new(0, 0, 100, 50);
-    app.clamp_viewport(resized);
-    app.sync(resized);
+    app.clamp_viewport(resized.into());
+    app.sync(resized.into());
 }
 
 #[test]

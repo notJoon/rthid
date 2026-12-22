@@ -18,8 +18,8 @@ value, press Enter to submit it, or Esc to cancel:
 
 ```rust,no_run
 use std::io;
-use ratatui::{crossterm::event::{self, Event}, style::Style};
-use rthid_widgets::{Outcome, TextInput};
+use ratatui::{crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers}, style::Style};
+use rthid_widgets::{Edit, TextInput};
 
 fn main() -> io::Result<()> {
     let mut input = TextInput::new("", 80);
@@ -31,11 +31,13 @@ fn main() -> io::Result<()> {
                     frame.set_cursor_position(cursor);
                 }
             })?;
-            if let Event::Key(key) = event::read()? {
-                match input.handle_key(key) {
-                    Outcome::Submit(()) => return Ok(Some(input.text().to_owned())),
-                    Outcome::Cancel => return Ok(None),
-                    Outcome::Consumed | Outcome::Ignored => {}
+            if let Event::Key(key) = event::read()? && key.kind != KeyEventKind::Release {
+                match key.code {
+                    KeyCode::Enter => return Ok(Some(input.text().to_owned())),
+                    KeyCode::Esc => return Ok(None),
+                    KeyCode::Char(c) if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => input.edit(Edit::Insert(c)),
+                    KeyCode::Backspace => input.edit(Edit::Backspace),
+                    _ => {}
                 }
             }
         }
@@ -74,8 +76,7 @@ assert_eq!(view.row_at(Position::new(1, 0), 3), Some(1));
 ```
 
 Pass the preferred index even when the list shrinks. Drawing clamps it to the
-remaining rows. Call `invalidate` after reordering rows, or `reset_scroll` when
-replacing a list. Both discard hits until the next draw.
+remaining rows. Call `reset_scroll` when replacing a list to discard hits until the next draw.
 
 For grouped lists, pass the selected **visible** index to `render_outline`.
 Each group supplies a title, an exact size iterator of item lines, and a collapse
@@ -86,8 +87,7 @@ resolving hits when group sizes can change between frames.
 The caller keeps the question, its pending action and the approval rule.
 
 `TextInput` retains its cursor, filters control characters, and enforces a
-character limit. Use `handle_key` for crossterm input, `edit` for a bound edit
-operation, and `insert_str` for pasted text. Read `text()` to send the complete
+character limit. Use `edit` for a bound edit operation, and `insert_str` for pasted text. Read `text()` to send the complete
 value to the owner of the field.
 
 `Dialog` measures and draws popups. Use `hint_line` for a help line that fits

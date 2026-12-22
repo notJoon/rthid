@@ -1,7 +1,7 @@
 //! Typed IO completions decoded from `rthid_io::io::Done` and applied to `App`.
 
 use super::{App, Notice, Source, document::SaveCompletion};
-use crate::selection::Confirm;
+use crate::modal::Confirm;
 use crate::{
     export,
     modal::{Effect, Modal},

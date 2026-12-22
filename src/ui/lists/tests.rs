@@ -5,7 +5,8 @@ use crate::input::{
     KeyCode, Modifiers as KeyModifiers, Pointer as MouseEvent, PointerButton as MouseButton,
     PointerKind as MouseEventKind,
 };
-use crate::selection::{Confirm, Outcome, Outline, Row};
+use crate::modal::Confirm;
+use crate::selection::{Outcome, Outline, Row};
 use crate::test_support::key;
 use ratatui::{
     buffer::Buffer,
@@ -17,12 +18,12 @@ use rthid_widgets::{Hint, ListRender, ListView, render_outline};
 
 struct ListFixture {
     state: Selection,
-    cache: CachedList,
+    cache: DrawnList,
 }
 impl ListFixture {
     fn new(index: usize) -> Self {
         Self {
-            state: Selection::new(index),
+            state: Selection::test_new(index),
             cache: Default::default(),
         }
     }
@@ -32,7 +33,8 @@ impl ListFixture {
             .render(self.state.index(), items, target);
     }
     fn handle_mouse(&mut self, mouse: Pointer, len: usize) -> Outcome<usize> {
-        self.state.act(self.cache.hit(&self.state, len, mouse), len)
+        self.state
+            .test_act(self.cache.hit(&self.state, len, mouse), len)
     }
     fn selected_row(&self, area: Rect, block: Option<&Block<'_>>, len: usize) -> Option<Rect> {
         self.cache
@@ -43,12 +45,12 @@ impl ListFixture {
 
 struct OutlineFixture {
     state: Outline,
-    cache: CachedList,
+    cache: DrawnList,
 }
 impl OutlineFixture {
     fn new(lens: &[usize]) -> Self {
         Self {
-            state: Outline::new(lens),
+            state: Outline::test_new(lens),
             cache: Default::default(),
         }
     }
@@ -70,8 +72,8 @@ impl OutlineFixture {
         target: ListRender<'_>,
     ) {
         render_outline(
-            self.cache.prepare(&self.state.picker),
-            self.state.picker.index(),
+            self.cache.prepare(&self.state.cursor),
+            self.state.cursor.index(),
             groups
                 .into_iter()
                 .enumerate()
@@ -83,16 +85,16 @@ impl OutlineFixture {
         let len = self.state.rows(lens).count();
         self.cache
             .view
-            .selected_row(self.state.picker.selected(len), area, block, len)
+            .selected_row(self.state.cursor.selected(len), area, block, len)
     }
     fn row_at(&self, pos: Position, lens: &[usize]) -> Option<Row> {
         if !self.cache.view.matches_groups(lens) {
             return None;
         }
         let mouse = mouse(MouseEventKind::Down(MouseButton::Left), pos.x, pos.y);
-        let ListAction::Click(index) =
+        let ListHit::Click(index) =
             self.cache
-                .hit(&self.state.picker, self.state.rows(lens).count(), mouse)?
+                .hit(&self.state.cursor, self.state.rows(lens).count(), mouse)?
         else {
             return None;
         };
@@ -105,18 +107,18 @@ impl OutlineFixture {
             .matches_groups(lens)
             .then(|| {
                 self.cache
-                    .hit(&self.state.picker, self.state.rows(lens).count(), mouse)
+                    .hit(&self.state.cursor, self.state.rows(lens).count(), mouse)
             })
             .flatten();
-        self.state.act(action, lens)
+        self.state.test_act(action, lens)
     }
 }
 
 fn mouse(kind: MouseEventKind, column: u16, row: u16) -> Pointer {
     Pointer {
         kind,
-        column,
-        row,
+        x: column,
+        y: row,
         modifiers: KeyModifiers::NONE,
     }
 }
@@ -133,14 +135,14 @@ fn changed_counts_and_invalidated_rows_ignore_mouse_until_rendered() {
     render(&picker, 2);
     let click = MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
-        column: 1,
-        row: 0,
+        x: 1,
+        y: 0,
         modifiers: KeyModifiers::NONE,
     };
     assert_eq!(picker.handle_mouse(click, 3), Outcome::Ignored);
     render(&picker, 3);
     assert_eq!(picker.handle_mouse(click, 3), Outcome::Submit(0));
-    picker.state.invalidate();
+    picker.state.test_invalidate();
     assert_eq!(picker.handle_mouse(click, 3), Outcome::Ignored);
     render(&picker, 3);
     assert_eq!(picker.handle_mouse(click, 3), Outcome::Submit(0));
@@ -162,29 +164,25 @@ fn mouse_uses_block_content_and_ignores_border() {
     assert_eq!(buf[(area.x + 3, area.y + 1)].symbol(), "a");
     let mut mouse = MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
-        column: area.x + 3,
-        row: area.y,
+        x: area.x + 3,
+        y: area.y,
         modifiers: KeyModifiers::NONE,
     };
     assert_eq!(
-        picker.cache.view.row_at_in(
-            Position::new(mouse.column, mouse.row),
-            area,
-            Some(&block),
-            2
-        ),
+        picker
+            .cache
+            .view
+            .row_at_in(Position::new(mouse.x, mouse.y), area, Some(&block), 2),
         None
     );
     assert_eq!(picker.handle_mouse(mouse, 2), Outcome::Ignored);
     assert_eq!(picker.state.selected(2), Some(1));
-    mouse.row += 1;
+    mouse.y += 1;
     assert_eq!(
-        picker.cache.view.row_at_in(
-            Position::new(mouse.column, mouse.row),
-            area,
-            Some(&block),
-            2
-        ),
+        picker
+            .cache
+            .view
+            .row_at_in(Position::new(mouse.x, mouse.y), area, Some(&block), 2),
         Some(0)
     );
     assert_eq!(picker.handle_mouse(mouse, 2), Outcome::Consumed);
@@ -196,8 +194,8 @@ fn mouse_is_ignored_until_a_nonempty_area_is_rendered() {
     let mut picker = ListFixture::new(0);
     let click = MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
-        column: 0,
-        row: 0,
+        x: 0,
+        y: 0,
         modifiers: KeyModifiers::NONE,
     };
     assert_eq!(picker.handle_mouse(click, 1), Outcome::Ignored);
@@ -235,8 +233,8 @@ fn scrollbar_reserves_a_non_border_column_for_drawing_and_hit_testing() {
         picker.handle_mouse(
             MouseEvent {
                 kind: MouseEventKind::Down(MouseButton::Left),
-                column: scrollbar.x,
-                row: scrollbar.y,
+                x: scrollbar.x,
+                y: scrollbar.y,
                 modifiers: KeyModifiers::NONE,
             },
             8,
@@ -269,8 +267,8 @@ fn mouse_uses_scrolled_rows_and_ignores_empty_space() {
     assert_eq!(picker.cache.view.offset(), 2);
     let mut mouse = MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
-        column: 2,
-        row: 3,
+        x: 2,
+        y: 3,
         modifiers: KeyModifiers::NONE,
     };
     assert_eq!(picker.handle_mouse(mouse, 5), Outcome::Consumed);
@@ -282,12 +280,12 @@ fn mouse_uses_scrolled_rows_and_ignores_empty_space() {
     mouse.kind = MouseEventKind::ScrollUp;
     assert_eq!(picker.handle_mouse(mouse, 5), Outcome::Consumed);
     assert_eq!(picker.state.selected(5), Some(2));
-    mouse.column = 1;
+    mouse.x = 1;
     assert_eq!(picker.handle_mouse(mouse, 5), Outcome::Ignored);
-    mouse.column = area.right() - 1;
+    mouse.x = area.right() - 1;
     assert_eq!(picker.handle_mouse(mouse, 5), Outcome::Ignored);
-    mouse.column = 2;
-    mouse.row = 5;
+    mouse.x = 2;
+    mouse.y = 5;
     mouse.kind = MouseEventKind::Down(MouseButton::Left);
     assert_eq!(picker.handle_mouse(mouse, 3), Outcome::Ignored);
     assert_eq!(picker.handle_mouse(mouse, 0), Outcome::Ignored);
@@ -307,7 +305,7 @@ fn retains_render_offset_and_resets_it() {
     draw(&picker, &mut buf);
     assert_eq!(picker.cache.view.offset(), 3);
     assert_eq!(buf, Buffer::with_lines(["  d  ", "> e  "]));
-    let _ = picker.state.handle_key(key(KeyCode::Up), 5);
+    let _ = picker.state.test_handle_key(key(KeyCode::Up), 5);
     draw(&picker, &mut buf);
     assert_eq!(picker.cache.view.offset(), 3);
     let top = Position::new(0, 0);
@@ -317,12 +315,12 @@ fn retains_render_offset_and_resets_it() {
     assert_eq!(picker.cache.view.row_at(top, 5), None);
     let click = MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
-        column: top.x,
-        row: top.y,
+        x: top.x,
+        y: top.y,
         modifiers: KeyModifiers::NONE,
     };
     assert_eq!(picker.handle_mouse(click, 5), Outcome::Ignored);
-    let _ = picker.state.handle_key(key(KeyCode::Enter), 1);
+    let _ = picker.state.test_handle_key(key(KeyCode::Enter), 1);
     draw(&picker, &mut buf);
     assert_eq!(picker.cache.view.row_at(top, 5), Some(0));
     assert_eq!(picker.cache.view.offset(), 0);
@@ -333,7 +331,7 @@ fn retains_render_offset_and_resets_it() {
 fn selected_row_forwards_the_visible_scroll_position() {
     let lens = [4];
     let mut outline = OutlineFixture::new(&lens);
-    outline.state.select(Row::Item(3), &lens);
+    outline.state.test_select(Row::Item(3), &lens);
     let area = Rect::new(2, 3, 12, 4);
     let block = Block::bordered();
     outline.render(
@@ -347,7 +345,7 @@ fn selected_row_forwards_the_visible_scroll_position() {
         outline.selected_row(area, Some(&block), &lens),
         Some(Rect::new(3, 5, 10, 1))
     );
-    outline.state.select(Row::Item(0), &lens);
+    outline.state.test_select(Row::Item(0), &lens);
     assert_eq!(outline.selected_row(area, Some(&block), &lens), None);
     assert_eq!(outline.selected_row(Rect::ZERO, None, &lens), None);
 }
@@ -376,9 +374,9 @@ fn collapse_and_invalidate_ignore_hits_until_render() {
         outline.row_at(Position::new(2, 2), &[1, 1]),
         Some(Row::Header(1))
     );
-    outline.state.select(Row::Header(0), &[1, 1]);
+    outline.state.test_select(Row::Header(0), &[1, 1]);
     assert_eq!(
-        outline.state.handle_key(key(KeyCode::Left), &[1, 1]),
+        outline.state.test_handle_key(key(KeyCode::Left), &[1, 1]),
         Outcome::Consumed
     );
     assert_eq!(outline.row_at(Position::new(2, 1), &[1, 1]), None);
@@ -392,7 +390,7 @@ fn collapse_and_invalidate_ignore_hits_until_render() {
         Some(Row::Item(1))
     );
     render(&outline);
-    outline.state.picker.invalidate();
+    outline.state.cursor.test_invalidate();
     assert_eq!(outline.row_at(Position::new(2, 1), &[1, 1]), None);
 }
 
@@ -402,7 +400,7 @@ fn hit_rows_follow_rendered_scroll_and_exclude_borders_and_blanks() {
     let mut outline = OutlineFixture::new(&lens);
     assert_eq!(outline.row_at(Position::new(1, 1), &lens), None);
     let area = Rect::new(0, 0, 10, 4);
-    outline.state.select(Row::Header(1), &lens);
+    outline.state.test_select(Row::Header(1), &lens);
     outline.render(
         [
             (Line::raw("A"), vec![Line::raw("a"); 3]),
@@ -461,17 +459,20 @@ fn hints_are_owned_only_for_the_selected_header_state() {
     let lens = [1];
     let mut outline = OutlineFixture::new(&lens);
     assert_eq!(super::super::header_hints(&outline.state, &lens), &[]);
-    outline.state.select(Row::Header(0), &lens);
+    outline.state.test_select(Row::Header(0), &lens);
     assert_eq!(
         super::super::header_hints(&outline.state, &lens),
         &[ListView::COLLAPSE, ListView::TOGGLE]
     );
-    let _ = outline.state.handle_key(key(KeyCode::Left), &lens);
+    let _ = outline.state.test_handle_key(key(KeyCode::Left), &lens);
     assert_eq!(
         super::super::header_hints(&outline.state, &lens),
         &[ListView::EXPAND, ListView::TOGGLE]
     );
-    assert_eq!(super::super::header_hints(&Outline::new(&[]), &[]), &[]);
+    assert_eq!(
+        super::super::header_hints(&Outline::test_new(&[]), &[]),
+        &[]
+    );
 }
 
 #[test]
@@ -541,8 +542,8 @@ fn render_preserves_styles_indents_and_hides_collapsed_items() {
         ]
     };
     let mut outline = OutlineFixture::new(&[1, 1]);
-    outline.state.select(Row::Header(1), &[1, 1]);
-    let _ = outline.state.handle_key(key(KeyCode::Left), &[1, 1]);
+    outline.state.test_select(Row::Header(1), &[1, 1]);
+    let _ = outline.state.test_handle_key(key(KeyCode::Left), &[1, 1]);
     let mut buf = Buffer::empty(area);
     outline.render(
         groups(),
@@ -559,7 +560,7 @@ fn render_preserves_styles_indents_and_hides_collapsed_items() {
     assert_eq!(buf[(0, 2)].bg, Color::Green);
     assert_eq!(buf[(2, 3)].symbol(), " ");
 
-    outline.state.select(Row::Item(0), &[1, 1]);
+    outline.state.test_select(Row::Item(0), &[1, 1]);
     outline.render(
         groups(),
         ListRender {
@@ -578,32 +579,32 @@ fn empty_and_changing_groups_are_safe_and_selection_expands_items() {
     let mut outline = OutlineFixture::new(&[]);
     assert_eq!(outline.state.selected(&[]), None);
     assert_eq!(
-        outline.state.handle_key(key(KeyCode::Enter), &[]),
+        outline.state.test_handle_key(key(KeyCode::Enter), &[]),
         Outcome::Consumed
     );
     assert_eq!(
-        outline.state.handle_key(key(KeyCode::Esc), &[]),
+        outline.state.test_handle_key(key(KeyCode::Esc), &[]),
         Outcome::Cancel
     );
     assert_eq!(
-        outline.state.handle_key(key(KeyCode::Enter), &[0]),
+        outline.state.test_handle_key(key(KeyCode::Enter), &[0]),
         Outcome::Consumed
     );
     assert!(outline.state.is_collapsed(0));
-    outline.state.select(Row::Header(1), &[0, 2]);
+    outline.state.test_select(Row::Header(1), &[0, 2]);
     assert_eq!(
-        outline.state.handle_key(key(KeyCode::Left), &[0, 2]),
+        outline.state.test_handle_key(key(KeyCode::Left), &[0, 2]),
         Outcome::Consumed
     );
     assert!(outline.state.is_collapsed(1));
-    outline.state.select(Row::Header(0), &[0]);
+    outline.state.test_select(Row::Header(0), &[0]);
     assert!(outline.state.is_collapsed(1));
-    outline.state.select(Row::Item(1), &[0, 2]);
+    outline.state.test_select(Row::Item(1), &[0, 2]);
     assert_eq!(outline.state.selected(&[0, 2]), Some(Row::Item(1)));
     assert!(!outline.state.is_collapsed(1));
-    outline.state.select(Row::Item(99), &[0, 2]);
+    outline.state.test_select(Row::Item(99), &[0, 2]);
     assert_eq!(outline.state.selected(&[0, 2]), Some(Row::Item(1)));
-    outline.state.select(Row::Header(99), &[1]);
+    outline.state.test_select(Row::Header(99), &[1]);
     assert_eq!(outline.state.selected(&[1]), Some(Row::Header(0)));
     outline.render(
         [(Line::raw("A"), vec![Line::raw("a")])],
@@ -625,7 +626,7 @@ fn retains_scroll_offset_across_frames() {
     };
     let lens = [3, 0];
     let mut outline = OutlineFixture::new(&lens);
-    outline.state.select(Row::Header(1), &lens);
+    outline.state.test_select(Row::Header(1), &lens);
     let mut buf = Buffer::empty(area);
     outline.render(groups(), ListRender::new(area, &mut buf));
     assert_eq!(buf[(2, 0)].symbol(), "c");
@@ -644,9 +645,8 @@ fn retains_scroll_offset_across_frames() {
 }
 #[test]
 fn body_has_detail_action_and_bold_keys() {
-    let confirm = Confirm::new("Discard?")
-        .detail("Edits will be lost.")
-        .action_label("discard changes");
+    let confirm =
+        Confirm::test_question("Discard?", "discard changes", Some("Edits will be lost."));
     let lines = super::super::confirm_lines(&confirm);
     assert_eq!(lines.len(), 3);
     assert_eq!(lines[0].to_string(), "Edits will be lost.");
@@ -671,7 +671,7 @@ fn body_has_detail_action_and_bold_keys() {
         ]
     );
     assert_eq!(
-        super::super::confirm_lines(&Confirm::new("Continue?")).len(),
+        super::super::confirm_lines(&Confirm::test_question("Continue?", "yes", None)).len(),
         2
     );
 }

@@ -7,7 +7,7 @@ use crate::{Format, settings::Card};
 use rthid_io::dir::Entry;
 use std::path::{Path, PathBuf};
 
-/// Tracks whether an in-flight directory listing was user navigation or an export refresh.
+/// Tracks whether an pending directory listing was user navigation or an export refresh.
 enum PendingList {
     Browse(PathBuf),
     Refresh(PathBuf),
@@ -46,12 +46,12 @@ impl ExportDraft {
             .filename(Some(&self.source), self.card, self.dpi.parse().ok())
     }
 
-    /// Marks an in-flight user-initiated directory navigation.
+    /// Marks an pending user initiated directory navigation.
     pub(crate) fn begin_list(&mut self, dir: PathBuf) {
         self.pending_list = Some(PendingList::Browse(dir));
     }
 
-    /// Marks an in-flight background refresh after an export completes.
+    /// Marks an pending background refresh after an export completes.
     pub(crate) fn begin_refresh(&mut self, dir: PathBuf) {
         self.pending_list = Some(PendingList::Refresh(dir));
     }
@@ -82,7 +82,7 @@ pub struct FilePicker {
     /// Editable path submitted after a text edit.
     pub input: String,
     /// Selected directory entry.
-    pub list: Selection,
+    pub cursor: Selection,
     /// Directory containing the listed entries.
     pub dir: PathBuf,
     /// Visible directories and supported image files.
@@ -101,8 +101,8 @@ impl FilePicker {
         super::initial_text(&dir.join("").to_string_lossy(), super::PATH_MAX_CHARS)
     }
 
-    /// Updates the entries, retaining the export destination on a same-directory refresh.
-    pub fn set_listing(&mut self, dir: PathBuf, entries: Vec<Entry>) {
+    /// Updates the entries, retaining the export destination on a same directory refresh.
+    pub(crate) fn set_listing(&mut self, dir: PathBuf, entries: Vec<Entry>) {
         self.update_destination(&dir, &entries);
         self.sessions = entries
             .iter()
@@ -120,7 +120,7 @@ impl FilePicker {
             } else if !self.typed
                 && let Some(index) = self.selected_index_in(entries)
             {
-                self.list.select(index);
+                self.cursor.select(index);
                 return;
             }
         } else {
@@ -128,12 +128,12 @@ impl FilePicker {
         }
 
         let skip_parent = entries.len() > 1 && entries[0].name == "..";
-        self.list = Selection::new(usize::from(skip_parent));
+        self.cursor = Selection::new(usize::from(skip_parent));
         self.typed = self.export.is_some();
     }
 
     fn selected_index_in(&self, entries: &[Entry]) -> Option<usize> {
-        let selected = self.list.selected(self.entries.len())?;
+        let selected = self.cursor.selected(self.entries.len())?;
         let name = &self.entries[selected].file_name;
         entries.iter().position(|entry| &entry.file_name == name)
     }
@@ -145,7 +145,7 @@ impl FilePicker {
                 .is_empty()
                 .then(|| self.dir.join(export.filename()))
         } else {
-            let index = self.list.selected(self.entries.len())?;
+            let index = self.cursor.selected(self.entries.len())?;
             Some(self.dir.join(&self.entries[index].file_name))
         }
     }
@@ -192,7 +192,7 @@ impl FilePicker {
             }
         }
         if matches!(key.code, KeyCode::Up | KeyCode::Down) {
-            let _ = self.list.handle_key(key, self.entries.len());
+            let _ = self.cursor.handle_key(key, self.entries.len());
             self.typed = false;
             return Step::stay();
         }
@@ -203,7 +203,7 @@ impl FilePicker {
             }
             KeyCode::Enter => {
                 if let Some((index, entry)) = self
-                    .list
+                    .cursor
                     .selected(self.entries.len())
                     .map(|i| (i, &self.entries[i]))
                 {

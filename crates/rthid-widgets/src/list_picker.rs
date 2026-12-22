@@ -84,12 +84,6 @@ impl ListView {
             .then(|| Rect::new(area.x, area.y + row as u16, area.width, 1))
     }
 
-    /// Discards hits until the next draw.
-    pub fn invalidate(&self) {
-        self.area.set(Rect::ZERO);
-        self.group_lens.take();
-    }
-
     /// Resolves a cell against the supplied layout.
     pub fn row_at_in(
         &self,
@@ -123,7 +117,8 @@ impl ListView {
     /// Starts the next list at the top.
     pub fn reset_scroll(&self) {
         self.offset.set(0);
-        self.invalidate();
+        self.area.set(Rect::ZERO);
+        self.group_lens.take();
     }
 
     /// Index of the first displayed row.

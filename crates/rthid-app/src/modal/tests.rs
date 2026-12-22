@@ -1,5 +1,5 @@
 use super::*;
-use crate::selection::ListAction;
+use crate::selection::ListHit;
 use crate::{
     settings::{Dither, MAX_COLORS},
     test_support::key,
@@ -48,7 +48,7 @@ fn dropdown_skips_headers_and_mouse_never_selects_them() {
         let Modal::Dropdown(dropdown) = modal else {
             panic!("dropdown expected")
         };
-        dropdown.entries()[dropdown.list.selected(dropdown.entries().len()).unwrap()]
+        dropdown.entries()[dropdown.cursor.selected(dropdown.entries().len()).unwrap()]
             .0
             .unwrap()
     };
@@ -66,7 +66,7 @@ fn dropdown_skips_headers_and_mouse_never_selects_them() {
         modal.handle_key(key(KeyCode::Char('k')), context());
         assert_eq!(selected(&modal), expected);
     }
-    let click = |row| Some(ListAction::Click(row));
+    let click = |row| Some(ListHit::Click(row));
     assert!(modal.handle_mouse(click(6), context()).effect.is_none());
     assert_eq!(selected(&modal), 0);
     assert!(modal.handle_mouse(click(7), context()).effect.is_none());
@@ -77,7 +77,7 @@ fn dropdown_skips_headers_and_mouse_never_selects_them() {
     ));
     let outside = modal.handle_mouse(None, context());
     assert!(outside.effect.is_none() && matches!(outside.next, Next::Stay));
-    let wheel = Some(ListAction::Up);
+    let wheel = Some(ListHit::Up);
     assert!(modal.handle_mouse(wheel, context()).effect.is_none());
     assert_eq!(selected(&modal), 4);
 }
@@ -96,8 +96,8 @@ fn dropdown_confirming_current_value_closes_without_effect() {
             unreachable!()
         };
         let entries = dropdown.entries();
-        let selected = dropdown.list.selected(entries.len()).unwrap();
-        let step = modal.handle_mouse(Some(ListAction::Click(selected)), context());
+        let selected = dropdown.cursor.selected(entries.len()).unwrap();
+        let step = modal.handle_mouse(Some(ListHit::Click(selected)), context());
         assert!(matches!(step.next, Next::Close));
         assert!(step.effect.is_none());
     }
@@ -129,7 +129,7 @@ fn session_directories_open_on_enter_and_click() {
     assert!(
         matches!(step.effect, Some(Effect::Open(path, _)) if path == std::path::Path::new("photo.rthid"))
     );
-    let step = modal.handle_mouse(Some(ListAction::Click(0)), context());
+    let step = modal.handle_mouse(Some(ListHit::Click(0)), context());
     assert!(
         matches!(step.effect, Some(Effect::Open(path, _)) if path == std::path::Path::new("photo.rthid"))
     );
@@ -159,22 +159,22 @@ fn open_mouse_selects_submits_and_scrolls() {
         ],
     );
     picker.typed = true;
-    let click = |row| Some(ListAction::Click(row));
+    let click = |row| Some(ListHit::Click(row));
     assert!(modal.handle_mouse(click(1), context()).effect.is_none());
     assert!(
-        matches!(&modal, Modal::OpenFile(p) if p.list.selected(p.entries.len()) == Some(1) && !p.typed)
+        matches!(&modal, Modal::OpenFile(p) if p.cursor.selected(p.entries.len()) == Some(1) && !p.typed)
     );
     let step = modal.handle_mouse(click(1), context());
     assert!(
         matches!(step.effect, Some(Effect::Open(path, dir)) if path == std::path::Path::new("photo.png") && dir == std::path::Path::new("/images"))
     );
-    modal.handle_mouse(Some(ListAction::Up), context());
-    assert!(matches!(&modal, Modal::OpenFile(p) if p.list.selected(p.entries.len()) == Some(0)));
+    modal.handle_mouse(Some(ListHit::Up), context());
+    assert!(matches!(&modal, Modal::OpenFile(p) if p.cursor.selected(p.entries.len()) == Some(0)));
     assert!(
         matches!(modal.handle_mouse(click(0), context()).effect, Some(Effect::ListDir(path)) if path == std::path::Path::new("/images/album"))
     );
-    modal.handle_mouse(Some(ListAction::Down), context());
-    assert!(matches!(&modal, Modal::OpenFile(p) if p.list.selected(p.entries.len()) == Some(1)));
+    modal.handle_mouse(Some(ListHit::Down), context());
+    assert!(matches!(&modal, Modal::OpenFile(p) if p.cursor.selected(p.entries.len()) == Some(1)));
     let outside = None;
     assert!(modal.handle_mouse(outside, context()).effect.is_none());
 }
@@ -185,7 +185,7 @@ fn preset_mouse_click_again_applies_selection() {
     let (palettes, settings) = (&harness.palettes, &harness.settings);
     let context = || harness.ctx();
     let mut modal = Modal::presets(settings, palettes);
-    let click = Some(ListAction::Click(1));
+    let click = Some(ListHit::Click(1));
     assert!(modal.handle_mouse(click, context()).effect.is_none());
     let step = modal.handle_mouse(click, context());
     assert!(matches!(step.next, Next::Close));
@@ -246,7 +246,7 @@ fn open_file_ignores_key_releases() {
     let Modal::OpenFile(picker) = &modal else {
         unreachable!()
     };
-    assert_eq!(picker.list.selected(picker.entries.len()), Some(1));
+    assert_eq!(picker.cursor.selected(picker.entries.len()), Some(1));
     assert_eq!(picker.input.as_str(), "/images/");
     let mut release = key(KeyCode::Char('a'));
     release.kind = KeyKind::Release;
@@ -268,10 +268,10 @@ fn open_file_handles_parent_only_and_empty_listings() {
             dir: true,
         }],
     );
-    assert_eq!(picker.list.selected(picker.entries.len()), Some(0));
+    assert_eq!(picker.cursor.selected(picker.entries.len()), Some(0));
     picker.set_listing(PathBuf::from("/empty"), vec![]);
-    assert_eq!(picker.list.selected(picker.entries.len()), None);
-    assert_eq!(picker.list.index(), 0);
+    assert_eq!(picker.cursor.selected(picker.entries.len()), None);
+    assert_eq!(picker.cursor.index(), 0);
     assert!(!picker.typed);
     let step = modal.handle_key(key(KeyCode::Enter), harness.ctx());
     assert!(matches!(step.next, Next::Stay));
@@ -350,10 +350,41 @@ fn preset_confirmation_protects_builtins_and_retains_selection() {
     assert!(modal.handle_key(release, harness.ctx()).effect.is_none());
     harness.press(&mut modal, KeyCode::Char('k'));
     assert!(
-        matches!(&modal, Modal::Presets { list, confirm: None } if list.selected(harness.palettes.len()) == Some(index))
+        matches!(&modal, Modal::Presets { cursor: list, confirm: None } if list.selected(harness.palettes.len()) == Some(index))
     );
     harness.press(&mut modal, KeyCode::Char('x'));
     assert!(
         matches!(harness.press(&mut modal, KeyCode::Char('y')).effect, Some(Effect::RemovePreset(name)) if name == "Paper")
     );
+}
+
+#[test]
+fn prompts_confirmations_and_editor_fields_ignore_list_hits() {
+    let mut harness = Harness::default();
+    for name in ["First", "Second"] {
+        harness
+            .templates
+            .upsert(crate::settings::Template::capture(
+                name.into(),
+                &harness.settings,
+            ))
+            .unwrap();
+    }
+    let mut prompt = Modal::templates();
+    harness.press(&mut prompt, KeyCode::Char('n'));
+    let mut confirm = Modal::templates();
+    harness.press(&mut confirm, KeyCode::Char('x'));
+    let mut presets = Modal::presets(&harness.settings, &harness.palettes);
+    let Next::Replace(mut editor) = harness.press(&mut presets, KeyCode::Char('n')).next else {
+        panic!("expected editor")
+    };
+    harness.press(&mut editor, KeyCode::Enter);
+    for mut modal in [prompt, confirm, editor] {
+        let initial = modal.selection(&harness.ctx());
+        for hit in [ListHit::Down, ListHit::Click(1), ListHit::Click(0)] {
+            let step = modal.handle_mouse(Some(hit), harness.ctx());
+            assert!(matches!(step.next, Next::Stay) && step.effect.is_none());
+            assert_eq!(modal.selection(&harness.ctx()), initial);
+        }
+    }
 }

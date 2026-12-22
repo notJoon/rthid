@@ -1,6 +1,6 @@
-//! Easter egg: G animates the dithered preview as a life-like automaton.
+//! Easter egg: G animates the dithered preview as a cellular automaton.
 //!
-//! The board is sampled from what the preview shows, one cell per subcell, or
+//! The board is sampled from what the preview shows, one cell per display sample, or
 //! per dot at In(k), and runs Day & Night (B3678/S34678) rather than Conway's
 //! B3/S23. Conway decays any dense seed to about 3% live cells, so a dither
 //! loses most of its dots within a few generations. Day & Night treats ink and
@@ -23,7 +23,7 @@ const LIFE_INTERVAL: Duration = Duration::from_millis(250);
 pub(crate) struct Preview<'a> {
     /// Leaving the Dithered view turns the animation off.
     pub dithered: bool,
-    /// Painting drops the board; it reseeds once painting stops.
+    /// Painting drops the board. It reseeds once painting stops.
     pub painting: bool,
     /// A dialog or key overlay pauses and hides the board without dropping it,
     /// since some dialogs preview edits live.
@@ -43,8 +43,8 @@ pub(crate) struct Preview<'a> {
 pub(crate) struct Life {
     on: bool,
     covered: bool,
-    /// Keyed by the dither version and preview geometry it was sampled from;
-    /// None inside when nothing is visible.
+    /// Keyed by the dither version and preview geometry it was sampled from.
+    /// Empty when nothing is visible.
     board: Memo<(u64, PreviewGeometry, (u32, u32)), Option<Board>>,
 }
 
@@ -91,8 +91,8 @@ impl Life {
 }
 
 /// Samples the visible region of an indexed grid at the resolution the preview
-/// draws: one subcell at Fit and Out(n), one dot at In(k). The returned geometry
-/// renders the board back one sample per subcell or dot, without a minimap.
+/// draws. Each display sample at Fit and Out(n), or dot at In(k), becomes one board cell.
+/// The board uses that same projection without a minimap.
 fn sample_board(
     indices: &[u8],
     samples: (u32, u32),
@@ -117,7 +117,7 @@ fn sample_board(
                 (0..w).map(move |sx| indices[overview_dot(geometry, (cols, rows), sx, sy)])
             })
             .collect();
-        // Fit maps subcell n to board dot n.
+        // Fit maps display sample n to board dot n.
         (board, (w, h), Zoom::Fit)
     };
     let board_geometry = PreviewGeometry {
@@ -133,7 +133,7 @@ fn sample_board(
 }
 
 struct Board {
-    /// Draws the board one cell per subcell, or per dot at In(k).
+    /// Draws the board one cell per display sample, or per dot at In(k).
     geometry: PreviewGeometry,
     paper: u8,
     next_at: Option<Instant>,
@@ -246,7 +246,7 @@ mod tests {
     fn births_take_the_median_neighbor_color_and_crowds_survive() {
         let mut life = running(&[0, 2, 1, 3, 3, 3, 3, 3, 3], 3, 3);
         assert!(step(&mut life));
-        // Center has three live neighbors; the top middle has two and dies.
+        // Center has three live neighbors. The top middle has two and dies.
         assert_eq!(cells(&life), [3, 3, 3, 3, 1, 3, 3, 3, 3]);
 
         // A cell with eight live neighbors survives, unlike Conway.

@@ -1,6 +1,7 @@
 //! Selection and confirmation decisions without a terminal.
 
 use super::*;
+use crate::modal::Confirm;
 use crate::test_support::key;
 
 #[test]

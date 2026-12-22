@@ -3,7 +3,7 @@
 use super::{App, BrushRow, GROUP_LENS, Layout, Region};
 use crate::{
     input::{Pointer, PointerButton, PointerKind},
-    selection::{ListAction, Selection},
+    selection::{ListHit, Selection},
     viewport::PreviewGeometry,
 };
 use ratatui::{
@@ -14,13 +14,13 @@ use rthid_widgets::ListView;
 
 /// Terminal hits belong to one list and row revision.
 #[derive(Default)]
-pub(super) struct CachedList {
+pub(super) struct DrawnList {
     /// Scroll and hit data from the last draw.
     pub(super) view: ListView,
     drawn: std::cell::Cell<(u64, u64)>,
 }
 
-impl CachedList {
+impl DrawnList {
     /// Resets scrolling for replacement lists.
     pub(super) fn prepare(&self, list: &Selection) -> &ListView {
         if self.drawn.get().0 != list.id {
@@ -29,17 +29,17 @@ impl CachedList {
         self.drawn.set((list.id, list.revision));
         &self.view
     }
-    fn hit(&self, list: &Selection, len: usize, mouse: Pointer) -> Option<ListAction> {
-        let pos = Position::new(mouse.column, mouse.row);
+    fn hit(&self, list: &Selection, len: usize, mouse: Pointer) -> Option<ListHit> {
+        let pos = Position::new(mouse.x, mouse.y);
         if self.drawn.get() != (list.id, list.revision) || !self.view.contains(pos, len) {
             return None;
         }
         let row = self.view.row_at(pos, len);
         match mouse.kind {
-            PointerKind::Down(PointerButton::Left) => row.map(ListAction::Click),
-            PointerKind::Drag(PointerButton::Left) => row.map(ListAction::Drag),
-            PointerKind::ScrollUp => Some(ListAction::Up),
-            PointerKind::ScrollDown => Some(ListAction::Down),
+            PointerKind::Down(PointerButton::Left) => row.map(ListHit::Click),
+            PointerKind::Drag(PointerButton::Left) => row.map(ListHit::Drag),
+            PointerKind::ScrollUp => Some(ListHit::Up),
+            PointerKind::ScrollDown => Some(ListHit::Down),
             _ => None,
         }
     }
@@ -49,13 +49,13 @@ impl CachedList {
 #[derive(Default)]
 pub(super) struct Lists {
     /// Visible parameter groups.
-    pub(super) panel: CachedList,
+    pub(super) panel: DrawnList,
     /// Brush controls.
-    pub(super) brush: CachedList,
+    pub(super) brush: DrawnList,
     /// Visible document layers.
-    pub(super) layers: CachedList,
+    pub(super) layers: DrawnList,
     /// Rows in the current dialog.
-    pub(super) modal: CachedList,
+    pub(super) modal: DrawnList,
 }
 
 impl Lists {
@@ -63,7 +63,7 @@ impl Lists {
     pub(super) fn panel_anchor(&self, app: &App, area: Rect) -> Option<Rect> {
         let len = app.panel.rows(&GROUP_LENS).count();
         self.panel.view.selected_row(
-            app.panel.picker.selected(len),
+            app.panel.cursor.selected(len),
             area,
             Some(&Block::bordered()),
             len,
@@ -77,23 +77,24 @@ impl Lists {
         geometry: &PreviewGeometry,
         layout: &Layout,
     ) -> bool {
-        let region = layout.region_at((mouse.column, mouse.row).into(), geometry);
+        let region = layout.region_at((mouse.x, mouse.y).into(), geometry);
         let action = if let Some(modal) = &app.modal {
-            modal
-                .list()
-                .and_then(|list| self.modal.hit(list, modal.rows(&app.modal_ctx()), mouse))
+            modal.cursor().and_then(|list| {
+                self.modal
+                    .hit(list, modal.row_count(&app.modal_ctx()), mouse)
+            })
         } else {
             match region {
                 Some(Region::Parameters) if self.panel.view.matches_groups(&GROUP_LENS) => {
                     self.panel.hit(
-                        &app.panel.picker,
+                        &app.panel.cursor,
                         app.panel.rows(&GROUP_LENS).count(),
                         mouse,
                     )
                 }
                 Some(Region::Brush) => {
                     self.brush
-                        .hit(&app.brush.picker, BrushRow::ALL.len(), mouse)
+                        .hit(&app.brush.cursor, BrushRow::ALL.len(), mouse)
                 }
                 Some(Region::Layers | Region::LayerVisibility) => {
                     self.layers

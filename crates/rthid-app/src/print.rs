@@ -142,7 +142,7 @@ impl Placement {
         })
     }
 
-    /// Maps an original source point forward to its dot-grid position.
+    /// Maps an original source point forward to its dot grid position.
     /// `source` must match the size passed to `new`.
     pub(crate) fn dot_point(&self, point: (f64, f64), source: (u32, u32)) -> (f64, f64) {
         debug_assert!(source.0 > 0 && source.1 > 0 && self.sw > 0 && self.sh > 0);
@@ -171,7 +171,7 @@ impl Placement {
         )
     }
 
-    /// Image area cells the resized source covers, as `(x0, y0, x1, y1)` with exclusive ends.
+    /// Image area in grid dots the resized source covers, as `(x0, y0, x1, y1)` with exclusive ends.
     pub(crate) fn covered(&self) -> (u32, u32, u32, u32) {
         let clip = |offset: i64, size: u32, area: u32| {
             let area = i64::from(area);

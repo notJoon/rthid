@@ -1,4 +1,4 @@
-//! RGB screen sampling for the terminal and full-resolution PNG rendering.
+//! RGB screen sampling for the terminal and full resolution PNG rendering.
 use crate::{document::screen, print::Placement};
 use image::{Rgba, RgbaImage};
 use rthid_dither::dither::PaletteColor;
@@ -92,7 +92,7 @@ impl<'a> BlurPreview<'a> {
     }
 }
 
-/// Offset-specific screen layers, with the full raster allocated on the first PNG request.
+/// Offset specific screen layers, with the full raster allocated on the first PNG request.
 pub(crate) struct LazyScreen {
     size: (u32, u32),
     left: u32,
@@ -158,7 +158,7 @@ impl BlurredDots<'_> {
         screen(screen([red, 0, 0], [0, green, 0]), [0, 0, blue])
     }
 
-    // Summed-area table of the unshifted channels. MAX_DOTS * 255 fits in u32.
+    // Summed area table of the unshifted channels. MAX_DOTS * 255 fits in u32.
     fn channel_sums(self) -> Vec<[u32; 3]> {
         let (width, height) = self.blur.size;
         let stride = width as usize + 1;
@@ -248,7 +248,7 @@ fn screen_span(
         let (rs, rt) = red.as_chunks::<16>();
         let (gs, gt) = green.as_chunks::<16>();
         let (bs, bt) = blue.as_chunks::<16>();
-        // Each load reads 16 bytes and each store fills one 16-pixel RGBA block.
+        // Each load reads 16 bytes and each store fills 16 RGBA pixels.
         unsafe {
             let tables = channels.each_ref().map(|c| vld1q_u8(c.as_ptr()));
             for (((block, r), g), b) in blocks.iter_mut().zip(rs).zip(gs).zip(bs) {
