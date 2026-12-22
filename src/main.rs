@@ -24,42 +24,16 @@
 //!   A directory destination uses the startup source stem, current card ID and optional DPI.
 //! - Mass SVG: the optional `--mass-svg` analysis sheet, rewritten after each mass build.
 
-/// Interactive state and input handling.
-mod app;
-/// Source pixel brush controls and strokes.
-mod brush;
-/// Cell rendering for Fit, zoom levels and the minimap.
 mod cells;
-/// Source exposure layers and document history.
-mod document;
-/// Companion PNG and mass-study SVG writers and their status.
-mod export;
-/// Source image, card grid and dithered indices caches.
-mod grid;
-mod input;
-/// Easter egg Life animation for the dithered preview.
-mod life;
-/// Single entry caches with build versions.
-mod memo;
-/// Modal input and preset editing.
-mod modal;
-/// Physical card composition.
-mod print;
-mod render;
-/// Editing session directories.
-mod selection;
-mod session;
-/// Editable settings and palette presets.
-mod settings;
-/// Configuration storage and independent settings templates.
-mod store;
 #[cfg(test)]
-pub(crate) mod test_support;
-/// Screen layout, panels and status line.
+mod test_support;
 mod ui;
-mod view;
-/// Preview coordinates for Fit, zoom levels and the minimap.
-mod viewport;
+
+use rthid_app::export::{check_export_source, same_path};
+use rthid_app::{
+    Format, app, brush, export, input, memo, modal, print, render, selection, session, settings,
+    store, view, viewport,
+};
 
 use std::{
     fmt::Display,
@@ -145,15 +119,14 @@ struct RenderArgs {
     out_dir: PathBuf,
     /// Output file format.
     #[arg(long, value_enum, default_value = "png")]
-    format: Format,
+    format: CliFormat,
     /// Load templates from this TOML file.
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
 }
 
-/// Output formats shared by the editor and batch renderer.
-#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub(crate) enum Format {
+#[derive(Clone, Copy, ValueEnum)]
+enum CliFormat {
     /// Composite raster image.
     Png,
     /// Composite and individual ink plates.
@@ -227,28 +200,6 @@ fn main() -> std::process::ExitCode {
     }
 }
 
-fn same_path(a: &Path, b: &Path) -> bool {
-    a == b
-        || matches!(
-            (std::path::absolute(a), std::path::absolute(b)),
-            (Ok(a), Ok(b)) if a == b
-        )
-        || matches!((rthid_io::atomic::destination(a), rthid_io::atomic::destination(b)), (Ok(a), Ok(b)) if a == b)
-}
-
-fn check_export_source(
-    source: &Path,
-    destinations: &[impl AsRef<Path>],
-) -> Result<(), rthid_io::io::Cause> {
-    if destinations
-        .iter()
-        .any(|path| same_path(source, path.as_ref()))
-    {
-        return Err(rthid_io::io::Cause::IsSource(source.to_owned()));
-    }
-    Ok(())
-}
-
 fn parse_minimap_size(value: &str) -> Result<Size, &'static str> {
     let (width, height) = value
         .split_once('x')
@@ -278,7 +229,18 @@ fn run() -> io::Result<()> {
         graphics,
     } = Args::parse();
     if let Some(Command::Render(args)) = command {
-        return render::run(args);
+        return render::run(render::RenderArgs {
+            inputs: args.inputs,
+            template: args.template,
+            dpi: args.dpi,
+            out_dir: args.out_dir,
+            format: match args.format {
+                CliFormat::Png => Format::Png,
+                CliFormat::Zip => Format::Zip,
+                CliFormat::Svg => Format::Svg,
+            },
+            config: args.config,
+        });
     }
     let glyphs = glyphs.map(|glyphs| match glyphs {
         CliGlyphs::Sextant => Glyphs::Sextant,
@@ -572,6 +534,7 @@ fn event_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TestApp as App;
 
     #[test]
     fn quit_reports_an_unfinished_interactive_export() {

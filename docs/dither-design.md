@@ -245,7 +245,7 @@ The library should receive only values valid for the current run. The app must
 remember edited values across algorithm switches. So the two shapes differ on
 purpose.
 
-`Settings` in `src/settings.rs` stores `dither`, `strength`, `serpentine` and
+`Settings` in `crates/rthid-app/src/settings.rs` stores `dither`, `strength`, `serpentine` and
 `seed` directly, along with `palette`, `mode` and `tone`. `Settings::options()`
 builds `Options` on demand. `Dither::kernel()` is the single mapping from app
 choices to `Kernel`, and `Dither::algorithm()` uses only the parameters that
@@ -261,7 +261,7 @@ ratatui or serde dependency.
 
 ### Cache key
 
-`GridCache` in `src/grid.rs` keys the grid by size and rotation, and the dither
+`GridCache` in `crates/rthid-app/src/grid.rs` keys the grid by size and rotation, and the dither
 result by grid version plus `Settings::options()`. Remembered values that do not
 apply to the current algorithm are not in its `Options`, so they never
 invalidate the cache. Replacing the key with the whole `Settings`, or adding a
@@ -295,7 +295,7 @@ Templates store the algorithm, the seed and the remembered diffusion values.
 They copy palette colors so later preset edits do not change them, and applying
 one keeps the current rotation.
 
-`FileDither` in `src/store.rs` owns the file names:
+`FileDither` in `crates/rthid-app/src/store.rs` owns the file names:
 
 | App choice | Stored name |
 | --- | --- |
@@ -328,8 +328,8 @@ and original text policy. The library never depends on serde.
 4. Update the README table and the changelog.
 
 To offer it in the app, also update `Dither` (order, label, `kernel()`),
-`FileDither` and its name test in `src/store.rs`, the panel cycle tests in
-`src/app.rs`, and the algorithm names in `docs/preview.md`.
+`FileDither` and its name test in `crates/rthid-app/src/store.rs`, the panel cycle tests in
+`crates/rthid-app/src/app/tests/settings.rs`, and the algorithm names in `docs/preview.md`.
 
 ### Another algorithm
 
@@ -347,7 +347,7 @@ shared trait. Tests and app wiring follow the kernel steps above.
 | Diffusion | `diffusion/mod.rs` tests | weight sums and intended share, taps in range and pointing at unprocessed pixels, mirrored second row under serpentine |
 | Thresholds | `threshold/` tests | Bayer 2 and 4 ranks, Bayer 8 covering 0 to 63, repeated runs matching, fixed first SplitMix64 value, per seed mapping and `[0, 1)` range |
 | Goldens | `tests/hsl.rs` | two tests each run all nine algorithms, 18 index files in total including the original Atkinson `hsl_tone.idx` and `hsl_color.idx`, with Color also covering contrast, black, white and sharpen |
-| App and store | `src/app.rs`, `src/settings.rs`, `src/store.rs` | panel cycle both ways, inactive rows ignoring input and keeping values, Seed changes only under Noise, seed saturation and reseed rule, stored names, defaults for older files, seed clamping and round trips, grid and dither caches |
+| App and store | `crates/rthid-app/src/app/tests/settings.rs`, `crates/rthid-app/src/settings.rs`, `crates/rthid-app/src/store.rs` | panel cycle both ways, inactive rows ignoring input and keeping values, Seed changes only under Noise, seed saturation and reseed rule, stored names, defaults for older files, seed clamping and round trips, grid and dither caches |
 
 Goldens prove the output is unchanged on the tested platforms. They do not by
 themselves establish image quality or results on every platform.

@@ -117,7 +117,7 @@ pub(super) fn modal_layout(
                 .as_ref()
                 .map_or("Presets", |(question, _)| question.message()),
             preset_rows(ctx).iter().map(Line::width).max().unwrap_or(0),
-            ctx.palettes.len(),
+            ctx.palettes.iter().len(),
         ),
         Modal::Templates {
             prompt, confirm, ..

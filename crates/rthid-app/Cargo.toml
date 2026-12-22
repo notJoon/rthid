@@ -1,0 +1,22 @@
+[package]
+name = "rthid-app"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+image.workspace = true
+rthid-dither = { path = "../rthid-dither" }
+rthid-render = { path = "../rthid-render" }
+rthid-io = { path = "../rthid-io" }
+serde = { version = "1.0.229", features = ["derive"] }
+toml = "1.2.3"
+
+[features]
+test-util = []
+
+[dev-dependencies]
+tempfile.workspace = true

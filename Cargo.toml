@@ -4,7 +4,7 @@ version = "0.3.1"
 edition = "2024"
 
 [workspace]
-members = ["crates/rthid-render", "crates/rthid-dither", "crates/rthid-graphics", "crates/rthid-io", "crates/rthid-term", "crates/rthid-widgets", "crates/rthid-web"]
+members = ["crates/rthid-app", "crates/rthid-render", "crates/rthid-dither", "crates/rthid-graphics", "crates/rthid-io", "crates/rthid-term", "crates/rthid-widgets", "crates/rthid-web"]
 
 [workspace.dependencies]
 divan = { package = "codspeed-divan-compat", version = "6.1.0" }
@@ -17,17 +17,15 @@ ratatui = "0.30.2"
 missing_docs = "warn"
 
 [dependencies]
+rthid-app = { path = "crates/rthid-app" }
 clap = { version = "4.6.10", features = ["derive"] }
 image.workspace = true
 ratatui.workspace = true
 rthid-dither = { path = "crates/rthid-dither" }
-rthid-render = { path = "crates/rthid-render" }
 rthid-graphics = { path = "crates/rthid-graphics" }
 rthid-io = { path = "crates/rthid-io" }
 rthid-term = { path = "crates/rthid-term" }
 rthid-widgets = { path = "crates/rthid-widgets" }
-serde = { version = "1.0.229", features = ["derive"] }
-toml = "1.2.3"
 
 # Keep the dither loop responsive in dev builds
 [profile.dev]
@@ -43,6 +41,7 @@ inherits = "release"
 debug = "line-tables-only"
 
 [dev-dependencies]
+rthid-app = { path = "crates/rthid-app", features = ["test-util"] }
 rthid-graphics = { path = "crates/rthid-graphics", features = ["test-util"] }
 portable-pty = "0.9.0"
 tempfile.workspace = true

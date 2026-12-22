@@ -4,9 +4,13 @@
 //! Drawing borrows App immutably. Renderer retains preview caches and terminal
 //! graphics along with list scroll positions and text cursors.
 
+#[cfg(test)]
+mod app_tests;
 mod fields;
 mod lists;
 mod modal;
+#[cfg(test)]
+mod modal_tests;
 pub(crate) mod terminal;
 use crate::selection::{Row, Selection};
 use crate::{
@@ -508,22 +512,14 @@ pub(crate) fn terminal_units(aspect: f64) -> viewport::Units {
     }
 }
 
-impl From<Rect> for viewport::Area {
-    fn from(r: Rect) -> Self {
-        Self::new(r.x, r.y, r.width, r.height)
-    }
-}
-impl From<viewport::Area> for Rect {
-    fn from(r: viewport::Area) -> Self {
-        Self::new(r.x, r.y, r.width, r.height)
-    }
+/// Converts terminal cell bounds to display coordinates.
+pub(crate) fn area(r: Rect) -> viewport::Area {
+    viewport::Area::new(r.x, r.y, r.width, r.height)
 }
 
-#[cfg(test)]
-impl From<Rect> for viewport::Surface {
-    fn from(area: Rect) -> Self {
-        Renderer::default().surface(area, false)
-    }
+/// Converts projected display coordinates back to terminal cells.
+pub(crate) fn rect(r: viewport::Area) -> Rect {
+    Rect::new(r.x, r.y, r.width, r.height)
 }
 
 /// Drawing state that lives across frames, so draw can update caches while App
@@ -585,7 +581,7 @@ impl Renderer {
             })
         });
         viewport::Surface {
-            area: area.into(),
+            area: crate::ui::area(area),
             units: terminal_units(aspect),
             border: 1,
             minimap: minimap.map(|size| (size.width, size.height)),
@@ -628,7 +624,7 @@ pub fn log_minimap(
         "[minimap] frame={} grid={w}x{h} view={:?} area={:?}",
         frame.count,
         app.view.viewport,
-        Rect::from(geometry.area)
+        crate::ui::rect(geometry.area)
     )?;
     if let Some(viewport::Minimap {
         frame: inset,
@@ -637,7 +633,7 @@ pub fn log_minimap(
     }) = geometry.minimap
         && let Some(pixels) = app.inset()
     {
-        let mut overview = Buffer::empty(geometry.area.into());
+        let mut overview = Buffer::empty(crate::ui::rect(geometry.area));
         cells::render_minimap(
             pixels,
             glyphs,
@@ -648,11 +644,11 @@ pub fn log_minimap(
         writeln!(
             log,
             "inset={:?} map={:?} viewport={:?}",
-            Rect::from(inset),
-            Rect::from(map),
-            Rect::from(viewport)
+            crate::ui::rect(inset),
+            crate::ui::rect(map),
+            crate::ui::rect(viewport)
         )?;
-        for pos in Rect::from(inset).positions() {
+        for pos in crate::ui::rect(inset).positions() {
             writeln!(
                 log,
                 "{},{} displayed={:?} overview={:?}",
@@ -1274,7 +1270,7 @@ fn draw_preview(
         if let Some(graphics) = &mut renderer.graphics {
             graphics.hide(frame.buffer_mut());
         }
-        draw_no_image(frame, geometry.area.into());
+        draw_no_image(frame, crate::ui::rect(geometry.area));
         return PreviewReport::default();
     };
     let image_mode = renderer.image_mode(app) && !geometry.area.is_empty();
@@ -1315,7 +1311,7 @@ fn show_image(
     graphics.show(
         buffer,
         app.grid_cache.grid_version(),
-        geometry.target.into(),
+        crate::ui::rect(geometry.target),
         app.grid_cache.grid().expect("processed grid"),
     );
     PreviewReport::Image {
@@ -1336,7 +1332,7 @@ fn draw_glyphs(
 ) -> bool {
     let inset = geometry.minimap.and_then(|_| app.inset()).unwrap_or(pixels);
     let palette = app.settings.palette.colors();
-    let approximate = match app.preview.life.board() {
+    let approximate = match app.life_board() {
         Some((indices, board)) => {
             let board_pixels = Pixels::Indexed { indices, palette };
             let approximate = cells::render(board_pixels, inset, glyphs, board, buffer, caches);
@@ -1362,7 +1358,7 @@ fn index_colors_outside_minimap(buffer: &mut Buffer, geometry: &viewport::Previe
     };
     cells::map_rgb_colors(
         buffer,
-        Rect::from(geometry.target).positions().filter(outside),
+        crate::ui::rect(geometry.target).positions().filter(outside),
         |rgb| Color::Indexed(rgb_to_ansi256(rgb)),
     );
 }
@@ -1460,7 +1456,7 @@ fn zoom_field(
     if geometry.zoom == viewport::Zoom::Fit {
         let half_block = app.view.mode == View::Dithered
             && app.settings.rgb_blur > 0
-            && app.preview.life.board().is_none();
+            && app.life_board().is_none();
         let glyphs = if half_block {
             "half block"
         } else {
@@ -1499,6 +1495,7 @@ fn brush_field(app: &App) -> String {
 mod tests {
     use super::*;
     use crate::input::{Key, KeyCode, Modifiers, PointerButton, PointerKind};
+    use crate::test_support::TestApp as App;
     use crate::{
         app::KeyOverlay,
         settings::{BUSINESS_CARD, Dither, Preset, Template},
@@ -1520,9 +1517,13 @@ mod tests {
             for height in 0..9 {
                 let area = Rect::new(3, 5, width, height);
                 for grid in [(0, 0), (1, 1), (12, 7), (3, 20)] {
-                    let g =
-                        viewport::geometry(&viewport::Viewport::default(), grid, area, CELL_ASPECT);
-                    let target = Rect::from(g.target);
+                    let g = crate::test_support::geometry(
+                        &viewport::Viewport::default(),
+                        grid,
+                        area,
+                        CELL_ASPECT,
+                    );
+                    let target = crate::ui::rect(g.target);
                     assert_eq!(
                         target,
                         area.centered(
@@ -1541,7 +1542,7 @@ mod tests {
         let mut app = App::builtin(RgbaImage::from_pixel(4, 4, image::Rgba([255; 4])), None);
         let layer = app.document.add_layer("Burn".into());
         app.document
-            .paint(layer, |map| map.add(1, 1, -8 * crate::document::STOP));
+            .paint(layer, |map| map.add(1, 1, -8 * rthid_app::document::STOP));
         app.settings.palette = crate::settings::Palette::custom(&["#000", "#fff"]);
         app.view.mode = View::Dithered;
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
@@ -1561,7 +1562,7 @@ mod tests {
         app.sync(preview);
         app.handle_key(space, &geometry);
         app.sync(preview);
-        assert!(app.preview.life.board().is_none());
+        assert!(app.life_board().is_none());
         assert!(app.next_deadline().is_none());
     }
 
@@ -1655,7 +1656,8 @@ mod tests {
         let mut renderer = Renderer::default();
         let screen = test_layout(100, 40, 0);
         let geometry = app.geometry(screen.preview);
-        app.document.add_layer(app.document.next_layer_name());
+        let name = app.document.next_layer_name();
+        app.document.add_layer(name);
         app.handle_key(key(KeyCode::Char('q')), &geometry);
         draw_text(&mut terminal, &app, &mut renderer);
         let area = modal_layout(
@@ -2011,8 +2013,8 @@ mod tests {
             | HintState::BrushOn
             | HintState::HiddenTarget => {
                 for _ in 0..3 {
-                    app.document
-                        .add_layer(format!("Layer {}", app.document.layers().len() + 1));
+                    let name = format!("Layer {}", app.document.layers().len() + 1);
+                    app.document.add_layer(name);
                 }
                 app.document.select(Some(1));
                 let before = app.document.layers()[1].exposure.clone();
@@ -2278,7 +2280,7 @@ mod tests {
             terminal.backend().buffer().clone(),
             app.quit,
             app.brush.active,
-            app.preview.life.board().is_some(),
+            app.life_board().is_some(),
         )
     }
 
@@ -2741,9 +2743,8 @@ mod tests {
             )
             .unwrap();
             let layout = layout(AREA, 0);
-            app.view
-                .viewport
-                .set_zoom(zoom, &app.geometry(layout.preview));
+            let geometry = app.geometry(layout.preview);
+            app.view.viewport.set_zoom(zoom, &geometry);
             app.view.mode = view;
             app.sync(layout.preview);
 
@@ -2852,12 +2853,12 @@ mod tests {
                     continue;
                 }
                 if let Some(map) = g.minimap {
-                    for pos in Rect::from(map.frame).positions() {
+                    for pos in crate::ui::rect(map.frame).positions() {
                         assert_eq!(dragging[pos], released[pos]);
                     }
                 }
                 let mut converted = 0;
-                for pos in Rect::from(g.target)
+                for pos in crate::ui::rect(g.target)
                     .positions()
                     .filter(|&pos| !g.minimap.is_some_and(|map| map.frame.contains(pos.into())))
                 {
@@ -2899,7 +2900,7 @@ mod tests {
                 layout.screen,
             );
             draw_text(&mut terminal, &app, &mut renderer);
-            for pos in Rect::from(g.target).positions() {
+            for pos in crate::ui::rect(g.target).positions() {
                 let cell = &terminal.backend().buffer()[pos];
                 assert_eq!(cell.symbol(), " ");
                 assert_eq!(cell.fg, Color::Reset);
@@ -3146,14 +3147,13 @@ mod tests {
                 "400% x 1-16 y 2-16",
             ),
         ] {
-            app.view.viewport = viewport::Viewport {
-                zoom,
-                ..viewport::Viewport::default()
-            };
-            let before = viewport::geometry(&app.view.viewport, (16, 16), area, CELL_ASPECT);
+            app.view.viewport = crate::test_support::at_zoom(zoom);
+            let before =
+                crate::test_support::geometry(&app.view.viewport, (16, 16), area, CELL_ASPECT);
             assert!(status(&app, &before, PreviewReport::default()).contains(initial));
             app.view.viewport.pan(i64::MAX, i64::MAX, &before);
-            let after = viewport::geometry(&app.view.viewport, (16, 16), area, CELL_ASPECT);
+            let after =
+                crate::test_support::geometry(&app.view.viewport, (16, 16), area, CELL_ASPECT);
             assert!(status(&app, &after, PreviewReport::default()).contains(panned));
         }
     }
@@ -3329,7 +3329,10 @@ mod tests {
         let viewport::Minimap {
             frame: inset, map, ..
         } = geometry.minimap.unwrap();
-        assert_eq!(text.lines().count(), 2 + Rect::from(inset).area() as usize);
+        assert_eq!(
+            text.lines().count(),
+            2 + crate::ui::rect(inset).area() as usize
+        );
         let corner = text
             .lines()
             .find(|line| line.starts_with(&format!("{},{} ", map.x, map.y)))
@@ -3645,7 +3648,7 @@ mod tests {
             let mut app = App::builtin(RgbaImage::new(12, 12), None);
             let mut renderer = Renderer::new(Some(iterm2));
 
-            let geometry = app.geometry(
+            let geometry = app.core.geometry(
                 renderer
                     .preview_surface(&app, layout(ratatui::layout::Size::new(100, 40), 0).preview),
             );
@@ -3664,7 +3667,8 @@ mod tests {
             app.view.mode = view;
             app.view.viewport.zoom = zoom;
             app.brush.active = brush_on;
-            app.sync(renderer.preview_surface(&app, layout(terminal.size().unwrap(), 0).preview));
+            app.core
+                .sync(renderer.preview_surface(&app, layout(terminal.size().unwrap(), 0).preview));
             let completed = terminal
                 .draw(|frame| {
                     crate::ui::draw(
@@ -3717,7 +3721,8 @@ mod tests {
 
         for view in [View::Original, View::Dithered, View::Mass] {
             app.view.mode = view;
-            app.sync(renderer.preview_surface(&app, layout(terminal.size().unwrap(), 0).preview));
+            app.core
+                .sync(renderer.preview_surface(&app, layout(terminal.size().unwrap(), 0).preview));
             for zoom in [
                 viewport::Zoom::Fit,
                 viewport::Zoom::Out(4),
@@ -3734,7 +3739,7 @@ mod tests {
                     terminal
                         .draw(|frame| {
                             let area = layout(frame.area(), app.document.layers().len()).preview;
-                            let g = app.geometry(renderer.preview_surface(&app, area));
+                            let g = app.core.geometry(renderer.preview_surface(&app, area));
                             let report = draw_preview(frame, &app, &g, &mut renderer);
                             let image =
                                 !brush_on && view == View::Original && zoom == viewport::Zoom::Fit;
