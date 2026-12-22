@@ -25,9 +25,10 @@
 //! A [`dither`] call validates the input and numeric options and returns all
 //! zeros for a single color palette. Bayer in Tone mode with two colors and
 //! default tone then compares byte luma directly against equivalent cutoffs.
-//! Otherwise RGB becomes `f32` channels with [`Tone`] applied. Tone mode
-//! collapses them to luma. Color mode keeps all three and normalizes the
-//! palette. The result is one palette index per pixel in row major order.
+//! Otherwise Tone mode builds luma from adjusted `f32` channel values, storing
+//! whole channels only for sharpening. Color mode builds all three adjusted
+//! channels and normalizes the palette. The result is one palette index per
+//! pixel in row major order.
 //!
 //! Inputs are borrowed and never mutated. Diffusion only changes buffers owned by
 //! the call, so comparing algorithms on the same input leaves no error behind.
@@ -266,18 +267,30 @@ pub fn make_palette(hexes: &[&str]) -> Result<Vec<PaletteColor>, PaletteError> {
     Ok(palette)
 }
 
-fn to_channels(rgba: &[u8], w: usize, h: usize, tone: &Tone) -> [Vec<f32>; 3] {
-    let n = rgba.len() / 4;
-    let mut channels = [vec![0.0; n], vec![0.0; n], vec![0.0; n]];
+fn normalized_byte(byte: u8) -> f32 {
+    (f64::from(byte) / 255.0) as f32
+}
+
+fn tone_adjustment(tone: &Tone) -> impl Fn(f32) -> f32 {
     let cf = 1.0 + tone.contrast;
     let span = (tone.white - tone.black).max(0.02);
     let g = 1.0 / tone.gamma;
-    let adjust = |value: f32| {
+    move |value: f32| {
         let v = ((f64::from(value) - 0.5) * cf + 0.5 + tone.brightness).clamp(0.0, 1.0);
         ((v.powf(g) - tone.black) / span).clamp(0.0, 1.0) as f32
-    };
+    }
+}
+
+fn tone_table(adjust: impl Fn(f32) -> f32) -> [f32; 256] {
+    std::array::from_fn(|byte| adjust(normalized_byte(byte as u8)))
+}
+
+fn to_channels(rgba: &[u8], w: usize, h: usize, tone: &Tone) -> [Vec<f32>; 3] {
+    let n = rgba.len() / 4;
+    let mut channels = [vec![0.0; n], vec![0.0; n], vec![0.0; n]];
+    let adjust = tone_adjustment(tone);
     if tone.sharpen <= 0.0 && n >= 256 {
-        let table: [f32; 256] = std::array::from_fn(|byte| adjust((byte as f64 / 255.0) as f32));
+        let table = tone_table(adjust);
         for (c, channel) in channels.iter_mut().enumerate() {
             for (value, pixel) in channel.iter_mut().zip(rgba.as_chunks::<4>().0) {
                 *value = table[usize::from(pixel[c])];
@@ -287,7 +300,7 @@ fn to_channels(rgba: &[u8], w: usize, h: usize, tone: &Tone) -> [Vec<f32>; 3] {
     }
     for (c, channel) in channels.iter_mut().enumerate() {
         for (value, pixel) in channel.iter_mut().zip(rgba.as_chunks::<4>().0) {
-            *value = (f64::from(pixel[c]) / 255.0) as f32;
+            *value = normalized_byte(pixel[c]);
         }
         if tone.sharpen > 0.0 {
             let blurred = box_blur3(channel, w, h);
@@ -301,6 +314,32 @@ fn to_channels(rgba: &[u8], w: usize, h: usize, tone: &Tone) -> [Vec<f32>; 3] {
         }
     }
     channels
+}
+
+fn to_luma(rgba: &[u8], w: usize, h: usize, tone: &Tone) -> Vec<f32> {
+    if tone.sharpen > 0.0 {
+        let [mut red, green, blue] = to_channels(rgba, w, h, tone);
+        for ((r, &g), &b) in red.iter_mut().zip(&green).zip(&blue) {
+            *r = luma([*r, g, b].map(f64::from)) as f32;
+        }
+        return red;
+    }
+
+    let pixels = rgba.as_chunks::<4>().0;
+    let adjust = tone_adjustment(tone);
+    if pixels.len() >= 256 {
+        let table = tone_table(adjust);
+        return adjusted_luma(pixels, |byte| table[usize::from(byte)]);
+    }
+    adjusted_luma(pixels, |byte| adjust(normalized_byte(byte)))
+}
+
+fn adjusted_luma(pixels: &[[u8; 4]], adjust: impl Fn(u8) -> f32) -> Vec<f32> {
+    let mut values = vec![0.0; pixels.len()];
+    for (value, &[r, g, b, _]) in values.iter_mut().zip(pixels) {
+        *value = luma([r, g, b].map(&adjust).map(f64::from)) as f32;
+    }
+    values
 }
 
 fn box_blur3(channel: &[f32], w: usize, h: usize) -> Vec<f32> {
@@ -434,21 +473,13 @@ pub fn dither(rgba: &[u8], w: usize, h: usize, options: &Options) -> Vec<u8> {
     {
         return threshold::bayer::binary_tone(rgba, w, size);
     }
-    let rgb = to_channels(rgba, w, h, &options.tone);
     let input = match options.mode {
-        Mode::Tone => {
-            let [mut red, green, blue] = rgb;
-            // Luma reuses the red buffer and is rounded to f32 like every stored value.
-            for ((r, &g), &b) in red.iter_mut().zip(&green).zip(&blue) {
-                *r = luma([*r, g, b].map(f64::from)) as f32;
-            }
-            QuantizeInput::Tone {
-                luma: red,
-                levels: (palette.len() - 1) as f64,
-            }
-        }
+        Mode::Tone => QuantizeInput::Tone {
+            luma: to_luma(rgba, w, h, &options.tone),
+            levels: (palette.len() - 1) as f64,
+        },
         Mode::Color => QuantizeInput::Color {
-            rgb,
+            rgb: to_channels(rgba, w, h, &options.tone),
             colors: palette
                 .iter()
                 .map(|color| color.rgb.map(|v| f64::from(v) / 255.0))
@@ -812,6 +843,32 @@ mod tests {
         for (i, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
             let single = to_channels(pixel, 1, 1, &tone);
             assert_eq!(channels.each_ref().map(|c| c[i]), single.map(|c| c[0]));
+        }
+    }
+
+    #[test]
+    fn luma_matches_collapsed_channels() {
+        let pixels: Vec<_> = (0..=255u8)
+            .flat_map(|c| [c, c.reverse_bits(), c.wrapping_add(73), 255])
+            .collect();
+        for (w, h, sharpen) in [(256, 1, 0.0), (128, 1, 0.0), (16, 16, 0.8)] {
+            let tone = Tone {
+                brightness: -0.07,
+                contrast: 0.12,
+                gamma: 1.8,
+                black: 0.03,
+                white: 0.94,
+                sharpen,
+            };
+            for rgba in pixels.chunks_exact(w * h * 4) {
+                let channels = to_channels(rgba, w, h, &tone);
+                let values = to_luma(rgba, w, h, &tone);
+                assert_eq!(values.len(), w * h);
+                for (i, value) in values.iter().enumerate() {
+                    let rgb = channels.each_ref().map(|c| f64::from(c[i]));
+                    assert_eq!(value.to_bits(), (luma(rgb) as f32).to_bits());
+                }
+            }
         }
     }
 
