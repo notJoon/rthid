@@ -2,7 +2,7 @@
 //!
 //! Each kernel is data: a list of `(dx, dy, weight)` taps and an explicit
 //! divisor, kept in its own file. All kernels run through the one shared
-//! loop in `diffuse`, so traversal, quantization and numeric behavior stay
+//! loop in `run`, so traversal, quantization and numeric behavior stay
 //! identical across them.
 //!
 //! Adding a kernel means adding a table file, a `Kernel` variant with its
@@ -85,6 +85,7 @@ impl Kernel {
 }
 
 /// Taps relative to the current pixel and the divisor applied to each weight.
+/// The first tap is (1, 0) and each position occurs once.
 /// The divisor is explicit instead of derived from the weight sum because
 /// Atkinson spreads 6/8 on purpose. Out of image taps are dropped, so the
 /// spread fraction applies to interior pixels only.
@@ -97,8 +98,9 @@ struct Weights {
 ///
 /// Error only reaches pixels not yet processed, so the result depends on the
 /// scan order. Tiling or parallel traversal would change the output.
-/// Channels are stored as f32, the math runs in f64, and each write is
-/// stored back to f32 immediately. That rounding point is part of the output.
+/// Channels are stored as f32, the math runs in f64, and each sum is
+/// rounded to f32 immediately, including the value carried to the next pixel.
+/// Tone shares are error * weight / divisor. Color rounds weight / divisor first.
 pub(super) fn diffuse(
     work: &mut [Vec<f32>],
     w: usize,
@@ -114,61 +116,91 @@ pub(super) fn diffuse(
             w,
             h,
             settings,
-            weights,
+            weights.taps,
             |[v]| {
                 let q = tone_level(v, levels, 0.5);
                 (q, [q as f64 / levels])
             },
-            |error, weight, divisor| error * weight / divisor,
+            |error, weight| error * f64::from(weight) / f64::from(weights.divisor),
         ),
-        Mode::Color => run(
-            work.try_into().unwrap(),
-            w,
-            h,
-            settings,
-            weights,
-            |pixel| {
-                let q = nearest(pixel, colors);
-                (q, colors[q])
-            },
-            // Rounding the weight first is part of Color mode's golden output.
-            |error, weight, divisor| error * (weight / divisor),
-        ),
+        Mode::Color => {
+            // Color rounds the fraction before multiplying by the error.
+            let taps: Vec<_> = weights
+                .taps
+                .iter()
+                .map(|&(dx, dy, weight)| (dx, dy, f64::from(weight) / f64::from(weights.divisor)))
+                .collect();
+            run(
+                work.try_into().unwrap(),
+                w,
+                h,
+                settings,
+                &taps,
+                |pixel| {
+                    let q = nearest(pixel, colors);
+                    (q, colors[q])
+                },
+                |error, fraction| error * fraction,
+            )
+        }
     })
 }
 
 #[inline(always)]
-fn run<const N: usize>(
+fn run<const N: usize, W: Copy>(
     work: &mut [Vec<f32>; N],
     w: usize,
     h: usize,
     settings: &Diffusion,
-    weights: &Weights,
+    taps: &[(isize, usize, W)],
     quantize: impl Fn([f64; N]) -> (usize, [f64; N]),
-    share: impl Fn(f64, f64, f64) -> f64,
+    share: impl Fn(f64, W) -> f64,
 ) -> Vec<u8> {
+    let radius = taps.iter().map(|tap| tap.0.unsigned_abs()).max().unwrap();
+    let depth = taps.iter().map(|tap| tap.1).max().unwrap();
+    let interior_x = radius..w.saturating_sub(radius);
+    let interior_rows = h.saturating_sub(depth);
+    let (&(dx, dy, next_weight), remaining) = taps.split_first().unwrap();
+    assert_eq!((dx, dy), (1, 0));
     let mut out = vec![0; w * h];
     for y in 0..h {
         let reverse = settings.serpentine && y % 2 == 1;
+        let first = y * w + if reverse { w - 1 } else { 0 };
+        let mut pending: [f32; N] = std::array::from_fn(|c| work[c][first]);
         for k in 0..w {
             let x = if reverse { w - 1 - k } else { k };
             let i = y * w + x;
-            let pixel = std::array::from_fn(|c| f64::from(work[c][i]));
+            let pixel = pending.map(f64::from);
             let (q, target) = quantize(pixel);
             out[i] = q as u8;
-            for (channel, t) in work.iter_mut().zip(target) {
-                let e = (f64::from(channel[i]) - t) * settings.strength;
-                for &(dx, dy, weight) in weights.taps {
-                    let (weight, divisor) = (f64::from(weight), f64::from(weights.divisor));
-                    let share = share(e, weight, divisor);
+            let errors: [f64; N] =
+                std::array::from_fn(|c| (pixel[c] - target[c]) * settings.strength);
+            if k + 1 < w {
+                let next = if reverse { i - 1 } else { i + 1 };
+                pending = std::array::from_fn(|c| {
+                    (f64::from(work[c][next]) + share(errors[c], next_weight)) as f32
+                });
+            }
+            let mut add = |j: usize, weight: W| {
+                for c in 0..N {
+                    let value = &mut work[c][j];
+                    *value = (f64::from(*value) + share(errors[c], weight)) as f32;
+                }
+            };
+            // Every tap stays inside these bounds, even when the row is mirrored.
+            if y < interior_rows && interior_x.contains(&x) {
+                for &(dx, dy, weight) in remaining {
+                    let dx = if reverse { -dx } else { dx };
+                    add((i + dy * w).wrapping_add_signed(dx), weight);
+                }
+            } else {
+                for &(dx, dy, weight) in remaining {
                     let xx = x.checked_add_signed(if reverse { -dx } else { dx });
                     let yy = y + dy;
                     if let Some(xx) = xx.filter(|&xx| xx < w)
                         && yy < h
                     {
-                        let j = yy * w + xx;
-                        // f64 math, rounded to f32 on every store.
-                        channel[j] = (f64::from(channel[j]) + share) as f32;
+                        add(yy * w + xx, weight);
                     }
                 }
             }
