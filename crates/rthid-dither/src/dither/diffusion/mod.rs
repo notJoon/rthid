@@ -332,7 +332,7 @@ mod tests {
     ];
 
     #[test]
-    fn kernel_tables_preserve_error_fraction_and_bounds() {
+    fn kernel_tables_preserve_error_fraction() {
         for kernel in KERNELS {
             let weights = kernel.with_weights(|weights| weights);
             let sum = if kernel == Kernel::Atkinson {
