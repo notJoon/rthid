@@ -152,7 +152,7 @@ impl App {
                     self.confirm(
                         Confirm::new("Discard unsaved changes?")
                             .detail("Edits made while loading will be lost.")
-                            .yes_label("discard changes"),
+                            .action_label("discard changes"),
                         Effect::OpenLoaded(Box::new(loaded)),
                     );
                 } else {

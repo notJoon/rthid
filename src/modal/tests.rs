@@ -303,7 +303,7 @@ fn preset_mouse_click_again_applies_selection() {
         unreachable!()
     };
     *confirm = Some((
-        Confirm::new("Delete preset?").yes_label("delete"),
+        Confirm::new("Delete preset?").action_label("delete"),
         OnYes::RemovePreset("Paper".into()),
     ));
     let step = modal.handle_mouse(click, context());

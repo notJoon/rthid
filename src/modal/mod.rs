@@ -625,7 +625,7 @@ impl Modal {
                             return Step::notice("built-in presets cannot be removed".into());
                         }
                         *confirm = Some((
-                            Confirm::new("Delete preset?").yes_label("delete"),
+                            Confirm::new("Delete preset?").action_label("delete"),
                             OnYes::RemovePreset(preset.name.clone()),
                         ));
                     }
@@ -647,7 +647,7 @@ impl Modal {
                             }
                             if ctx.templates.find(input.text()).is_some() {
                                 *confirm = Some((
-                                    Confirm::new("Overwrite template?").yes_label("overwrite"),
+                                    Confirm::new("Overwrite template?").action_label("overwrite"),
                                     OnYes::OverwriteTemplate(input.text().into()),
                                 ));
                             } else {
@@ -684,7 +684,7 @@ impl Modal {
                                     return Step::stay();
                                 };
                                 *confirm = Some((
-                                    Confirm::new("Delete template?").yes_label("delete"),
+                                    Confirm::new("Delete template?").action_label("delete"),
                                     OnYes::RemoveTemplate(template.name.clone()),
                                 ));
                             }

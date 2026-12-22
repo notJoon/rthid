@@ -1428,7 +1428,7 @@ mod tests {
             .collect();
         assert!(body.contains("Edits since the last Ctrl+S will be lost."));
         assert!(body.contains("y  discard changes"));
-        assert!(body.contains("Esc / other key  cancel"));
+        assert!(body.contains("Esc / any other key"));
         assert_eq!(
             app.modal.as_ref().unwrap().hints(&app.modal_ctx())[0],
             Hint::new("y", "discard changes")
@@ -1831,7 +1831,7 @@ mod tests {
                 app.modal = Some(Modal::Presets {
                     list: ListPicker::new(2),
                     confirm: Some((
-                        Confirm::new("Delete preset?").yes_label("delete"),
+                        Confirm::new("Delete preset?").action_label("delete"),
                         OnYes::RemovePreset("Warm".into()),
                     )),
                 });
@@ -1858,7 +1858,7 @@ mod tests {
                     list: ListPicker::new(1),
                     prompt: Some(TextInput::new("Two", 32)),
                     confirm: Some((
-                        Confirm::new("Overwrite template?").yes_label("overwrite"),
+                        Confirm::new("Overwrite template?").action_label("overwrite"),
                         OnYes::OverwriteTemplate("Two".into()),
                     )),
                 });

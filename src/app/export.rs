@@ -321,7 +321,7 @@ impl App {
             self.confirm(
                 Confirm::new("Overwrite export?")
                     .detail(path.display().to_string())
-                    .yes_label("overwrite"),
+                    .action_label("overwrite"),
                 Effect::OverwriteExport(path, format, dpi),
             );
             return Ok(());

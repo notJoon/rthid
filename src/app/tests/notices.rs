@@ -364,7 +364,7 @@ fn saved_keeps_palette_selection_by_name_and_reports_warnings() {
     let mut preset_confirm = Modal::Presets {
         list: rthid_widgets::ListPicker::new(0),
         confirm: Some((
-            rthid_widgets::Confirm::new("Delete preset?").yes_label("delete"),
+            rthid_widgets::Confirm::new("Delete preset?").action_label("delete"),
             crate::modal::OnYes::RemovePreset("Selected".into()),
         )),
     };
@@ -372,7 +372,7 @@ fn saved_keeps_palette_selection_by_name_and_reports_warnings() {
         list: rthid_widgets::ListPicker::new(0),
         prompt: None,
         confirm: Some((
-            rthid_widgets::Confirm::new("Delete template?").yes_label("delete"),
+            rthid_widgets::Confirm::new("Delete template?").action_label("delete"),
             crate::modal::OnYes::RemoveTemplate("Zine".into()),
         )),
     };

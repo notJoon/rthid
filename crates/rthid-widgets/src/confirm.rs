@@ -27,7 +27,7 @@ use crate::{Hint, Outcome, outcome::is_release};
 /// ```
 pub struct Confirm {
     message: String,
-    yes_label: &'static str,
+    action_label: &'static str,
     detail: Option<String>,
 }
 
@@ -43,7 +43,7 @@ impl Confirm {
     pub const YES: Hint = Hint::new("y", "yes");
 
     /// Any key other than an unmodified lowercase y cancels the action.
-    pub const CANCEL: Hint = Hint::new("any other key", "cancel");
+    pub const CANCEL: Hint = Hint::new("Esc / any other key", "cancel");
 
     /// Creates a question with the message the caller will display.
     ///
@@ -58,7 +58,7 @@ impl Confirm {
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
-            yes_label: "yes",
+            action_label: "yes",
             detail: None,
         }
     }
@@ -67,11 +67,11 @@ impl Confirm {
     ///
     /// ```
     /// use rthid_widgets::Confirm;
-    /// let confirm = Confirm::new("Delete?").yes_label("delete");
+    /// let confirm = Confirm::new("Delete?").action_label("delete");
     /// assert_eq!(confirm.hints()[0].label, "delete");
     /// ```
-    pub fn yes_label(mut self, label: &'static str) -> Self {
-        self.yes_label = label;
+    pub fn action_label(mut self, label: &'static str) -> Self {
+        self.action_label = label;
         self
     }
 
@@ -89,7 +89,25 @@ impl Confirm {
 
     /// Describes the same actions shown inside the dialog.
     pub fn hints(&self) -> [Hint; 2] {
-        [Hint::new("y", self.yes_label), Self::CANCEL]
+        [Hint::new(Self::YES.key, self.action_label), Self::CANCEL]
+    }
+
+    const LABEL_GAP: &str = "  ";
+    const HINT_GAP: &str = "     ";
+
+    fn choices_line(&self) -> Line<'static> {
+        let [action, cancel] = self.hints();
+        let key = Style::default().add_modifier(Modifier::BOLD);
+
+        Line::from(vec![
+            Span::styled(action.key, key),
+            Span::raw(Self::LABEL_GAP),
+            Span::raw(action.label),
+            Span::raw(Self::HINT_GAP),
+            Span::styled(cancel.key, key),
+            Span::raw(Self::LABEL_GAP),
+            Span::raw(cancel.label),
+        ])
     }
 
     /// Body rows with bold keys, separated from optional context by a blank row.
@@ -100,19 +118,12 @@ impl Confirm {
     /// assert_eq!(confirm.lines()[1].to_string(), "y  yes     Esc / other key  cancel");
     /// ```
     pub fn lines(&self) -> Vec<Line<'static>> {
-        let mut lines = Vec::new();
-        if let Some(detail) = &self.detail {
-            lines.push(Line::raw(detail.clone()));
-        }
-        lines.push(Line::default());
-        let key = Style::default().add_modifier(Modifier::BOLD);
-        lines.push(Line::from(vec![
-            Span::styled("y", key),
-            Span::raw(format!("  {}     ", self.yes_label)),
-            Span::styled("Esc / other key", key),
-            Span::raw("  cancel"),
-        ]));
-        lines
+        self.detail
+            .iter()
+            .cloned()
+            .map(Line::raw)
+            .chain([Line::default(), self.choices_line()])
+            .collect()
     }
 
     /// Returns the message given at creation.
@@ -149,11 +160,12 @@ impl Confirm {
     /// ```
     pub fn handle_key(&self, key: KeyEvent) -> Outcome<()> {
         if is_release(&key) {
-            Outcome::Consumed
-        } else if key.code == KeyCode::Char('y') && key.modifiers == KeyModifiers::NONE {
-            Outcome::Submit(())
-        } else {
-            Outcome::Cancel
+            return Outcome::Consumed;
+        }
+
+        match (key.code, key.modifiers) {
+            (KeyCode::Char('y'), KeyModifiers::NONE) => Outcome::Submit(()),
+            _ => Outcome::Cancel,
         }
     }
 }
@@ -167,7 +179,7 @@ mod tests {
     fn body_has_detail_action_and_bold_keys() {
         let confirm = Confirm::new("Discard?")
             .detail("Edits will be lost.")
-            .yes_label("discard changes");
+            .action_label("discard changes");
         let lines = confirm.lines();
         assert_eq!(lines.len(), 3);
         assert_eq!(lines[0].to_string(), "Edits will be lost.");

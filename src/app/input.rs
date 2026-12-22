@@ -314,7 +314,7 @@ impl App {
                     self.confirm(
                         Confirm::new("Discard unsaved changes?")
                             .detail("Edits since the last Ctrl+S will be lost.")
-                            .yes_label("discard changes"),
+                            .action_label("discard changes"),
                         Effect::Quit,
                     );
                 } else {

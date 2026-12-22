@@ -312,7 +312,7 @@ impl App {
                         self.confirm(
                             Confirm::new(format!("Delete {}?", self.document.layers()[index].name))
                                 .detail("Its brush strokes and their undo history are lost.")
-                                .yes_label("delete"),
+                                .action_label("delete"),
                             Effect::RemoveLayer { index },
                         );
                     }
@@ -452,7 +452,7 @@ impl App {
                     dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy()
                 ))
                 .detail(detail)
-                .yes_label("overwrite"),
+                .action_label("overwrite"),
                 Effect::SaveSession { dir },
             );
         } else {
@@ -504,7 +504,7 @@ impl App {
             self.confirm(
                 Confirm::new("Discard unsaved changes?")
                     .detail("Edits since the last Ctrl+S will be lost.")
-                    .yes_label("discard changes"),
+                    .action_label("discard changes"),
                 Effect::OpenConfirmed(path, dir),
             );
         } else {
