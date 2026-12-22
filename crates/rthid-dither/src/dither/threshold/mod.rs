@@ -44,11 +44,11 @@ fn run<const N: usize>(
     quantize: impl Fn([f64; N], f64) -> usize,
 ) -> Vec<u8> {
     let mut out = vec![0; w * h];
-    for (y, row) in out.chunks_exact_mut(w).enumerate() {
-        for (x, index) in row.iter_mut().enumerate() {
+    for y in 0..h {
+        for x in 0..w {
             let i = y * w + x;
             let pixel = std::array::from_fn(|c| f64::from(channels[c][i]));
-            *index = quantize(pixel, threshold(x, y)) as u8;
+            out[i] = quantize(pixel, threshold(x, y)) as u8;
         }
     }
     out

@@ -72,8 +72,7 @@ pub enum Kernel {
 }
 
 impl Kernel {
-    // Hands the kernel's static table to `apply`. `diffuse` turns it into
-    // `ScanTaps` once per call, outside the pixel loop.
+    // Hands the kernel's static table to `apply`.
     fn with_weights<T>(self, apply: impl FnOnce(&'static Weights) -> T) -> T {
         match self {
             Self::Atkinson => apply(&ATKINSON),
@@ -94,8 +93,8 @@ impl Kernel {
 // on purpose. Taps outside the image are dropped, so the fraction holds for
 // interior pixels only.
 struct Weights {
-    // Weight for the pixel right after the current one in scan order. `run`
-    // carries that pixel's value outside `work`, so it is kept out of `taps`.
+    // Weight for the pixel right after the current one in scan order,
+    // kept out of `taps` because `run` carries it.
     next_pixel: u8,
     // Every other neighbor as (dx, dy, weight). dx is measured for a left to
     // right row and dy counts rows down.
@@ -105,6 +104,23 @@ struct Weights {
 }
 
 impl Weights {
+    const fn reach(&self) -> (usize, usize) {
+        let (mut reach_x, mut reach_y) = (1, 0); // Include the next pixel.
+        let mut i = 0;
+        while i < self.taps.len() {
+            let (dx, dy, _) = self.taps[i];
+            let dx = dx.unsigned_abs();
+            if dx > reach_x {
+                reach_x = dx;
+            }
+            if dy > reach_y {
+                reach_y = dy;
+            }
+            i += 1;
+        }
+        (reach_x, reach_y)
+    }
+
     // Checked at compile time by the assert next to each table. Every tap must
     // - land on a later pixel than the next one in scan order, so dy > 0, or
     //   dy == 0 and dx >= 2. Earlier pixels are already quantized, so error
@@ -112,16 +128,13 @@ impl Weights {
     //   value before taps are spread, so a tap there is lost as well.
     // - use a position no other tap uses. A repeat adds error there twice and
     //   hides a table typo that the weight sum test still passes.
-    // - stay within two columns and two rows, because `run` skips bounds checks
-    //   for pixels two or more away from the left, right and bottom edges. A
-    //   wider tap there would write into the wrong row or panic past the end of
-    //   the buffer.
+    // The table's reach determines the interior bounds in `run`.
     // Weight sums and the divisor are not checked here. A test covers the sums.
     const fn is_valid(&self) -> bool {
         let mut i = 0;
         while i < self.taps.len() {
             let (dx, dy, _) = self.taps[i];
-            if dx.unsigned_abs() > 2 || dy > 2 || (dy == 0 && dx <= 1) {
+            if dy == 0 && dx <= 1 {
                 return false;
             }
             let mut j = 0;
@@ -142,8 +155,7 @@ impl Weights {
 struct DirectedTap {
     dx: isize,
     dy: usize,
-    // dy * w + dx. Only valid where the target cannot cross a row edge, which
-    // is why `run` uses it for interior pixels only.
+    // dy * w + dx. Used only inside the bounds given by the table's reach.
     index_offset: isize,
     // Weight in the form `share` expects, the raw weight for Tone or
     // weight / divisor for Color.
@@ -153,7 +165,8 @@ struct DirectedTap {
 // Kernel taps prepared once per call for each scan direction. Offsets depend
 // on the image width, so a value is valid for one width only.
 struct ScanTaps {
-    // Factor for the next pixel, which `run` carries instead of tapping.
+    reach: (usize, usize),
+    // Factor for the next pixel.
     next_pixel: f64,
     // Taps for left to right rows.
     forward: Vec<DirectedTap>,
@@ -181,6 +194,7 @@ impl ScanTaps {
                 .collect()
         };
         Self {
+            reach: weights.reach(),
             next_pixel: factor(weights.next_pixel),
             forward: prepare(1),
             mirrored: serpentine.then(|| prepare(-1)),
@@ -266,7 +280,8 @@ fn spread(
 //
 // The next pixel's updated value is never written back to `work`. It is
 // carried in `pending`, saving a store and reload per pixel, and is rounded to
-// f32 like a store so the output is unchanged.
+// f32 like a store so the output is unchanged. A tap at that position would
+// update `work` after the read, so its contribution would be lost.
 #[inline(always)]
 fn run<const N: usize>(
     mut work: [Vec<f32>; N],
@@ -277,10 +292,10 @@ fn run<const N: usize>(
     quantize: impl Fn([f64; N]) -> (usize, [f64; N]),
     share: impl Fn(f64, f64) -> f64,
 ) -> Vec<u8> {
-    // `Weights::is_valid` caps taps at two columns and two rows, so pixels in
-    // these ranges can use index offsets without bounds checks.
-    let interior_x = 2..w.saturating_sub(2);
-    let interior_y = 0..h.saturating_sub(2);
+    // The table's reach keeps index offsets inside the image for either scan direction.
+    let (reach_x, reach_y) = scan.reach;
+    let interior_x = reach_x..w.saturating_sub(reach_x);
+    let interior_y = 0..h.saturating_sub(reach_y);
     let mut out = vec![0; w * h];
     for y in 0..h {
         let (mut x, step, taps) = match &scan.mirrored {
@@ -295,8 +310,7 @@ fn run<const N: usize>(
             out[i] = q as u8;
             let errors: [f64; N] = std::array::from_fn(|c| (pixel[c] - target[c]) * strength);
 
-            // Read the next pixel before taps are spread. `is_valid` keeps
-            // taps off it, so no share written below is missed.
+            // Carry the next pixel with its share of the error.
             if k + 1 < w {
                 let next = i.wrapping_add_signed(step);
                 pending = std::array::from_fn(|c| {

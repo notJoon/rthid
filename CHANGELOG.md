@@ -13,7 +13,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- Error diffusion is faster with unchanged output: Color mode takes 25 to 50% less time depending on the kernel (most with Jarvis and Stucki), and Tone mode 15 to 30% less.
+- Error diffusion is faster with unchanged output: Color mode with a four color palette takes 25 to 50% less time depending on the kernel (most with Jarvis and Stucki), and Tone mode 15 to 30% less.
 
 ### Fixed
 
