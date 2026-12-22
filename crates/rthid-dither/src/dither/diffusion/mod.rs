@@ -188,13 +188,19 @@ impl ScanTaps {
     }
 }
 
-/// Prepares directional taps and scans one luma channel or three RGB channels.
+/// Dithers `input` with the kernel and scan settings and returns one palette
+/// index per pixel.
 ///
-/// Error only reaches pixels not yet processed, so the result depends on the
-/// scan order. Tiling or parallel traversal would change the output.
-/// Channels are stored as f32, the math runs in f64, and each sum is
-/// rounded to f32 immediately, including the value carried to the next pixel.
-/// Tone shares are error * weight / divisor. Color rounds weight / divisor first.
+/// Each pixel's error goes only to pixels later in scan order, so the output
+/// depends on that order. Tiling or parallel traversal would change it.
+///
+/// The exact rounding is part of the golden output:
+/// - Channels are stored as `f32` and the math runs in `f64`. Every sum is
+///   rounded back to `f32` right away, including the value carried to the next
+///   pixel.
+/// - Tone computes each share as `error * weight / divisor`.
+/// - Color computes `weight / divisor` first and then multiplies by the error,
+///   so the two modes round differently.
 pub(super) fn diffuse(input: QuantizeInput, w: usize, h: usize, settings: &Diffusion) -> Vec<u8> {
     settings.kernel.with_weights(|weights| {
         let divisor = f64::from(weights.divisor);
