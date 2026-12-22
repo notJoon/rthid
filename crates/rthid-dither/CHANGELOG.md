@@ -3,6 +3,12 @@
 All notable changes to rthid-dither are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+
+- Sped up error diffusion with unchanged output, most in `Mode::Color`. Interior pixels skip bounds checks, Color precomputes each tap's weight fraction, and the next pixel's value is carried between iterations. Four color Color mode takes 25 to 50% less time depending on the kernel (most with Jarvis and Stucki), and Tone mode 15 to 30% less, measured natively and in WebAssembly.
+
 ## [0.2.2] - 2026-12-15
 
 ### Added
