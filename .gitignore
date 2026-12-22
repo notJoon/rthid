@@ -1,2 +1,5 @@
 /target
 ref
+/web/pkg/
+/web/dist/
+/web/_site/

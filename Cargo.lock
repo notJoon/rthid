@@ -2281,6 +2281,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rthid-web"
+version = "0.1.0"
+dependencies = [
+ "rthid-dither",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "rthid-widgets"
 version = "0.3.0"
 dependencies = [

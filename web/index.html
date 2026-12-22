@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>rthid dither benchmark</title>
+  <style>
+    canvas { max-width: 100%; max-height: 75vh; image-rendering: pixelated; }
+  </style>
+</head>
+<body>
+  <h1>rthid dither benchmark</h1>
+  <fieldset id="controls" disabled>
+    <legend>Choose an image or drop it on the page</legend>
+    <input id="file" type="file" accept="image/*" aria-label="Image file">
+    <label>Max side <select id="limit">
+      <option>256</option><option>512</option><option selected>1024</option><option>2048</option>
+    </select></label>
+    <label>Algorithm <select id="algorithm">
+      <option>atkinson</option><option>floyd-steinberg</option><option>jarvis</option>
+      <option>stucki</option><option>sierra-lite</option><option>bayer2</option>
+      <option>bayer4</option><option>bayer8</option><option>noise</option>
+    </select></label>
+    <label>Mode <select id="mode"><option>Tone</option><option>Color</option></select></label>
+    <label>Strength <input id="strength" type="range" min="0" max="1" step="0.01" value="1"></label>
+    <label><input id="serpentine" type="checkbox" checked> Serpentine</label>
+    <label>Seed <input id="seed" type="number" min="0" step="1" value="0" required></label>
+    <label>Palette <input id="palette" value="#000,#fff"></label>
+  </fieldset>
+  <p id="status" role="status">Loading Wasm…</p>
+  <canvas id="result" width="0" height="0" aria-label="Dithered image"></canvas>
+  <script type="module" src="./dist/main.js"></script>
+</body>
+</html>
