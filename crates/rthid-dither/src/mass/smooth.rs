@@ -123,7 +123,7 @@ impl MassStudy {
 }
 
 fn round_tier(rings: &[Ring], epsilon: f64, cap: f64, w: f64, h: f64) -> Vec<RoundedRing> {
-    // ponytail: traced rings never repeat a point consecutively, so a raw ring is its own
+    // Traced rings never repeat a point consecutively, so a raw ring is its own
     // sharp flattening and is checked directly.
     let representatives: Vec<_> = rings
         .iter()
@@ -290,7 +290,7 @@ fn rings_cross(a: &[[f64; 2]], b: &[[f64; 2]]) -> bool {
 }
 
 fn crosses(a: &[[f64; 2]], b: &[[f64; 2]], skip: impl Fn(usize, usize) -> bool) -> bool {
-    // ponytail: O(n^2) over a tier's segments is fine at <=450 columns; use a grid or
+    // O(n^2) over a tier's segments is fine at <=450 columns. Use a grid or
     // sweep if analysis grids grow substantially.
     (0..a.len()).any(|i| {
         (0..b.len()).any(|j| {
