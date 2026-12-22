@@ -61,7 +61,7 @@ fn preset_editor_saves_and_keeps_failed_save_open() {
     assert!(app.modal.is_some() && take_changes(&mut app).is_empty());
     press(&mut app, KeyCode::Down);
     app.handle_key(
-        KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL),
+        Key::new(KeyCode::Char('x'), Modifiers::CONTROL),
         &app.geometry(test_layout().preview),
     );
     assert!(

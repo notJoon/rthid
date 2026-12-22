@@ -1,18 +1,19 @@
 use super::*;
+use crate::input::Modifiers;
 use crate::{
     settings::{Dither, MAX_COLORS, Template},
     test_support::key,
 };
-use ratatui::{crossterm::event::KeyModifiers, layout::Rect, text::Line};
+use ratatui::{layout::Rect, text::Line};
 use rthid_dither::dither::Mode;
 use rthid_io::dir::Entry;
 
-fn mouse(kind: ratatui::crossterm::event::MouseEventKind, area: Rect, row: u16) -> MouseEvent {
-    MouseEvent {
+fn mouse(kind: crate::input::PointerKind, area: Rect, row: u16) -> Pointer {
+    Pointer {
         kind,
         column: area.x,
         row: area.y + row,
-        modifiers: KeyModifiers::NONE,
+        modifiers: Modifiers::NONE,
     }
 }
 
@@ -49,10 +50,8 @@ impl Harness {
 
 #[test]
 fn dropdown_skips_headers_and_mouse_never_selects_them() {
-    use ratatui::{
-        buffer::Buffer,
-        crossterm::event::{MouseButton, MouseEventKind},
-    };
+    use crate::input::{PointerButton, PointerKind};
+    use ratatui::buffer::Buffer;
     let harness = Harness::default();
     let settings = &harness.settings;
     let context = || harness.ctx();
@@ -87,11 +86,11 @@ fn dropdown_skips_headers_and_mouse_never_selects_them() {
         dropdown.entries().into_iter().map(|(_, line)| line),
         rthid_widgets::ListRender::new(area, &mut Buffer::empty(area)),
     );
-    let click = |row| MouseEvent {
-        kind: MouseEventKind::Down(MouseButton::Left),
+    let click = |row| Pointer {
+        kind: PointerKind::Down(PointerButton::Left),
         column: 2,
         row,
-        modifiers: KeyModifiers::NONE,
+        modifiers: Modifiers::NONE,
     };
     assert!(modal.handle_mouse(click(6), context()).effect.is_none());
     assert_eq!(selected(&modal), 0);
@@ -103,8 +102,8 @@ fn dropdown_skips_headers_and_mouse_never_selects_them() {
     ));
     let outside = modal.handle_mouse(click(20), context());
     assert!(outside.effect.is_none() && matches!(outside.next, Next::Stay));
-    let wheel = MouseEvent {
-        kind: MouseEventKind::ScrollUp,
+    let wheel = Pointer {
+        kind: PointerKind::ScrollUp,
         ..click(7)
     };
     assert!(modal.handle_mouse(wheel, context()).effect.is_none());
@@ -113,10 +112,8 @@ fn dropdown_skips_headers_and_mouse_never_selects_them() {
 
 #[test]
 fn dropdown_confirming_current_value_closes_without_effect() {
-    use ratatui::{
-        buffer::Buffer,
-        crossterm::event::{MouseButton, MouseEventKind},
-    };
+    use crate::input::{PointerButton, PointerKind};
+    use ratatui::buffer::Buffer;
     let harness = Harness::default();
     let settings = &harness.settings;
     let context = || harness.ctx();
@@ -137,7 +134,7 @@ fn dropdown_confirming_current_value_closes_without_effect() {
         );
         let step = modal.handle_mouse(
             mouse(
-                MouseEventKind::Down(MouseButton::Left),
+                PointerKind::Down(PointerButton::Left),
                 area,
                 selected as u16,
             ),
@@ -150,7 +147,7 @@ fn dropdown_confirming_current_value_closes_without_effect() {
 
 #[test]
 fn session_directories_open_on_enter_and_click() {
-    use ratatui::crossterm::event::{MouseButton, MouseEventKind};
+    use crate::input::{PointerButton, PointerKind};
     let temp = tempfile::tempdir().unwrap();
     let session = temp.path().join("photo.rthid");
     std::fs::create_dir(&session).unwrap();
@@ -191,7 +188,7 @@ fn session_directories_open_on_enter_and_click() {
         rthid_widgets::ListRender::new(area, &mut ratatui::buffer::Buffer::empty(area)),
     );
     let step = modal.handle_mouse(
-        mouse(MouseEventKind::Down(MouseButton::Left), area, 0),
+        mouse(PointerKind::Down(PointerButton::Left), area, 0),
         context(),
     );
     assert!(
@@ -201,7 +198,7 @@ fn session_directories_open_on_enter_and_click() {
 
 #[test]
 fn open_mouse_selects_submits_and_scrolls() {
-    use ratatui::crossterm::event::{MouseButton, MouseEventKind};
+    use crate::input::{PointerButton, PointerKind};
     let harness = Harness::default();
     let context = || harness.ctx();
     let mut modal = Modal::open_file("/images".into(), 1);
@@ -237,7 +234,7 @@ fn open_mouse_selects_submits_and_scrolls() {
         picker.entries.iter().map(|entry| Line::raw(&entry.name)),
         rthid_widgets::ListRender::new(area, &mut ratatui::buffer::Buffer::empty(area)),
     );
-    let click = |row| mouse(MouseEventKind::Down(MouseButton::Left), area, row);
+    let click = |row| mouse(PointerKind::Down(PointerButton::Left), area, row);
     assert!(modal.handle_mouse(click(1), context()).effect.is_none());
     assert!(
         matches!(&modal, Modal::OpenFile(p) if p.list.selected(p.entries.len()) == Some(1) && !p.typed)
@@ -246,20 +243,20 @@ fn open_mouse_selects_submits_and_scrolls() {
     assert!(
         matches!(step.effect, Some(Effect::Open(path, dir)) if path == std::path::Path::new("photo.png") && dir == std::path::Path::new("/images"))
     );
-    modal.handle_mouse(mouse(MouseEventKind::ScrollUp, area, 0), context());
+    modal.handle_mouse(mouse(PointerKind::ScrollUp, area, 0), context());
     assert!(matches!(&modal, Modal::OpenFile(p) if p.list.selected(p.entries.len()) == Some(0)));
     assert!(
         matches!(modal.handle_mouse(click(0), context()).effect, Some(Effect::ListDir(path)) if path == std::path::Path::new("/images/album"))
     );
-    modal.handle_mouse(mouse(MouseEventKind::ScrollDown, area, 0), context());
+    modal.handle_mouse(mouse(PointerKind::ScrollDown, area, 0), context());
     assert!(matches!(&modal, Modal::OpenFile(p) if p.list.selected(p.entries.len()) == Some(1)));
-    let outside = mouse(MouseEventKind::Down(MouseButton::Left), layout.dialog, 0);
+    let outside = mouse(PointerKind::Down(PointerButton::Left), layout.dialog, 0);
     assert!(modal.handle_mouse(outside, context()).effect.is_none());
 }
 
 #[test]
 fn preset_mouse_click_again_applies_selection() {
-    use ratatui::crossterm::event::{MouseButton, MouseEventKind};
+    use crate::input::{PointerButton, PointerKind};
     let harness = Harness::default();
     let (palettes, settings) = (&harness.palettes, &harness.settings);
     let context = || harness.ctx();
@@ -277,7 +274,7 @@ fn preset_mouse_click_again_applies_selection() {
         (0..palettes.len()).map(|_| Line::default()),
         rthid_widgets::ListRender::new(area, &mut ratatui::buffer::Buffer::empty(area)),
     );
-    let click = mouse(MouseEventKind::Down(MouseButton::Left), area, 1);
+    let click = mouse(PointerKind::Down(PointerButton::Left), area, 1);
     assert!(modal.handle_mouse(click, context()).effect.is_none());
     let step = modal.handle_mouse(click, context());
     assert!(matches!(step.next, Next::Close));
@@ -341,7 +338,7 @@ fn open_file_ignores_key_releases() {
     assert_eq!(picker.list.selected(picker.entries.len()), Some(1));
     assert_eq!(picker.input.text(), "/images/");
     let mut release = key(KeyCode::Char('a'));
-    release.kind = KeyEventKind::Release;
+    release.kind = KeyKind::Release;
     modal.handle_key(release, harness.ctx());
     assert!(matches!(&modal, Modal::OpenFile(picker) if !picker.typed));
 }
@@ -377,7 +374,7 @@ fn open_file_routes_typed_text_then_returns_to_selection() {
     picker.input = TextInput::new("~/raw path.png", PATH_MAX_CHARS);
     picker.typed = true;
     let mut release = key(KeyCode::Down);
-    release.kind = KeyEventKind::Release;
+    release.kind = KeyKind::Release;
     modal.handle_key(release, harness.ctx());
     assert!(matches!(&modal, Modal::OpenFile(picker) if picker.typed));
     let step = modal.handle_key(key(KeyCode::Enter), harness.ctx());
@@ -485,7 +482,7 @@ fn editor_rejects_invalid_input_previews_colors_and_restores_snapshot() {
     // Row moves and commands must not drop or misplace an open edit.
     harness.press(&mut modal, KeyCode::Down);
     modal.handle_key(
-        KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL),
+        Key::new(KeyCode::Char('x'), Modifiers::CONTROL),
         harness.ctx(),
     );
     assert!(
@@ -548,7 +545,7 @@ fn preset_confirmation_protects_builtins_and_retains_selection() {
     }
     harness.press(&mut modal, KeyCode::Char('x'));
     let mut release = key(KeyCode::Char('y'));
-    release.kind = KeyEventKind::Release;
+    release.kind = KeyKind::Release;
     assert!(modal.handle_key(release, harness.ctx()).effect.is_none());
     harness.press(&mut modal, KeyCode::Char('k'));
     assert!(

@@ -182,8 +182,8 @@ fn directory_completion_opens_modal_and_ends_drag() {
     let mut app = App::drag_fixture();
     let layout = test_layout();
     for (kind, column) in [
-        (MouseEventKind::Down(MouseButton::Left), 10),
-        (MouseEventKind::Drag(MouseButton::Left), 9),
+        (PointerKind::Down(PointerButton::Left), 10),
+        (PointerKind::Drag(PointerButton::Left), 9),
     ] {
         app.mouse_at(
             kind,

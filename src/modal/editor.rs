@@ -1,12 +1,12 @@
 //! Palette preset draft editor and shared list row formatting.
 
 use super::{Ctx, Effect, Next, Step};
+use crate::input::{Key, KeyCode};
 use crate::{
     settings::{MAX_COLORS, MAX_NAME_CHARS, Preset, Settings, build_palette},
     view::View,
 };
 use ratatui::{
-    crossterm::event::{KeyCode, KeyEvent},
     style::{Color, Style},
     text::{Line, Span},
 };
@@ -106,10 +106,10 @@ impl Editor {
         self.original.with_preset(&self.draft)
     }
 
-    pub(super) fn handle_key(&mut self, key: KeyEvent, ctx: &Ctx<'_>) -> Step {
+    pub(super) fn handle_key(&mut self, key: Key, ctx: &Ctx<'_>) -> Step {
         let row = self.selected_row().unwrap();
         if let Some(input) = &mut self.input {
-            match input.handle_key(key) {
+            match input.handle_key(key.for_widget()) {
                 Outcome::Cancel => {
                     self.input = None;
                     return Step::effect(Next::Stay, Effect::Preview(self.preview()));
@@ -134,7 +134,7 @@ impl Editor {
             }
         }
         let mode_row = self.draft.colors.len() + 1;
-        match self.rows.handle_key(key, mode_row + 1) {
+        match self.rows.handle_key(key.for_widget(), mode_row + 1) {
             Outcome::Cancel => {
                 return Step::effect(
                     Next::Close,

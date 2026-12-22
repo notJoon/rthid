@@ -16,13 +16,13 @@ pub(crate) use editor::{editor_prefix, editor_rows, preset_rows, swatch_span, te
 pub(crate) use file_picker::ExportDraft;
 pub use file_picker::FilePicker;
 
+use crate::input::{Key, KeyCode, KeyKind, Modifiers, Pointer};
 use crate::{
     Format,
     app::LoadedDocument,
     settings::{MAX_NAME_CHARS, Palettes, Preset, Setting, Settings, Templates, validate_name},
     view::View,
 };
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent};
 use rthid_widgets::{Confirm, Hint, ListPicker, Outcome, TextInput};
 use std::path::PathBuf;
 
@@ -225,30 +225,27 @@ impl Modal {
     }
 
     /// Routes list mouse outcomes through the same actions as keyboard input.
-    pub fn handle_mouse(&mut self, mouse: MouseEvent, ctx: Ctx<'_>) -> Step {
+    pub fn handle_mouse(&mut self, mouse: Pointer, ctx: Ctx<'_>) -> Step {
         if let Self::Dropdown(dropdown) = self {
             let len = dropdown.entries().len();
             let before = dropdown.list.selected(len).unwrap();
-            let outcome = dropdown.list.handle_mouse(mouse, len);
+            let outcome = dropdown.list.handle_mouse(mouse.for_widget(), len);
             return dropdown.outcome(
                 outcome,
                 before,
-                if mouse.kind == ratatui::crossterm::event::MouseEventKind::ScrollUp {
+                if mouse.kind == crate::input::PointerKind::ScrollUp {
                     -1
                 } else {
                     1
                 },
-                matches!(
-                    mouse.kind,
-                    ratatui::crossterm::event::MouseEventKind::Down(_)
-                ),
+                matches!(mouse.kind, crate::input::PointerKind::Down(_)),
                 ctx.settings,
             );
         }
         let rows = self.rows(&ctx);
         let outcome = match self {
             Self::OpenFile(picker) => {
-                let outcome = picker.list.handle_mouse(mouse, rows);
+                let outcome = picker.list.handle_mouse(mouse.for_widget(), rows);
                 if matches!(outcome, Outcome::Consumed | Outcome::Submit(_)) {
                     picker.typed = false;
                 }
@@ -257,19 +254,19 @@ impl Modal {
             Self::Presets {
                 list,
                 confirm: None,
-            } => list.handle_mouse(mouse, rows),
+            } => list.handle_mouse(mouse.for_widget(), rows),
             Self::Templates {
                 list,
                 prompt: None,
                 confirm: None,
-            } => list.handle_mouse(mouse, rows),
-            Self::Editor(editor) if editor.input.is_none() => editor.rows.handle_mouse(mouse, rows),
+            } => list.handle_mouse(mouse.for_widget(), rows),
+            Self::Editor(editor) if editor.input.is_none() => {
+                editor.rows.handle_mouse(mouse.for_widget(), rows)
+            }
             _ => return Step::stay(),
         };
         match outcome {
-            Outcome::Submit(_) => {
-                self.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), ctx)
-            }
+            Outcome::Submit(_) => self.handle_key(Key::new(KeyCode::Enter, Modifiers::NONE), ctx),
             Outcome::Consumed => {
                 if let Self::Editor(editor) = self {
                     Step::effect(Next::Stay, Effect::Preview(editor.preview()))
@@ -506,9 +503,9 @@ impl Modal {
     // TODO: Route keys to an open text field here for every dialog once more fields exist.
     // The editor and the template prompt each implement that capture today.
     /// Handles component outcomes without mutating application state.
-    pub fn handle_key(&mut self, key: KeyEvent, ctx: Ctx<'_>) -> Step {
+    pub fn handle_key(&mut self, key: Key, ctx: Ctx<'_>) -> Step {
         // Releases must not change whether the file picker submits its field or list.
-        if key.kind == KeyEventKind::Release {
+        if key.kind == KeyKind::Release {
             return Step::stay();
         }
         if let Self::Confirm {
@@ -517,7 +514,7 @@ impl Modal {
             back,
         } = self
         {
-            return match question.handle_key(key) {
+            return match question.handle_key(key.for_widget()) {
                 Outcome::Submit(()) => Step::effect(
                     back.take()
                         .map_or(Next::Close, |modal| Next::Replace(*modal)),
@@ -536,7 +533,7 @@ impl Modal {
             Self::Dropdown(dropdown) => {
                 let len = dropdown.entries().len();
                 let before = dropdown.list.selected(len).unwrap();
-                let outcome = dropdown.list.handle_key(key, len);
+                let outcome = dropdown.list.handle_key(key.for_widget(), len);
                 return dropdown.outcome(
                     outcome,
                     before,
@@ -555,7 +552,7 @@ impl Modal {
             Self::Confirm { .. } => unreachable!(),
         };
         if let Some((question, _)) = confirm {
-            match question.handle_key(key) {
+            match question.handle_key(key.for_widget()) {
                 Outcome::Submit(()) => {
                     let (_, action) = confirm.take().unwrap();
                     return match action {
@@ -574,72 +571,74 @@ impl Modal {
             return Step::stay();
         }
         match self {
-            Self::Presets { list, confirm } => match list.handle_key(key, ctx.palettes.len()) {
-                Outcome::Cancel => {
-                    return Step::close();
-                }
-                Outcome::Submit(i) => {
-                    return Step::effect(
-                        Next::Close,
-                        Effect::Preview(ctx.settings.with_preset(ctx.palettes.get(i).unwrap())),
-                    );
-                }
-                Outcome::Ignored => match key.code {
-                    KeyCode::Char('n' | 'e') => {
-                        let draft = if key.code == KeyCode::Char('n') {
-                            Preset {
-                                name: String::new(),
-                                colors: ctx.settings.palette.hex().to_vec(),
-                                mode: None,
-                                builtin: false,
-                            }
-                        } else {
+            Self::Presets { list, confirm } => {
+                match list.handle_key(key.for_widget(), ctx.palettes.len()) {
+                    Outcome::Cancel => {
+                        return Step::close();
+                    }
+                    Outcome::Submit(i) => {
+                        return Step::effect(
+                            Next::Close,
+                            Effect::Preview(ctx.settings.with_preset(ctx.palettes.get(i).unwrap())),
+                        );
+                    }
+                    Outcome::Ignored => match key.code {
+                        KeyCode::Char('n' | 'e') => {
+                            let draft = if key.code == KeyCode::Char('n') {
+                                Preset {
+                                    name: String::new(),
+                                    colors: ctx.settings.palette.hex().to_vec(),
+                                    mode: None,
+                                    builtin: false,
+                                }
+                            } else {
+                                let Some(preset) = list
+                                    .selected(ctx.palettes.len())
+                                    .and_then(|i| ctx.palettes.get(i))
+                                else {
+                                    return Step::stay();
+                                };
+                                let mut preset = preset.clone();
+                                if preset.builtin {
+                                    preset.name.push_str(" copy");
+                                }
+                                preset.builtin = false;
+                                preset
+                            };
+                            let editor = Editor::new(&ctx, draft);
+                            let preview = editor.preview();
+                            return Step::effect(
+                                Next::Replace(Self::Editor(Box::new(editor))),
+                                Effect::Preview(preview),
+                            );
+                        }
+                        KeyCode::Char('x') => {
                             let Some(preset) = list
                                 .selected(ctx.palettes.len())
                                 .and_then(|i| ctx.palettes.get(i))
                             else {
                                 return Step::stay();
                             };
-                            let mut preset = preset.clone();
                             if preset.builtin {
-                                preset.name.push_str(" copy");
+                                return Step::notice("built-in presets cannot be removed".into());
                             }
-                            preset.builtin = false;
-                            preset
-                        };
-                        let editor = Editor::new(&ctx, draft);
-                        let preview = editor.preview();
-                        return Step::effect(
-                            Next::Replace(Self::Editor(Box::new(editor))),
-                            Effect::Preview(preview),
-                        );
-                    }
-                    KeyCode::Char('x') => {
-                        let Some(preset) = list
-                            .selected(ctx.palettes.len())
-                            .and_then(|i| ctx.palettes.get(i))
-                        else {
-                            return Step::stay();
-                        };
-                        if preset.builtin {
-                            return Step::notice("built-in presets cannot be removed".into());
+                            *confirm = Some((
+                                Confirm::new("Delete preset?").action_label("delete"),
+                                OnYes::RemovePreset(preset.name.clone()),
+                            ));
                         }
-                        *confirm = Some((
-                            Confirm::new("Delete preset?").action_label("delete"),
-                            OnYes::RemovePreset(preset.name.clone()),
-                        ));
-                    }
+                        _ => {}
+                    },
                     _ => {}
-                },
-                _ => {}
-            },
+                }
+            }
             Self::Templates {
                 list,
                 prompt,
                 confirm,
             } => {
                 if let Some(input) = prompt {
-                    match input.handle_key(key) {
+                    match input.handle_key(key.for_widget()) {
                         Outcome::Cancel => *prompt = None,
                         Outcome::Submit(()) => {
                             if let Err(error) = validate_name(input.text(), "template") {
@@ -660,7 +659,7 @@ impl Modal {
                         _ => {}
                     }
                 } else {
-                    match list.handle_key(key, ctx.templates.len()) {
+                    match list.handle_key(key.for_widget(), ctx.templates.len()) {
                         Outcome::Cancel => {
                             return Step::close();
                         }

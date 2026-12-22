@@ -1,6 +1,7 @@
 //! Mouse input routing and mutually exclusive pointer gestures (preview drag, layer drag, brush stroke).
 
 use super::{App, Focus};
+use crate::input::{Pointer, PointerButton, PointerKind};
 use crate::{
     brush::Stroke,
     document::{Document, ExposureMap},
@@ -8,7 +9,6 @@ use crate::{
     settings::{GROUP_LENS, Setting},
     viewport::PreviewGeometry,
 };
-use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use rthid_widgets::{ListPicker, Outcome};
 
 /// Part of the editor under the pointer.
@@ -65,7 +65,7 @@ pub(super) struct LayerDrag {
     pub(super) toggle: bool,
 }
 
-/// Mutually exclusive pointer interaction owned by [`Pointer`].
+/// Mutually exclusive pointer interaction owned by [`PointerState`].
 enum Gesture {
     Preview(Drag),
     Layer(LayerDrag),
@@ -74,11 +74,11 @@ enum Gesture {
 
 /// Manages the single active pointer gesture so drags and strokes can never coexist.
 #[derive(Default)]
-pub(super) struct Pointer {
+pub(super) struct PointerState {
     gesture: Option<Gesture>,
 }
 
-impl Pointer {
+impl PointerState {
     /// Cancels any active gesture without committing it (used when replacing the document).
     pub(super) fn clear(&mut self) {
         self.gesture = None;
@@ -245,13 +245,13 @@ impl App {
     /// Routes mouse input and reports whether the display needs redrawing.
     pub fn handle_mouse(
         &mut self,
-        mouse: MouseEvent,
+        mouse: Pointer,
         geometry: &PreviewGeometry,
         region: Option<Region>,
     ) -> bool {
         let mut ended = false;
-        if mouse.kind != MouseEventKind::Drag(MouseButton::Left) {
-            if mouse.kind == MouseEventKind::Up(MouseButton::Left)
+        if mouse.kind != PointerKind::Drag(PointerButton::Left) {
+            if mouse.kind == PointerKind::Up(PointerButton::Left)
                 && let Some(drag) = self.pointer.layer_drag()
                 && !drag.moved
                 && drag.toggle
@@ -262,7 +262,7 @@ impl App {
             let moved = self
                 .pointer
                 .end_active(&mut self.document, &mut self.layers);
-            if moved && mouse.kind != MouseEventKind::Up(MouseButton::Left) {
+            if moved && mouse.kind != PointerKind::Up(PointerButton::Left) {
                 // A lost release: handle this event too, and redraw for the reorder.
                 self.handle_mouse(mouse, geometry, region);
                 return true;
@@ -329,29 +329,29 @@ impl App {
             self.pointer.set_layer(drag);
             return false;
         }
-        if !matches!(mouse.kind, MouseEventKind::Drag(_))
+        if !matches!(mouse.kind, PointerKind::Drag(_))
             && let Some(focus) = region.and_then(Region::panel_focus)
         {
             self.pointer.clear_preview();
             let interacting = matches!(
                 mouse.kind,
-                MouseEventKind::Down(MouseButton::Left)
-                    | MouseEventKind::ScrollUp
-                    | MouseEventKind::ScrollDown
+                PointerKind::Down(PointerButton::Left)
+                    | PointerKind::ScrollUp
+                    | PointerKind::ScrollDown
             );
             let changed_focus = interacting && self.focus != focus;
             if interacting {
                 self.focus = focus;
             }
             let outcome = match focus {
-                Focus::Parameters => self.panel.handle_mouse(mouse, &GROUP_LENS),
+                Focus::Parameters => self.panel.handle_mouse(mouse.for_widget(), &GROUP_LENS),
                 Focus::Brush => self.brush.handle_mouse(mouse),
                 Focus::Layers => {
                     let before = self.layers.selected(len);
-                    let outcome = self.layers.handle_mouse(mouse, len);
+                    let outcome = self.layers.handle_mouse(mouse.for_widget(), len);
                     if outcome != Outcome::Ignored
                         && self.source_path().is_some()
-                        && mouse.kind == MouseEventKind::Down(MouseButton::Left)
+                        && mouse.kind == PointerKind::Down(PointerButton::Left)
                         && let Some(index) = hit.and_then(|row| self.layer_index(row))
                     {
                         if region == Some(Region::LayerVisibility) {
@@ -389,7 +389,7 @@ impl App {
             return was_dragging;
         }
         if self.brush.active {
-            if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+            if mouse.kind == PointerKind::Down(PointerButton::Left)
                 && region == Some(Region::Preview)
                 && let Some(point) = self.source_point(geometry, mouse.column, mouse.row)
             {
@@ -398,7 +398,7 @@ impl App {
             let minimap = matches!(region, Some(Region::Minimap | Region::MinimapBorder));
             if matches!(
                 mouse.kind,
-                MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Drag(MouseButton::Left)
+                PointerKind::Down(PointerButton::Left) | PointerKind::Drag(PointerButton::Left)
             ) && !minimap
                 && !self.pointer.is_minimap_drag()
             {
@@ -418,7 +418,7 @@ impl App {
             if let Some(drag) = prev.filter(|drag| {
                 drag.minimap
                     && geometry.overflows()
-                    && matches!(mouse.kind, MouseEventKind::Drag(MouseButton::Left))
+                    && matches!(mouse.kind, PointerKind::Drag(PointerButton::Left))
             }) {
                 self.pointer.set_preview(drag);
             }
@@ -430,9 +430,9 @@ impl App {
                 .dots_per_cell(geometry.grid, geometry.area, geometry.cell_aspect);
         let (sx, sy) = ((dx * 6.0).round() as i64, (dy * 6.0).round() as i64);
         match mouse.kind {
-            MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Drag(MouseButton::Left) => {
+            PointerKind::Down(PointerButton::Left) | PointerKind::Drag(PointerButton::Left) => {
                 if region == Some(Region::Minimap)
-                    && !(matches!(mouse.kind, MouseEventKind::Drag(_))
+                    && !(matches!(mouse.kind, PointerKind::Drag(_))
                         && prev.is_some_and(|drag| !drag.minimap))
                 {
                     self.view.viewport.center_on_minimap(point, geometry);
@@ -442,11 +442,11 @@ impl App {
                         moved: false,
                         minimap: true,
                     });
-                } else if matches!(mouse.kind, MouseEventKind::Down(_))
+                } else if matches!(mouse.kind, PointerKind::Down(_))
                     && region == Some(Region::MinimapBorder)
                 {
                     return was_dragging;
-                } else if matches!(mouse.kind, MouseEventKind::Drag(_))
+                } else if matches!(mouse.kind, PointerKind::Drag(_))
                     && let Some(drag) = prev.filter(|drag| drag.minimap)
                 {
                     self.pointer.set_preview(drag);
@@ -457,7 +457,7 @@ impl App {
                         moved: false,
                         minimap: false,
                     };
-                    if matches!(mouse.kind, MouseEventKind::Drag(_))
+                    if matches!(mouse.kind, PointerKind::Drag(_))
                         && let Some(anchor) = prev
                     {
                         drag = anchor;
@@ -477,11 +477,11 @@ impl App {
                     self.pointer.set_preview(drag);
                 }
             }
-            MouseEventKind::ScrollUp => self.view.viewport.pan(0, -sy, geometry),
-            MouseEventKind::ScrollDown => self.view.viewport.pan(0, sy, geometry),
+            PointerKind::ScrollUp => self.view.viewport.pan(0, -sy, geometry),
+            PointerKind::ScrollDown => self.view.viewport.pan(0, sy, geometry),
             // Trackpads send horizontal swipes as sideways scrolls.
-            MouseEventKind::ScrollLeft => self.view.viewport.pan(-sx, 0, geometry),
-            MouseEventKind::ScrollRight => self.view.viewport.pan(sx, 0, geometry),
+            PointerKind::ScrollLeft => self.view.viewport.pan(-sx, 0, geometry),
+            PointerKind::ScrollRight => self.view.viewport.pan(sx, 0, geometry),
             _ => {}
         }
         before != (self.view.viewport.x, self.view.viewport.y) || was_dragging != self.dragging()
@@ -489,11 +489,11 @@ impl App {
 }
 
 #[cfg(test)]
-pub(super) fn mouse_event(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
-    MouseEvent {
+pub(super) fn mouse_event(kind: PointerKind, column: u16, row: u16) -> Pointer {
+    Pointer {
         kind,
         column,
         row,
-        modifiers: ratatui::crossterm::event::KeyModifiers::NONE,
+        modifiers: crate::input::Modifiers::NONE,
     }
 }

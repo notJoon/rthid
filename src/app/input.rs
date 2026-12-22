@@ -1,6 +1,7 @@
 //! Keyboard routing, paste handling, key reference overlay, brush controls, and setting edits.
 
 use super::{App, Focus};
+use crate::input::{Key, KeyCode, KeyKind, Modifiers, Pointer};
 use crate::{
     brush::{Brush, BrushRow},
     modal::{Effect, Modal, Next, Step},
@@ -9,7 +10,6 @@ use crate::{
     view::View,
     viewport::{PreviewGeometry, Zoom},
 };
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent};
 use rthid_widgets::{Confirm, ListPicker, Outcome, Row};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -24,12 +24,9 @@ pub(crate) struct KeyOverlay {
 
 impl KeyOverlay {
     /// Handles overlay navigation and toggle keys; returns `false` when Esc closes it.
-    fn handle_key(&mut self, key: KeyEvent, max: u16) -> bool {
+    fn handle_key(&mut self, key: Key, max: u16) -> bool {
         self.scroll = self.scroll.min(max);
-        if key
-            .modifiers
-            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-        {
+        if key.modifiers.control || key.modifiers.alt {
             return true;
         }
         match key.code {
@@ -79,8 +76,12 @@ impl BrushState {
     }
 
     /// Handles brush sidebar navigation and control adjustment keys.
-    fn handle_key(&mut self, key: KeyEvent) -> bool {
-        if self.picker.handle_key(key, BrushRow::ALL.len()) != Outcome::Ignored {
+    fn handle_key(&mut self, key: Key) -> bool {
+        if self
+            .picker
+            .handle_key(key.for_widget(), BrushRow::ALL.len())
+            != Outcome::Ignored
+        {
             return true;
         }
         let Some(row) = self.selected_row() else {
@@ -99,8 +100,9 @@ impl BrushState {
         true
     }
 
-    pub(super) fn handle_mouse(&mut self, mouse: MouseEvent) -> Outcome<usize> {
-        self.picker.handle_mouse(mouse, BrushRow::ALL.len())
+    pub(super) fn handle_mouse(&mut self, mouse: Pointer) -> Outcome<usize> {
+        self.picker
+            .handle_mouse(mouse.for_widget(), BrushRow::ALL.len())
     }
 }
 
@@ -153,16 +155,16 @@ impl App {
     /// Handles global zoom and focus keys, then preview panning or parameter edits.
     pub fn handle_key_with_limit(
         &mut self,
-        key: KeyEvent,
+        key: Key,
         geometry: &PreviewGeometry,
         help_scroll_max: u16,
     ) {
         self.pointer
             .end_active(&mut self.document, &mut self.layers);
-        if key.kind == KeyEventKind::Release {
+        if key.kind == KeyKind::Release {
             return;
         }
-        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+        if key.modifiers.control && key.code == KeyCode::Char('c') {
             self.quit = true;
             return;
         }
@@ -173,22 +175,19 @@ impl App {
             }
             return;
         }
-        if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('s') {
+        if key.modifiers == Modifiers::CONTROL && key.code == KeyCode::Char('s') {
             if self.modal.is_none() {
                 self.request_session_save();
             }
             return;
         }
-        if key.modifiers == KeyModifiers::CONTROL && matches!(key.code, KeyCode::Char('z' | 'y')) {
+        if key.modifiers == Modifiers::CONTROL && matches!(key.code, KeyCode::Char('z' | 'y')) {
             if self.modal.is_none() {
                 self.layer_history(key.code == KeyCode::Char('y'));
             }
             return;
         }
-        if key
-            .modifiers
-            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-        {
+        if key.modifiers.control || key.modifiers.alt {
             return;
         }
         if let Some(mut modal) = self.modal.take() {
@@ -287,7 +286,10 @@ impl App {
             return;
         }
         if self.focus == Focus::Layers
-            && self.layers.handle_key(key, self.document.layers().len()) != Outcome::Ignored
+            && self
+                .layers
+                .handle_key(key.for_widget(), self.document.layers().len())
+                != Outcome::Ignored
         {
             return;
         }
@@ -345,19 +347,19 @@ impl App {
         }
     }
 
-    fn handle_panel_key(&mut self, key: KeyEvent) -> Outcome<usize> {
+    fn handle_panel_key(&mut self, key: Key) -> Outcome<usize> {
         let lens = GROUP_LENS;
         if !matches!(
             key.code,
             KeyCode::Up | KeyCode::Down | KeyCode::Char('k' | 'j')
         ) {
-            return self.panel.handle_key(key, &lens);
+            return self.panel.handle_key(key.for_widget(), &lens);
         }
         // Inactive rows are skipped here, not in Outline. Move this into the widget if another list needs disabled rows.
         let start = self.panel.selected(&lens);
         loop {
             let before = self.panel.selected(&lens);
-            let outcome = self.panel.handle_key(key, &lens);
+            let outcome = self.panel.handle_key(key.for_widget(), &lens);
             let after = self.panel.selected(&lens);
             if after == before {
                 if let Some(row) = start {

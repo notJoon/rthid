@@ -186,7 +186,7 @@ fn modal_pointer_motion_preserves_notice_until_an_effect() {
     app.set_notice("open: failed".into());
     let layout = test_layout();
     app.mouse_at(
-        MouseEventKind::Moved,
+        PointerKind::Moved,
         layout.screen.width / 2,
         layout.screen.height / 2,
         &app.geometry(layout.preview),

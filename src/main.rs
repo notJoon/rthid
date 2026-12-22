@@ -36,6 +36,7 @@ mod document;
 mod export;
 /// Source image, card grid and dithered indices caches.
 mod grid;
+mod input;
 /// Easter egg Life animation for the dithered preview.
 mod life;
 /// Single entry caches with build versions.
@@ -69,10 +70,7 @@ use std::{
 };
 
 use clap::{Parser, ValueEnum};
-use ratatui::{
-    crossterm::event::{self, Event},
-    layout::Size,
-};
+use ratatui::{crossterm::event, layout::Size};
 use rthid_io::{
     image::load_with_original,
     io::{Done, IO, Outcome},
@@ -511,27 +509,27 @@ fn event_loop(
                 if let Some(log) = &mut debug_log {
                     writeln!(log, "event {event:?}")?;
                 }
-                match &event {
-                    Event::Key(key) => {
+                let event = input::terminal::from_event(event);
+                redraw |= !matches!(event, Some(input::Input::Pointer(_)));
+                match event {
+                    Some(input::Input::Key(key)) => {
                         let geometry = app.geometry(layout.preview);
-                        ui::handle_key(app, *key, &geometry);
+                        ui::handle_key(app, key, &geometry);
                     }
-                    Event::Mouse(mouse) => {
+                    Some(input::Input::Pointer(mouse)) => {
                         let geometry = app.geometry(layout.preview);
                         let region = layout.region_at((mouse.column, mouse.row).into(), &geometry);
-                        redraw |= app.handle_mouse(*mouse, &geometry, region);
+                        redraw |= app.handle_mouse(mouse, &geometry, region);
                     }
-                    Event::Paste(text) => app.handle_paste(text),
-                    Event::Resize(width, height) => {
+                    Some(input::Input::Paste(text)) => app.handle_paste(&text),
+                    Some(input::Input::Resize(width, height)) => {
                         app.end_layer_drag();
                         app.end_stroke();
-                        layout =
-                            ui::layout(Size::new(*width, *height), app.document.layers().len());
+                        layout = ui::layout(Size::new(width, height), app.document.layers().len());
                         app.clamp_viewport(layout.preview);
                     }
-                    _ => {}
+                    None => {}
                 }
-                redraw |= !matches!(event, Event::Mouse(_));
                 if !event::poll(Duration::ZERO)? {
                     break;
                 }
@@ -756,19 +754,19 @@ mod tests {
 
     #[test]
     fn pointer_motion_after_drag_requests_redraw() {
-        use ratatui::crossterm::event::{MouseButton, MouseEventKind};
+        use crate::input::{PointerButton, PointerKind};
         let mut app = App::drag_fixture();
         let layout = ui::layout(Size::new(100, 24), 0);
         for (kind, column, dragging, redraw) in [
-            (MouseEventKind::Down(MouseButton::Left), 10, false, false),
-            (MouseEventKind::Drag(MouseButton::Left), 9, true, true),
-            (MouseEventKind::Drag(MouseButton::Left), 9, true, false),
-            (MouseEventKind::Moved, 9, false, true),
-            (MouseEventKind::Moved, 10, false, false),
-            (MouseEventKind::Up(MouseButton::Left), 10, false, false),
-            (MouseEventKind::ScrollUp, 10, false, false),
-            (MouseEventKind::ScrollDown, 10, false, true),
-            (MouseEventKind::ScrollRight, 10, false, true),
+            (PointerKind::Down(PointerButton::Left), 10, false, false),
+            (PointerKind::Drag(PointerButton::Left), 9, true, true),
+            (PointerKind::Drag(PointerButton::Left), 9, true, false),
+            (PointerKind::Moved, 9, false, true),
+            (PointerKind::Moved, 10, false, false),
+            (PointerKind::Up(PointerButton::Left), 10, false, false),
+            (PointerKind::ScrollUp, 10, false, false),
+            (PointerKind::ScrollDown, 10, false, true),
+            (PointerKind::ScrollRight, 10, false, true),
         ] {
             let changed = app.mouse_at(
                 kind,

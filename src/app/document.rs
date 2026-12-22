@@ -1,6 +1,7 @@
 //! Document and session lifecycle, loaded source identity, layers, and paint history.
 
 use super::App;
+use crate::input::KeyCode;
 use crate::{
     document::{Document, Revision},
     modal::{Effect, Modal},
@@ -9,7 +10,6 @@ use crate::{
     viewport::Viewport,
 };
 use image::RgbaImage;
-use ratatui::crossterm::event::KeyCode;
 use rthid_io::io::{IoError, Job};
 use rthid_widgets::Confirm;
 use std::{

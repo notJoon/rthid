@@ -1,8 +1,8 @@
 //! Shared file picker and export destination draft state.
 
 use super::{Effect, Next, PATH_MAX_CHARS, Step};
+use crate::input::{Key, KeyCode};
 use crate::{Format, settings::Card};
-use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use rthid_io::dir::Entry;
 use rthid_widgets::{ListPicker, Outcome, TextInput};
 use std::path::{Path, PathBuf};
@@ -171,7 +171,7 @@ impl FilePicker {
         )
     }
 
-    pub(super) fn handle_key(&mut self, key: KeyEvent) -> Step {
+    pub(super) fn handle_key(&mut self, key: Key) -> Step {
         if let Some(export) = &mut self.export {
             if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
                 export.format = export.format.cycle(key.code == KeyCode::BackTab);
@@ -183,16 +183,16 @@ impl FilePicker {
                 return Step::stay();
             }
             if export.editing_dpi && !matches!(key.code, KeyCode::Enter | KeyCode::Esc) {
-                let _ = export.dpi.handle_key(key);
+                let _ = export.dpi.handle_key(key.for_widget());
                 return Step::stay();
             }
         }
         if matches!(key.code, KeyCode::Up | KeyCode::Down) {
-            let _ = self.list.handle_key(key, self.entries.len());
+            let _ = self.list.handle_key(key.for_widget(), self.entries.len());
             self.typed = false;
             return Step::stay();
         }
-        match self.input.handle_key(key) {
+        match self.input.handle_key(key.for_widget()) {
             Outcome::Consumed => self.typed = true,
             Outcome::Cancel => return Step::close(),
             Outcome::Submit(()) if self.typed => {

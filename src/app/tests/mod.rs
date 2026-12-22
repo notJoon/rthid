@@ -3,6 +3,7 @@ use super::{
     mouse::{Drag, LayerDrag, mouse_event},
     *,
 };
+use crate::input::{Key, KeyCode, KeyKind, Modifiers, PointerButton, PointerKind};
 use crate::{
     Format,
     brush::Brush,
@@ -16,12 +17,7 @@ use crate::{
     view::Pixels,
     viewport::{PreviewGeometry, Viewport, Zoom},
 };
-use ratatui::{
-    crossterm::event::{
-        KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
-    },
-    layout::Rect,
-};
+use ratatui::layout::Rect;
 use rthid_dither::{dither::Mode, mass::MassOptions};
 use rthid_io::io::{Cause as IoCause, IoError, Op as IoOp, Opened, Outcome as IoOutcome};
 use std::sync::Arc;
@@ -40,14 +36,14 @@ mod viewport;
 
 impl App {
     /// Sends a key with the scroll limit used by the terminal.
-    pub(crate) fn handle_key(&mut self, key: KeyEvent, geometry: &PreviewGeometry) {
+    pub(crate) fn handle_key(&mut self, key: Key, geometry: &PreviewGeometry) {
         crate::ui::handle_key(self, key, geometry);
     }
 
     /// Sends a mouse event at a cell using the supplied preview geometry.
     pub(crate) fn mouse_at(
         &mut self,
-        kind: MouseEventKind,
+        kind: PointerKind,
         column: u16,
         row: u16,
         geometry: &PreviewGeometry,
@@ -104,7 +100,7 @@ fn jobs(app: &mut App) -> Vec<Job> {
 
 fn ctrl(app: &mut App, c: char) {
     app.handle_key(
-        KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL),
+        Key::new(KeyCode::Char(c), Modifiers::CONTROL),
         &app.geometry(test_layout().preview),
     );
 }

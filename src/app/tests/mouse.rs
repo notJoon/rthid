@@ -17,8 +17,8 @@ fn focus_click_does_not_submit_selected_dither_or_toggle_selected_layer() {
         .unwrap();
     app.focus = Focus::Brush;
     for kind in [
-        MouseEventKind::Down(MouseButton::Left),
-        MouseEventKind::Up(MouseButton::Left),
+        PointerKind::Down(PointerButton::Left),
+        PointerKind::Up(PointerButton::Left),
     ] {
         app.mouse_at(kind, row.x + 5, row.y, &geometry, screen);
     }
@@ -36,8 +36,8 @@ fn focus_click_does_not_submit_selected_dither_or_toggle_selected_layer() {
     assert!(target.is_some());
     app.focus = Focus::Parameters;
     for kind in [
-        MouseEventKind::Down(MouseButton::Left),
-        MouseEventKind::Up(MouseButton::Left),
+        PointerKind::Down(PointerButton::Left),
+        PointerKind::Up(PointerButton::Left),
     ] {
         app.mouse_at(
             kind,
@@ -51,8 +51,8 @@ fn focus_click_does_not_submit_selected_dither_or_toggle_selected_layer() {
     assert_eq!(app.layers.selected(app.document.layers().len()), Some(0));
     assert_eq!(app.document.selected(), target);
     for kind in [
-        MouseEventKind::Down(MouseButton::Left),
-        MouseEventKind::Up(MouseButton::Left),
+        PointerKind::Down(PointerButton::Left),
+        PointerKind::Up(PointerButton::Left),
     ] {
         app.mouse_at(
             kind,
@@ -98,7 +98,7 @@ fn mouse_click_and_wheel_focus_each_block_and_keep_other_cursors() {
         assert!(app.modal.is_none());
         release(&mut app, area.x + 5, y, &geometry, screen);
         app.focus = Focus::Preview;
-        assert!(app.mouse_at(MouseEventKind::ScrollDown, area.x + 5, y, &geometry, screen));
+        assert!(app.mouse_at(PointerKind::ScrollDown, area.x + 5, y, &geometry, screen));
         assert_eq!(app.focus, focus);
     }
     assert_eq!(app.panel.selected(&GROUP_LENS), Some(Row::Item(1)));

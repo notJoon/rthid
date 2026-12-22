@@ -35,7 +35,7 @@ use export::Exports;
 #[cfg(test)]
 use image::RgbaImage;
 use input::BrushState;
-use mouse::Pointer;
+use mouse::PointerState;
 use rthid_io::{
     dir::Entry,
     io::{Done, Job},
@@ -137,7 +137,7 @@ pub struct App {
     pub(crate) preview: PreviewRuntime,
     /// Region receiving local keys.
     pub focus: Focus,
-    pointer: Pointer,
+    pointer: PointerState,
     /// Source-pixel brush controls, active toggle, and sidebar cursor.
     pub(crate) brush: BrushState,
     /// Image processing caches.
@@ -166,7 +166,7 @@ impl App {
             view: ViewState::default(),
             preview: PreviewRuntime::default(),
             focus: Focus::Parameters,
-            pointer: Pointer::default(),
+            pointer: PointerState::default(),
             brush: BrushState::default(),
             grid_cache: GridCache::default(),
             document: Document::new(0, 0),

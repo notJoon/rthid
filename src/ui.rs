@@ -807,7 +807,7 @@ fn key_help_area(app: &App, layout: &Layout) -> Rect {
 /// Dispatches a terminal key with the input scroll limit for the current preview.
 pub(crate) fn handle_key(
     app: &mut App,
-    key: ratatui::crossterm::event::KeyEvent,
+    key: crate::input::Key,
     geometry: &viewport::PreviewGeometry,
 ) {
     let max = app
@@ -1339,6 +1339,7 @@ fn brush_field(app: &App) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::{Key, KeyCode, Modifiers, PointerButton, PointerKind};
     use crate::{
         app::KeyOverlay,
         settings::{BUSINESS_CARD, Dither, Preset, Template},
@@ -1346,12 +1347,7 @@ mod tests {
     };
     use image::RgbaImage;
     use ratatui::{
-        Terminal, TerminalOptions, Viewport,
-        backend::TestBackend,
-        crossterm::{
-            event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind},
-            style::Colored,
-        },
+        Terminal, TerminalOptions, Viewport, backend::TestBackend, crossterm::style::Colored,
     };
     use std::io::{self, BufWriter, Write};
 
@@ -1443,7 +1439,13 @@ mod tests {
         let geometry = app.geometry(screen.preview);
         app.brush.active = true;
         app.handle_key(
-            KeyEvent::new(KeyCode::Char('B'), KeyModifiers::SHIFT),
+            Key::new(
+                KeyCode::Char('B'),
+                Modifiers {
+                    shift: true,
+                    ..Modifiers::NONE
+                },
+            ),
             &geometry,
         );
         assert!(draw_text(&mut terminal, &app, &mut renderer).contains("rthid · Brush: Burn"));
@@ -1865,7 +1867,9 @@ mod tests {
             HintState::Header | HintState::CollapsedHeader => {
                 app.panel.select(Row::Header(1), &GROUP_LENS);
                 if matches!(state, HintState::CollapsedHeader) {
-                    let _ = app.panel.handle_key(key(KeyCode::Enter), &GROUP_LENS);
+                    let _ = app
+                        .panel
+                        .handle_key(key(KeyCode::Enter).for_widget(), &GROUP_LENS);
                 }
             }
             HintState::DiffusionSkip => {
@@ -1960,9 +1964,7 @@ mod tests {
         app
     }
 
-    fn named_keys(text: &str) -> Vec<ratatui::crossterm::event::KeyEvent> {
-        use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
-
+    fn named_keys(text: &str) -> Vec<Key> {
         let key = |code| key(code);
         if text == "any other key" {
             return vec![key(KeyCode::Esc)];
@@ -1984,10 +1986,10 @@ mod tests {
                 "Right" => vec![key(KeyCode::Right)],
                 "Home" => vec![key(KeyCode::Home)],
                 "End" => vec![key(KeyCode::End)],
-                "Ctrl+C" => vec![KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)],
-                "Ctrl+Z" => vec![KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL)],
-                "Ctrl+Y" => vec![KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL)],
-                "Ctrl+S" => vec![KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)],
+                "Ctrl+C" => vec![Key::new(KeyCode::Char('c'), Modifiers::CONTROL)],
+                "Ctrl+Z" => vec![Key::new(KeyCode::Char('z'), Modifiers::CONTROL)],
+                "Ctrl+Y" => vec![Key::new(KeyCode::Char('y'), Modifiers::CONTROL)],
+                "Ctrl+S" => vec![Key::new(KeyCode::Char('s'), Modifiers::CONTROL)],
                 "arrows" => [KeyCode::Up, KeyCode::Down, KeyCode::Left, KeyCode::Right]
                     .into_iter()
                     .map(key)
@@ -2037,7 +2039,7 @@ mod tests {
         result
     }
 
-    fn key_changes(state: HintState, key: ratatui::crossterm::event::KeyEvent) -> bool {
+    fn key_changes(state: HintState, key: Key) -> bool {
         let mut app = hint_fixture(state);
         let mut terminal = Terminal::new(TestBackend::new(80, 30)).unwrap();
         let mut renderer = Renderer::default();
@@ -2052,11 +2054,14 @@ mod tests {
             && let Some(modal) = &mut app.modal
             && let Some(input) = modal.text_input_mut()
         {
-            let _ = input.handle_key(crate::test_support::key(if key.code == KeyCode::Right {
-                KeyCode::Left
-            } else {
-                KeyCode::Home
-            }));
+            let _ = input.handle_key(
+                crate::test_support::key(if key.code == KeyCode::Right {
+                    KeyCode::Left
+                } else {
+                    KeyCode::Home
+                })
+                .for_widget(),
+            );
         }
         app.record_saved();
         let before = draw_snapshot(&mut app, &mut terminal, &mut renderer);
@@ -2366,9 +2371,12 @@ mod tests {
             for key in named_keys("Ctrl+Z Ctrl+Y") {
                 assert!(keys.contains(&key), "{focus:?} {key:?}");
             }
-            assert!(!keys.contains(&KeyEvent::new(
+            assert!(!keys.contains(&Key::new(
                 KeyCode::Char('Z'),
-                KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+                Modifiers {
+                    shift: true,
+                    ..Modifiers::CONTROL
+                },
             )));
             assert!(!keys.contains(&key(KeyCode::Left)));
             assert!(!keys.contains(&key(KeyCode::Char('H'))));
@@ -2619,8 +2627,8 @@ mod tests {
                 app.sync(area);
                 let g = app.geometry(area);
                 for (kind, column) in [
-                    (MouseEventKind::Down(MouseButton::Left), 2),
-                    (MouseEventKind::Drag(MouseButton::Left), 1),
+                    (PointerKind::Down(PointerButton::Left), 2),
+                    (PointerKind::Drag(PointerButton::Left), 1),
                 ] {
                     app.mouse_at(kind, column, 10, &g, area);
                 }
@@ -2634,7 +2642,7 @@ mod tests {
                     .unwrap();
                 let dragging = terminal.backend().buffer().clone();
                 let cache_version = renderer.overviews.full.version();
-                assert!(app.mouse_at(MouseEventKind::Moved, 1, 10, &g, area));
+                assert!(app.mouse_at(PointerKind::Moved, 1, 10, &g, area));
                 terminal
                     .draw(|frame| {
                         draw_preview(frame, &app, &g, &mut renderer);
@@ -2680,16 +2688,16 @@ mod tests {
         let g = app.geometry(layout.preview);
         assert!(g.overflows());
         for kind in [
-            MouseEventKind::Down(MouseButton::Left),
-            MouseEventKind::Up(MouseButton::Left),
-            MouseEventKind::Down(MouseButton::Left),
-            MouseEventKind::Drag(MouseButton::Left),
-            MouseEventKind::Moved,
-            MouseEventKind::Up(MouseButton::Left),
+            PointerKind::Down(PointerButton::Left),
+            PointerKind::Up(PointerButton::Left),
+            PointerKind::Down(PointerButton::Left),
+            PointerKind::Drag(PointerButton::Left),
+            PointerKind::Moved,
+            PointerKind::Up(PointerButton::Left),
         ] {
             app.mouse_at(
                 kind,
-                g.target.x + u16::from(matches!(kind, MouseEventKind::Down(_))),
+                g.target.x + u16::from(matches!(kind, PointerKind::Down(_))),
                 g.target.y,
                 &g,
                 layout.screen,
@@ -2700,7 +2708,7 @@ mod tests {
                 assert_eq!(cell.symbol(), " ");
                 assert_eq!(cell.fg, Color::Reset);
                 assert!(match kind {
-                    MouseEventKind::Drag(_) => matches!(cell.bg, Color::Indexed(_)),
+                    PointerKind::Drag(_) => matches!(cell.bg, Color::Indexed(_)),
                     _ => matches!(cell.bg, Color::Rgb(..)),
                 });
             }
@@ -3232,7 +3240,9 @@ mod tests {
         app.settings.tone.brightness = 0.1;
         app.settings.tone.contrast = 0.1;
         app.panel.select(Row::Header(2), &GROUP_LENS);
-        let _ = app.panel.handle_key(key(KeyCode::Enter), &GROUP_LENS);
+        let _ = app
+            .panel
+            .handle_key(key(KeyCode::Enter).for_widget(), &GROUP_LENS);
         app.panel.select(Row::Item(0), &GROUP_LENS);
         let mut terminal = Terminal::new(TestBackend::new(80, 32)).unwrap();
         let text = draw_text(&mut terminal, &app, &mut renderer);
@@ -3247,7 +3257,9 @@ mod tests {
         let mut app = App::empty();
         for group in [1, 0] {
             app.panel.select(Row::Header(group), &GROUP_LENS);
-            let _ = app.panel.handle_key(key(KeyCode::Enter), &GROUP_LENS);
+            let _ = app
+                .panel
+                .handle_key(key(KeyCode::Enter).for_widget(), &GROUP_LENS);
             assert!(app.panel.is_collapsed(group));
         }
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
@@ -3255,7 +3267,7 @@ mod tests {
         let screen: Rect = terminal.size().unwrap().into();
         let layout = layout(screen, 0);
         app.mouse_at(
-            MouseEventKind::Down(MouseButton::Left),
+            PointerKind::Down(PointerButton::Left),
             layout.parameters.x + 2,
             layout.parameters.y + 1,
             &app.geometry(layout.preview),
@@ -3265,7 +3277,6 @@ mod tests {
     }
     #[test]
     fn export_picker_shows_and_submits_the_selected_file_after_pasting_dpi() {
-        use ratatui::crossterm::event::KeyCode;
         use rthid_io::dir::Entry;
         let mut app = App::builtin(RgbaImage::new(4, 4), None);
         app.modal = Some(Modal::export_file(
@@ -3302,7 +3313,6 @@ mod tests {
 
     #[test]
     fn open_dialog_keeps_path_above_scrolled_entries() {
-        use ratatui::crossterm::event::KeyCode;
         use rthid_io::dir::Entry;
         let mut app = App::empty();
         app.modal = Some(Modal::open_file("/images".into(), 1));
@@ -3345,8 +3355,6 @@ mod tests {
 
     #[test]
     fn setting_list_keeps_scroll_offset_when_moving_within_visible_rows() {
-        use ratatui::crossterm::event::KeyCode;
-
         let mut renderer = Renderer::default();
         let mut app = App::builtin(RgbaImage::new(4, 4), None);
         let mut terminal = Terminal::new(TestBackend::new(60, 15)).unwrap();

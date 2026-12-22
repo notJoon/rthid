@@ -323,7 +323,7 @@ fn layer_mouse_selects_marks_and_drag_does_not_undo() {
     render_layers(&mut app, screen);
     let top = layout.layers.y + 1;
     let x = layout.layers.x + 5;
-    let click = MouseEventKind::Down(MouseButton::Left);
+    let click = PointerKind::Down(PointerButton::Left);
     app.mouse_at(click, x, top + 1, &geometry, screen);
     assert_eq!(app.document.selected(), Some(1));
     release(&mut app, x, top + 1, &geometry, screen);
@@ -354,7 +354,7 @@ fn layer_mouse_selects_marks_and_drag_does_not_undo() {
     app.mouse_at(click, x, top, &geometry, screen);
     assert_eq!(app.document.selected(), Some(2));
     let revision = app.document.revision();
-    let drag = MouseEventKind::Drag(MouseButton::Left);
+    let drag = PointerKind::Drag(PointerButton::Left);
     app.mouse_at(drag, x, top + 1, &geometry, screen);
     app.mouse_at(drag, x, top + 2, &geometry, screen);
     // The release after a moved drag redraws so the panel accepts clicks again.
@@ -427,7 +427,7 @@ fn event_ending_a_moved_layer_drag_is_still_handled() {
     let y = app.view.viewport.y;
     let layout = test_layout();
     assert!(app.mouse_at(
-        MouseEventKind::ScrollDown,
+        PointerKind::ScrollDown,
         13,
         12,
         &app.geometry(area),

@@ -1,14 +1,12 @@
 //! Shared test input and layout helpers.
 
-use ratatui::{
-    crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind},
-    layout::Rect,
-};
+use crate::input::{Key, KeyCode, Modifiers, PointerButton, PointerKind};
+use ratatui::layout::Rect;
 
 use crate::{app::App, ui::Layout, viewport::PreviewGeometry};
 
-pub(crate) fn key(code: KeyCode) -> KeyEvent {
-    KeyEvent::new(code, KeyModifiers::NONE)
+pub(crate) fn key(code: KeyCode) -> Key {
+    Key::new(code, Modifiers::NONE)
 }
 
 pub(crate) fn click(
@@ -19,7 +17,7 @@ pub(crate) fn click(
     screen: Rect,
 ) -> bool {
     app.mouse_at(
-        MouseEventKind::Down(MouseButton::Left),
+        PointerKind::Down(PointerButton::Left),
         column,
         row,
         geometry,
@@ -35,7 +33,7 @@ pub(crate) fn drag(
     screen: Rect,
 ) -> bool {
     app.mouse_at(
-        MouseEventKind::Drag(MouseButton::Left),
+        PointerKind::Drag(PointerButton::Left),
         column,
         row,
         geometry,
@@ -51,7 +49,7 @@ pub(crate) fn release(
     screen: Rect,
 ) -> bool {
     app.mouse_at(
-        MouseEventKind::Up(MouseButton::Left),
+        PointerKind::Up(PointerButton::Left),
         column,
         row,
         geometry,

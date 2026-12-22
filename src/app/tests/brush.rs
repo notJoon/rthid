@@ -171,13 +171,19 @@ fn brush_toggle_ends_stroke_and_history_chords_exclude_ctrl_shift_z() {
     ctrl(&mut app, 'z');
     assert!(app.document.layers()[0].exposure.is_empty());
     for unbound in [
-        KeyEvent::new(
+        Key::new(
             KeyCode::Char('z'),
-            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+            Modifiers {
+                shift: true,
+                ..Modifiers::CONTROL
+            },
         ),
-        KeyEvent::new(
+        Key::new(
             KeyCode::Char('Z'),
-            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+            Modifiers {
+                shift: true,
+                ..Modifiers::CONTROL
+            },
         ),
     ] {
         app.handle_key(unbound, &geometry);
@@ -186,10 +192,7 @@ fn brush_toggle_ends_stroke_and_history_chords_exclude_ctrl_shift_z() {
     ctrl(&mut app, 'y');
     crate::document::assert_same_content(&app.document, &painted);
     ctrl(&mut app, 'z');
-    app.handle_key(
-        KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL),
-        &geometry,
-    );
+    app.handle_key(Key::new(KeyCode::Char('y'), Modifiers::CONTROL), &geometry);
     click(
         &mut app,
         geometry.target.x,
@@ -361,7 +364,7 @@ fn stroke_ends_on_unrelated_input_and_paints_at_fit() {
     let geometry = app.geometry(area);
     let (x, y) = (geometry.target.x + 2, geometry.target.y + 2);
     click(&mut app, x, y, &geometry, screen);
-    app.mouse_at(MouseEventKind::Moved, x, y, &geometry, screen);
+    app.mouse_at(PointerKind::Moved, x, y, &geometry, screen);
     assert!(!app.document.layers()[0].exposure.is_empty());
 
     let mut app = App::drag_fixture();
@@ -376,11 +379,11 @@ fn stroke_ends_on_unrelated_input_and_paints_at_fit() {
         assert!(app.pointer.has_stroke());
         match event {
             0 => {
-                app.mouse_at(MouseEventKind::Moved, x, y, &geometry, screen);
+                app.mouse_at(PointerKind::Moved, x, y, &geometry, screen);
             }
             1 => {
                 app.mouse_at(
-                    MouseEventKind::Drag(MouseButton::Right),
+                    PointerKind::Drag(PointerButton::Right),
                     x,
                     y,
                     &geometry,
@@ -390,11 +393,10 @@ fn stroke_ends_on_unrelated_input_and_paints_at_fit() {
             2 => app.handle_key(key(KeyCode::Char('z')), &geometry),
             3 => app.handle_paste("text"),
             _ => app.handle_key(
-                KeyEvent::new_with_kind(
-                    KeyCode::Char('z'),
-                    KeyModifiers::NONE,
-                    KeyEventKind::Release,
-                ),
+                Key {
+                    kind: KeyKind::Release,
+                    ..key(KeyCode::Char('z'))
+                },
                 &geometry,
             ),
         }

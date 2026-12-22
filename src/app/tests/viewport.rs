@@ -260,62 +260,62 @@ fn mouse_centers_pans_and_scrolls_without_focus_or_redithering() {
     };
     mouse(
         &mut app,
-        MouseEventKind::Down(MouseButton::Left),
+        PointerKind::Down(PointerButton::Left),
         map.x + 4,
         map.y + 1,
     );
     assert_eq!((app.view.viewport.x, app.view.viewport.y), (36, 22));
     mouse(
         &mut app,
-        MouseEventKind::Drag(MouseButton::Left),
+        PointerKind::Drag(PointerButton::Left),
         map.right() - 1,
         map.bottom() - 1,
     );
     assert_eq!((app.view.viewport.x, app.view.viewport.y), (72, 84));
-    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), 10, 10);
-    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 10, 10);
+    mouse(&mut app, PointerKind::Up(PointerButton::Left), 10, 10);
+    mouse(&mut app, PointerKind::Down(PointerButton::Left), 10, 10);
     assert!(!app.dragging());
-    mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), 13, 12);
+    mouse(&mut app, PointerKind::Drag(PointerButton::Left), 13, 12);
     assert!(app.dragging());
     assert_eq!((app.view.viewport.x, app.view.viewport.y), (69, 80));
-    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), 13, 12);
+    mouse(&mut app, PointerKind::Up(PointerButton::Left), 13, 12);
     assert!(!app.dragging());
-    mouse(&mut app, MouseEventKind::ScrollUp, 13, 12);
+    mouse(&mut app, PointerKind::ScrollUp, 13, 12);
     assert_eq!(app.view.viewport.y, 68);
-    mouse(&mut app, MouseEventKind::ScrollDown, 13, 12);
+    mouse(&mut app, PointerKind::ScrollDown, 13, 12);
     assert_eq!(app.view.viewport.y, 80);
-    mouse(&mut app, MouseEventKind::ScrollLeft, 13, 12);
+    mouse(&mut app, PointerKind::ScrollLeft, 13, 12);
     assert_eq!(app.view.viewport.x, 63);
-    mouse(&mut app, MouseEventKind::ScrollRight, 13, 12);
+    mouse(&mut app, PointerKind::ScrollRight, 13, 12);
     assert_eq!(app.view.viewport.x, 69);
     mouse(
         &mut app,
-        MouseEventKind::Down(MouseButton::Right),
+        PointerKind::Down(PointerButton::Right),
         map.x,
         map.y,
     );
-    mouse(&mut app, MouseEventKind::ScrollDown, 0, 0);
-    mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), 14, 13);
+    mouse(&mut app, PointerKind::ScrollDown, 0, 0);
+    mouse(&mut app, PointerKind::Drag(PointerButton::Left), 14, 13);
     assert_eq!((app.view.viewport.x, app.view.viewport.y), (69, 80));
     app.view.viewport.zoom = Zoom::Fit;
     mouse(
         &mut app,
-        MouseEventKind::Down(MouseButton::Left),
+        PointerKind::Down(PointerButton::Left),
         map.x,
         map.y,
     );
-    mouse(&mut app, MouseEventKind::ScrollDown, 13, 12);
+    mouse(&mut app, PointerKind::ScrollDown, 13, 12);
     assert_eq!((app.view.viewport.x, app.view.viewport.y), (69, 80));
     app.view.viewport.zoom = Zoom::In(1);
     mouse(
         &mut app,
-        MouseEventKind::Down(MouseButton::Left),
+        PointerKind::Down(PointerButton::Left),
         map.right() - 1,
         map.bottom() - 1,
     );
     mouse(
         &mut app,
-        MouseEventKind::Drag(MouseButton::Left),
+        PointerKind::Drag(PointerButton::Left),
         map.x,
         map.y,
     );
@@ -523,9 +523,9 @@ fn mouse_drag_and_scroll_follow_zoom_without_focus() {
             center: None,
         };
         for (kind, column, row) in [
-            (MouseEventKind::Down(MouseButton::Left), 10, 10),
-            (MouseEventKind::Drag(MouseButton::Left), 9, 9),
-            (MouseEventKind::Drag(MouseButton::Left), 7, 8),
+            (PointerKind::Down(PointerButton::Left), 10, 10),
+            (PointerKind::Drag(PointerButton::Left), 9, 9),
+            (PointerKind::Drag(PointerButton::Left), 7, 8),
         ] {
             app.mouse_at(kind, column, row, &app.geometry(area), layout.screen);
         }
@@ -534,7 +534,7 @@ fn mouse_drag_and_scroll_follow_zoom_without_focus() {
             dragged,
             "{zoom:?}"
         );
-        for kind in [MouseEventKind::ScrollRight, MouseEventKind::ScrollDown] {
+        for kind in [PointerKind::ScrollRight, PointerKind::ScrollDown] {
             app.mouse_at(kind, 7, 8, &app.geometry(area), layout.screen);
         }
         assert_eq!(

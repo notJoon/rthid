@@ -25,7 +25,13 @@ fn backtab_cycles_focus_backward() {
         Focus::Parameters,
     ] {
         app.handle_key(
-            KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
+            Key::new(
+                KeyCode::BackTab,
+                Modifiers {
+                    shift: true,
+                    ..Modifiers::NONE
+                },
+            ),
             &app.geometry(test_layout().preview),
         );
         assert_eq!(app.focus, expected);
@@ -188,7 +194,7 @@ fn empty_preview_ignores_navigation_but_keeps_panel_edits() {
         }
         let layout = test_layout();
         app.mouse_at(
-            MouseEventKind::Down(MouseButton::Left),
+            PointerKind::Down(PointerButton::Left),
             2,
             3,
             &app.geometry(layout.preview),
@@ -224,7 +230,7 @@ fn quit_keys_and_ctrl_chords() {
     assert!(app.quit);
     let mut app = app_at(Setting::Card);
     let mut release = key(KeyCode::Char('q'));
-    release.kind = KeyEventKind::Release;
+    release.kind = KeyKind::Release;
     app.handle_key(release, &app.geometry(test_layout().preview));
     assert!(!app.quit);
     let version = versions(&app);
