@@ -29,15 +29,19 @@ Non goals:
 One `dither` call runs in this order:
 
 1. Validate the input and numeric options.
-2. Return all zeros early for a single color palette.
-3. Normalize palette colors when Color mode needs them.
-4. Convert RGB to `f32` channel buffers and apply the `Tone` adjustments
-   (optional unsharp mask from a 3×3 box blur, contrast around mid gray,
-   brightness, gamma as a `1/gamma` power, then black and white remapping with a
-   minimum gap of 0.02).
-5. Reduce to one luminance channel in Tone mode.
-6. Run the diffusion or threshold path.
-7. Return row major `Vec<u8>` palette indices.
+2. Return all zeros early for an empty image or a single color palette.
+3. For two-level Bayer in Tone mode with default `Tone`, compare byte luma
+   directly against equivalent cutoffs.
+4. Otherwise, prepare a `QuantizeInput` with the `Tone` adjustments (optional
+   unsharp mask from a 3×3 box blur, contrast around mid gray, brightness, gamma
+   as a `1/gamma` power, then black and white remapping with a minimum gap of
+   0.02):
+   - Tone mode builds one `f32` luminance buffer directly from adjusted channel
+     values, allocating full RGB buffers only when sharpening is enabled.
+   - Color mode builds three adjusted `f32` RGB buffers and normalizes the
+     palette colors.
+5. Run the diffusion or threshold path.
+6. Return row major `Vec<u8>` palette indices.
 
 The caller's RGBA bytes and `Options` are only borrowed. Diffusion mutates the
 channel buffers built inside the call, so comparing algorithms on the same input
@@ -100,9 +104,13 @@ so no value is silently ignored. Moving `strength` and `serpentine` out of
 
 ## Kernels as data
 
-`Weights` is a private type with `taps` and a `divisor`. Each tap is
-`(dx, dy, weight)` relative to the current pixel. Kernel files hold only this
-data and `diffuse` does the traversal.
+`Weights` is a private type with `next_pixel` (the weight for the pixel right
+after the current one in scan order), `taps` (every other `(dx, dy, weight)`
+neighbor), and an explicit `divisor`. Each kernel file holds this table plus a
+compile-time `const _: () = assert!(TABLE.is_valid());` check, `ScanTaps`
+prepares offsets and factors per scan direction, and `diffuse` runs the shared
+loop in `run`. The next pixel's updated value is carried between iterations
+instead of written back and reloaded, rounded to `f32` as a store would be.
 
 | Kernel | Taps | Weight sum | Divisor | Share spread at interior pixels |
 | --- | --- | --- | --- | --- |
@@ -118,9 +126,12 @@ data and `diffuse` does the traversal.
 - **Boundary taps dropped.** Taps outside the image are skipped and their share
   is not redistributed. The table describes interior pixels, not error kept over
   the whole image.
-- **Order dependency.** Every tap points right on the same row or to later rows.
-  Error only accumulates in pixels not yet processed, so results cannot be
-  assumed equal under another order or independent tiles.
+- **Order dependency.** Every tap points past the next pixel in scan order
+  (`dy > 0`, or `dy == 0 && dx >= 2`), and no position is repeated. The
+  compile-time `is_valid` assert enforces both rules, which also keeps the
+  carried next-pixel value sound. Error only accumulates in pixels not yet
+  processed, so results cannot be assumed equal under another order or
+  independent tiles.
 - **Serpentine.** With serpentine on, odd rows (counting from 0) run right to
   left and every tap's `dx` is negated. Reversing only the pixel order would
   send error to pixels already processed.
@@ -167,7 +178,7 @@ and quantizes with it. The shared quantization is:
 
 ```text
 Tone:   index = clamp(floor(v * (N - 1) + threshold), 0, N - 1)
-Color:  spread = 1.6 / max(1, N - 1)
+Color:  spread = 1.6 / (N - 1)   (N is at least 2 after the early return)
         offset = (threshold - 0.5) * spread
         add offset to R, G and B, then pick the nearest palette color
 ```
@@ -319,7 +330,8 @@ and original text policy. The library never depends on serde.
 ### A new diffusion kernel
 
 1. Add `crates/rthid-dither/src/dither/diffusion/<name>.rs` with a `Weights`
-   constant and an explicit divisor.
+   constant (`next_pixel`, `taps`, explicit `divisor`) and its compile-time
+   `is_valid` assert.
 2. Add a `Kernel` variant with a short doc and map it to the table in
    `diffusion/mod.rs`. Do not copy the diffusion loop.
 3. Add the kernel to the table checks in `diffusion/mod.rs`, the small image
@@ -343,8 +355,8 @@ shared trait. Tests and app wiring follow the kernel steps above.
 
 | Area | Where | What |
 | --- | --- | --- |
-| Shared contract | `dither/mod.rs` tests | every algorithm in both modes on small, one row, one column and empty images, output length and index range for several palette sizes, single color palettes, RGBA mismatch and overflow, invalid strength and `Tone` values with exact messages, edited RGB reaching Color mode |
-| Diffusion | `diffusion/mod.rs` tests | weight sums and intended share, taps in range and pointing at unprocessed pixels, mirrored second row under serpentine |
+| Shared contract | `dither/mod.rs` tests | every algorithm in both modes on small, one row, one column and empty images, output length and index range for several palette sizes, single color palettes, RGBA mismatch and overflow, invalid strength and `Tone` values with exact messages, edited RGB reaching Color mode, direct `to_luma` matching collapsed channels bit for bit |
+| Diffusion | `diffusion/mod.rs` tests & compile-time asserts | weight sums and intended share in tests, `is_valid` rejecting earlier/next-pixel and duplicate taps at compile time, mirrored second row under serpentine |
 | Thresholds | `threshold/` tests | Bayer 2 and 4 ranks, Bayer 8 covering 0 to 63, repeated runs matching, fixed first SplitMix64 value, per seed mapping and `[0, 1)` range |
 | Goldens | `tests/hsl.rs` | two tests each run all nine algorithms, 18 index files in total including the original Atkinson `hsl_tone.idx` and `hsl_color.idx`, with Color also covering contrast, black, white and sharpen |
 | App and store | `src/app.rs`, `src/settings.rs`, `src/store.rs` | panel cycle both ways, inactive rows ignoring input and keeping values, Seed changes only under Noise, seed saturation and reseed rule, stored names, defaults for older files, seed clamping and round trips, grid and dither caches |
