@@ -1,14 +1,8 @@
 //! Error diffusion with selectable neighbor weights and scan direction.
 //!
-//! Each kernel is data: a list of `(dx, dy, weight)` taps and an explicit
-//! divisor, kept in its own file. All kernels run through the one shared
-//! loop in `run`, so traversal, quantization and numeric behavior stay
-//! identical across them.
-//!
-//! Adding a kernel means adding a table file, a `Kernel` variant with its
-//! entry in `Kernel::with_weights`, and contract and golden tests. The loop is
-//! never copied. There is no public kernel trait or registration on purpose,
-//! the supported set is a closed enum.
+//! Each kernel names the next pixel weight separately from its remaining taps.
+//! Both quantization modes use the same scan loop. Each row selects prepared
+//! offsets for its direction and carries the next pixel in scan order.
 
 mod atkinson;
 mod floyd_steinberg;
@@ -22,7 +16,7 @@ use jarvis_judice_ninke::JARVIS_JUDICE_NINKE;
 use sierra_lite::SIERRA_LITE;
 use stucki::STUCKI;
 
-use super::{Mode, nearest, tone_level};
+use super::{QuantizeInput, nearest, tone_level};
 
 /// Error diffusion settings. Defaults to serpentine Atkinson at strength 1.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -84,126 +78,176 @@ impl Kernel {
     }
 }
 
-/// Taps relative to the current pixel and the divisor applied to each weight.
-/// The first tap is (1, 0) and each position occurs once.
-/// The divisor is explicit instead of derived from the weight sum because
-/// Atkinson spreads 6/8 on purpose. Out of image taps are dropped, so the
-/// spread fraction applies to interior pixels only.
 struct Weights {
-    taps: &'static [(isize, usize, u8)], // (dx, dy, weight)
+    next: u8,
+    rest: &'static [(isize, usize, u8)],
     divisor: u8,
 }
 
-/// Quantizes prepared channels and spreads error to later pixels.
+impl Weights {
+    const fn valid(&self) -> bool {
+        let mut i = 0;
+        while i < self.rest.len() {
+            let (dx, dy, _) = self.rest[i];
+            if dx.unsigned_abs() > 2 || dy > 2 || (dy == 0 && dx <= 1) {
+                return false;
+            }
+            let mut j = 0;
+            while j < i {
+                if self.rest[j].0 == dx && self.rest[j].1 == dy {
+                    return false;
+                }
+                j += 1;
+            }
+            i += 1;
+        }
+        true
+    }
+}
+
+struct Tap {
+    dx: i8,
+    dy: u8,
+    offset: isize,
+    weight: f64,
+}
+
+struct Directions {
+    next: f64,
+    forward: Vec<Tap>,
+    mirrored: Option<Vec<Tap>>,
+}
+
+impl Directions {
+    fn new(weights: &Weights, w: usize, serpentine: bool, weight: impl Fn(u8) -> f64) -> Self {
+        let prepare = |step| {
+            weights
+                .rest
+                .iter()
+                .map(|&(dx, dy, raw)| {
+                    let dx = dx * step;
+                    Tap {
+                        dx: dx as i8,
+                        dy: dy as u8,
+                        offset: (dy * w) as isize + dx,
+                        weight: weight(raw),
+                    }
+                })
+                .collect()
+        };
+        Self {
+            next: weight(weights.next),
+            forward: prepare(1),
+            mirrored: serpentine.then(|| prepare(-1)),
+        }
+    }
+}
+
+/// Prepares directional taps and scans one luma channel or three RGB channels.
 ///
 /// Error only reaches pixels not yet processed, so the result depends on the
 /// scan order. Tiling or parallel traversal would change the output.
 /// Channels are stored as f32, the math runs in f64, and each sum is
 /// rounded to f32 immediately, including the value carried to the next pixel.
 /// Tone shares are error * weight / divisor. Color rounds weight / divisor first.
-pub(super) fn diffuse(
-    work: &mut [Vec<f32>],
-    w: usize,
-    h: usize,
-    mode: Mode,
-    levels: f64,
-    colors: &[[f64; 3]],
-    settings: &Diffusion,
-) -> Vec<u8> {
-    settings.kernel.with_weights(|weights| match mode {
-        Mode::Tone => run(
-            work.try_into().unwrap(),
-            w,
-            h,
-            settings,
-            weights.taps,
-            |[v]| {
-                let q = tone_level(v, levels, 0.5);
-                (q, [q as f64 / levels])
-            },
-            |error, weight| error * f64::from(weight) / f64::from(weights.divisor),
-        ),
-        Mode::Color => {
-            // Color rounds the fraction before multiplying by the error.
-            let taps: Vec<_> = weights
-                .taps
-                .iter()
-                .map(|&(dx, dy, weight)| (dx, dy, f64::from(weight) / f64::from(weights.divisor)))
-                .collect();
-            run(
-                work.try_into().unwrap(),
+pub(super) fn diffuse(input: QuantizeInput, w: usize, h: usize, settings: &Diffusion) -> Vec<u8> {
+    settings.kernel.with_weights(|weights| {
+        let divisor = f64::from(weights.divisor);
+        match input {
+            QuantizeInput::Tone { luma, levels } => {
+                // Each level has one reconstruction value for the entire scan.
+                let targets: Vec<_> = (0..=levels as usize).map(|q| q as f64 / levels).collect();
+                run(
+                    [luma],
+                    w,
+                    h,
+                    settings.strength,
+                    Directions::new(weights, w, settings.serpentine, f64::from),
+                    |[v]| {
+                        let q = tone_level(v, levels, 0.5);
+                        (q, [targets[q]])
+                    },
+                    |error, weight| error * weight / divisor,
+                )
+            }
+            QuantizeInput::Color { rgb, colors } => run(
+                rgb,
                 w,
                 h,
-                settings,
-                &taps,
-                |pixel| {
-                    let q = nearest(pixel, colors);
+                settings.strength,
+                Directions::new(weights, w, settings.serpentine, |weight| {
+                    f64::from(weight) / divisor
+                }),
+                |px| {
+                    let q = nearest(px, &colors);
                     (q, colors[q])
                 },
                 |error, fraction| error * fraction,
-            )
+            ),
         }
     })
 }
 
+fn neighbor(x: usize, y: usize, w: usize, h: usize, tap: &Tap) -> Option<usize> {
+    let xx = x.wrapping_add_signed(isize::from(tap.dx));
+    let yy = y + usize::from(tap.dy);
+    (xx < w && yy < h).then(|| yy * w + xx)
+}
+
+fn spread(taps: &[Tap], index: impl Fn(&Tap) -> Option<usize>, mut add: impl FnMut(usize, f64)) {
+    for tap in taps {
+        if let Some(j) = index(tap) {
+            add(j, tap.weight);
+        }
+    }
+}
+
 #[inline(always)]
-fn run<const N: usize, W: Copy>(
-    work: &mut [Vec<f32>; N],
+fn run<const N: usize>(
+    mut work: [Vec<f32>; N],
     w: usize,
     h: usize,
-    settings: &Diffusion,
-    taps: &[(isize, usize, W)],
+    strength: f64,
+    directions: Directions,
     quantize: impl Fn([f64; N]) -> (usize, [f64; N]),
-    share: impl Fn(f64, W) -> f64,
+    share: impl Fn(f64, f64) -> f64,
 ) -> Vec<u8> {
-    let radius = taps.iter().map(|tap| tap.0.unsigned_abs()).max().unwrap();
-    let depth = taps.iter().map(|tap| tap.1).max().unwrap();
-    let interior_x = radius..w.saturating_sub(radius);
-    let interior_rows = h.saturating_sub(depth);
-    let (&(dx, dy, next_weight), remaining) = taps.split_first().unwrap();
-    assert_eq!((dx, dy), (1, 0));
+    // Table validation bounds every displacement to two pixels.
+    let interior_x = 2..w.saturating_sub(2);
+    let interior_rows = h.saturating_sub(2);
     let mut out = vec![0; w * h];
     for y in 0..h {
-        let reverse = settings.serpentine && y % 2 == 1;
-        let first = y * w + if reverse { w - 1 } else { 0 };
-        let mut pending: [f32; N] = std::array::from_fn(|c| work[c][first]);
+        let (mut x, step, taps) = match &directions.mirrored {
+            Some(taps) if y % 2 == 1 => (w - 1, -1, taps),
+            _ => (0, 1, &directions.forward),
+        };
+        let mut pending: [f32; N] = std::array::from_fn(|c| work[c][y * w + x]);
         for k in 0..w {
-            let x = if reverse { w - 1 - k } else { k };
             let i = y * w + x;
             let pixel = pending.map(f64::from);
             let (q, target) = quantize(pixel);
             out[i] = q as u8;
-            let errors: [f64; N] =
-                std::array::from_fn(|c| (pixel[c] - target[c]) * settings.strength);
+            let errors: [f64; N] = std::array::from_fn(|c| (pixel[c] - target[c]) * strength);
+
+            // Carry the rounded next value directly into the next iteration.
             if k + 1 < w {
-                let next = if reverse { i - 1 } else { i + 1 };
+                let next = i.wrapping_add_signed(step);
                 pending = std::array::from_fn(|c| {
-                    (f64::from(work[c][next]) + share(errors[c], next_weight)) as f32
+                    (f64::from(work[c][next]) + share(errors[c], directions.next)) as f32
                 });
             }
-            let mut add = |j: usize, weight: W| {
+            let add = |j: usize, weight| {
                 for c in 0..N {
-                    let value = &mut work[c][j];
-                    *value = (f64::from(*value) + share(errors[c], weight)) as f32;
+                    let v = &mut work[c][j];
+                    *v = (f64::from(*v) + share(errors[c], weight)) as f32;
                 }
             };
-            // Every tap stays inside these bounds, even when the row is mirrored.
             if y < interior_rows && interior_x.contains(&x) {
-                for &(dx, dy, weight) in remaining {
-                    let dx = if reverse { -dx } else { dx };
-                    add((i + dy * w).wrapping_add_signed(dx), weight);
-                }
+                spread(taps, |tap| Some(i.wrapping_add_signed(tap.offset)), add);
             } else {
-                for &(dx, dy, weight) in remaining {
-                    let xx = x.checked_add_signed(if reverse { -dx } else { dx });
-                    let yy = y + dy;
-                    if let Some(xx) = xx.filter(|&xx| xx < w)
-                        && yy < h
-                    {
-                        add(yy * w + xx, weight);
-                    }
-                }
+                spread(taps, |tap| neighbor(x, y, w, h, tap), add);
             }
+            x = x.wrapping_add_signed(step);
         }
     }
     out
@@ -211,7 +255,7 @@ fn run<const N: usize, W: Copy>(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Algorithm, Options, dither};
+    use super::super::{Algorithm, Mode, Options, dither};
     use super::*;
 
     const KERNELS: [Kernel; 5] = [
@@ -231,12 +275,10 @@ mod tests {
             } else {
                 weights.divisor
             };
-            assert_eq!(weights.taps.iter().map(|tap| tap.2).sum::<u8>(), sum);
-            for &(dx, dy, _) in weights.taps {
-                assert!((0..=2).contains(&dy));
-                assert!(dx.abs() <= 2);
-                assert!(dy != 0 || dx > 0);
-            }
+            assert_eq!(
+                weights.next + weights.rest.iter().map(|tap| tap.2).sum::<u8>(),
+                sum
+            );
         }
     }
 

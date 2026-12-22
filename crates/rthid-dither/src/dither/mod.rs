@@ -17,14 +17,15 @@
 //! pixels not yet visited, so the result depends on visiting order. Bayer and
 //! Noise share another path that only reads a threshold per position and never
 //! changes neighbors. Both paths share preprocessing and the palette selection
-//! rule.
+//! rule. Each receives either one luma buffer and its level count, or three RGB
+//! buffers and their normalized palette.
 //!
 //! # Data flow
 //!
 //! A [`dither`] call validates the input and numeric options, returns all zeros
-//! for a single color palette, normalizes palette colors when Color mode needs
-//! them, converts RGB to `f32` channel buffers with [`Tone`] applied, collapses
-//! them to luma for Tone mode, then runs the selected path. The result is one
+//! for a single color palette, then converts RGB to `f32` channels with [`Tone`]
+//! applied. Tone mode collapses the channels to luma. Color mode keeps all three
+//! and normalizes the palette. The result is one
 //! palette index per pixel in row major order. Two-level Bayer with default tone
 //! compares byte luma directly against equivalent cutoffs.
 //!
@@ -110,6 +111,17 @@ pub enum Mode {
     /// Ties keep the earlier palette index. The distance is a fixed weighted RGB
     /// metric, with no Lab distance or color management.
     Color,
+}
+
+enum QuantizeInput {
+    Tone {
+        luma: Vec<f32>,
+        levels: f64,
+    },
+    Color {
+        rgb: [Vec<f32>; 3],
+        colors: Vec<[f64; 3]>,
+    },
 }
 
 /// How pixels become palette indices. Defaults to `Diffusion::default()`.
@@ -416,52 +428,34 @@ pub fn dither(rgba: &[u8], w: usize, h: usize, options: &Options) -> Vec<u8> {
     {
         return threshold::bayer::binary_tone(rgba, w, size);
     }
-    // Normalized palette for Color mode, built once per call. Tone mode never
-    // reads palette colors.
-    let colors: Vec<_> = match options.mode {
-        Mode::Tone => Vec::new(),
-        Mode::Color => palette
-            .iter()
-            .map(|color| color.rgb.map(|value| f64::from(value) / 255.0))
-            .collect(),
-    };
-    let mut channels = to_channels(rgba, w, h, &options.tone);
-    let levels = (palette.len() - 1) as f64;
-    // Tone mode quantizes luminance alone.
-    let work = match options.mode {
+    let rgb = to_channels(rgba, w, h, &options.tone);
+    let input = match options.mode {
         Mode::Tone => {
-            // Luminance replaces the red buffer, rounded to f32 like every stored value.
-            let [red, green, blue] = &mut channels;
-            for ((r, g), b) in red.iter_mut().zip(green).zip(blue) {
-                *r = luma([*r, *g, *b].map(f64::from)) as f32;
+            let [mut red, green, blue] = rgb;
+            for ((r, &g), &b) in red.iter_mut().zip(&green).zip(&blue) {
+                *r = luma([*r, g, b].map(f64::from)) as f32;
             }
-            &mut channels[..1]
+            QuantizeInput::Tone {
+                luma: red,
+                levels: (palette.len() - 1) as f64,
+            }
         }
-        Mode::Color => &mut channels[..],
+        Mode::Color => QuantizeInput::Color {
+            rgb,
+            colors: palette
+                .iter()
+                .map(|color| color.rgb.map(|v| f64::from(v) / 255.0))
+                .collect(),
+        },
     };
-    // Diffusion mutates `work` in place, while thresholds only read it.
     match options.algorithm {
-        Algorithm::Diffusion(d) => {
-            diffusion::diffuse(work, w, h, options.mode, levels, &colors, &d)
+        Algorithm::Diffusion(d) => diffusion::diffuse(input, w, h, &d),
+        Algorithm::Bayer(size) => {
+            threshold::threshold(input, w, h, threshold::bayer::threshold(size))
         }
-        Algorithm::Bayer(size) => threshold::threshold(
-            work,
-            w,
-            h,
-            options.mode,
-            levels,
-            &colors,
-            threshold::bayer::threshold(size),
-        ),
-        Algorithm::Noise { seed } => threshold::threshold(
-            work,
-            w,
-            h,
-            options.mode,
-            levels,
-            &colors,
-            threshold::noise::threshold(seed, w),
-        ),
+        Algorithm::Noise { seed } => {
+            threshold::threshold(input, w, h, threshold::noise::threshold(seed, w))
+        }
     }
 }
 
