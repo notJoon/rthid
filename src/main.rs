@@ -47,6 +47,7 @@ mod modal;
 mod print;
 mod render;
 /// Editing session directories.
+mod selection;
 mod session;
 /// Editable settings and palette presets.
 mod settings;
@@ -509,19 +510,18 @@ fn event_loop(
                 if let Some(log) = &mut debug_log {
                     writeln!(log, "event {event:?}")?;
                 }
-                let event = input::terminal::from_event(event);
+                let event = ui::terminal::from_event(event);
                 redraw |= !matches!(event, Some(input::Input::Pointer(_)));
                 match event {
                     Some(input::Input::Key(key)) => {
                         let geometry = app.geometry(layout.preview);
-                        ui::handle_key(app, key, &geometry);
+                        renderer.handle_key(app, key, &geometry);
                     }
                     Some(input::Input::Pointer(mouse)) => {
                         let geometry = app.geometry(layout.preview);
-                        let region = layout.region_at((mouse.column, mouse.row).into(), &geometry);
-                        redraw |= app.handle_mouse(mouse, &geometry, region);
+                        redraw |= renderer.pointer(app, mouse, &geometry, &layout);
                     }
-                    Some(input::Input::Paste(text)) => app.handle_paste(&text),
+                    Some(input::Input::Paste(text)) => renderer.paste(app, &text),
                     Some(input::Input::Resize(width, height)) => {
                         app.end_layer_drag();
                         app.end_stroke();

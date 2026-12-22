@@ -6,28 +6,33 @@
 mod dropdown;
 mod editor;
 mod file_picker;
-mod layout;
+
 #[cfg(test)]
 mod tests;
 
 pub use dropdown::Dropdown;
 pub use editor::Editor;
-pub(crate) use editor::{editor_prefix, editor_rows, preset_rows, swatch_span, template_rows};
+
 pub(crate) use file_picker::ExportDraft;
 pub use file_picker::FilePicker;
 
-use crate::input::{Key, KeyCode, KeyKind, Modifiers, Pointer};
+use crate::input::{Key, KeyCode, KeyKind, Modifiers};
+use crate::selection::{Confirm, ListAction, Outcome, Selection};
 use crate::{
     Format,
     app::LoadedDocument,
-    settings::{MAX_NAME_CHARS, Palettes, Preset, Setting, Settings, Templates, validate_name},
+    settings::{Palettes, Preset, Setting, Settings, Templates, validate_name},
     view::View,
 };
-use rthid_widgets::{Confirm, Hint, ListPicker, Outcome, TextInput};
 use std::path::PathBuf;
 
 /// Character limit of the open dialog's path field.
 pub const PATH_MAX_CHARS: usize = 4096;
+
+/// Printable initial value when opening a field on stored or filesystem text.
+fn initial_text(text: &str, max: usize) -> String {
+    text.chars().filter(|c| !c.is_control()).take(max).collect()
+}
 
 /// Read access to the state needed for a modal decision.
 pub struct Ctx<'a> {
@@ -171,17 +176,17 @@ pub enum Modal {
     OpenFile(Box<FilePicker>),
     /// Palette selection and optional removal confirmation.
     Presets {
-        /// Selection and retained scroll position.
-        list: ListPicker,
+        /// Current list selection.
+        list: Selection,
         /// Pending question and accepted action.
         confirm: Option<(Confirm, OnYes)>,
     },
     /// Saved settings with a name prompt and optional confirmation.
     Templates {
-        /// Selection and retained scroll position.
-        list: ListPicker,
+        /// Current list selection.
+        list: Selection,
         /// Name retained through overwrite confirmation.
-        prompt: Option<TextInput>,
+        prompt: Option<String>,
         /// Pending question and accepted action.
         confirm: Option<(Confirm, OnYes)>,
     },
@@ -199,7 +204,8 @@ impl Modal {
         }
     }
 
-    pub(super) fn rows(&self, ctx: &Ctx<'_>) -> usize {
+    /// Number of list rows available to the current dialog.
+    pub(crate) fn rows(&self, ctx: &Ctx<'_>) -> usize {
         match self {
             Self::Dropdown(dropdown) => dropdown.entries().len(),
             Self::Confirm { .. } => 0,
@@ -212,40 +218,45 @@ impl Modal {
 
     /// Current list selection and whether the open path field is active.
     pub(crate) fn selection(&self, ctx: &Ctx<'_>) -> (Option<usize>, bool) {
-        let rows = self.rows(ctx);
+        (
+            self.list().and_then(|list| list.selected(self.rows(ctx))),
+            matches!(self,Self::OpenFile(picker) if picker.typed),
+        )
+    }
+
+    /// Cursor retained by the current dialog.
+    pub(crate) fn list(&self) -> Option<&Selection> {
         match self {
-            Self::Dropdown(dropdown) => (dropdown.list.selected(rows), false),
-            Self::Confirm { .. } => (None, false),
-            Self::OpenFile(picker) => (picker.list.selected(rows), picker.typed),
-            Self::Presets { list, .. } | Self::Templates { list, .. } => {
-                (list.selected(rows), false)
-            }
-            Self::Editor(editor) => (editor.rows.selected(rows), false),
+            Self::Dropdown(d) => Some(&d.list),
+            Self::OpenFile(p) => Some(&p.list),
+            Self::Editor(e) => Some(&e.rows),
+            Self::Presets { list, .. } | Self::Templates { list, .. } => Some(list),
+            Self::Confirm { .. } => None,
         }
     }
 
     /// Routes list mouse outcomes through the same actions as keyboard input.
-    pub fn handle_mouse(&mut self, mouse: Pointer, ctx: Ctx<'_>) -> Step {
+    pub fn handle_mouse(&mut self, action: Option<ListAction>, ctx: Ctx<'_>) -> Step {
         if let Self::Dropdown(dropdown) = self {
             let len = dropdown.entries().len();
             let before = dropdown.list.selected(len).unwrap();
-            let outcome = dropdown.list.handle_mouse(mouse.for_widget(), len);
+            let outcome = dropdown.list.act(action, len);
             return dropdown.outcome(
                 outcome,
                 before,
-                if mouse.kind == crate::input::PointerKind::ScrollUp {
+                if action == Some(ListAction::Up) {
                     -1
                 } else {
                     1
                 },
-                matches!(mouse.kind, crate::input::PointerKind::Down(_)),
+                matches!(action, Some(ListAction::Click(_))),
                 ctx.settings,
             );
         }
         let rows = self.rows(&ctx);
         let outcome = match self {
             Self::OpenFile(picker) => {
-                let outcome = picker.list.handle_mouse(mouse.for_widget(), rows);
+                let outcome = picker.list.act(action, rows);
                 if matches!(outcome, Outcome::Consumed | Outcome::Submit(_)) {
                     picker.typed = false;
                 }
@@ -254,15 +265,13 @@ impl Modal {
             Self::Presets {
                 list,
                 confirm: None,
-            } => list.handle_mouse(mouse.for_widget(), rows),
+            } => list.act(action, rows),
             Self::Templates {
                 list,
                 prompt: None,
                 confirm: None,
-            } => list.handle_mouse(mouse.for_widget(), rows),
-            Self::Editor(editor) if editor.input.is_none() => {
-                editor.rows.handle_mouse(mouse.for_widget(), rows)
-            }
+            } => list.act(action, rows),
+            Self::Editor(editor) if editor.input.is_none() => editor.rows.act(action, rows),
             _ => return Step::stay(),
         };
         match outcome {
@@ -286,7 +295,7 @@ impl Modal {
         }
         let mut dropdown = Dropdown {
             setting,
-            list: ListPicker::new(0),
+            list: Selection::new(0),
         };
         let row = dropdown
             .entries()
@@ -315,15 +324,12 @@ impl Modal {
 
     fn file_picker(start: PathBuf, generation: u64, export: Option<ExportDraft>) -> Self {
         Self::OpenFile(Box::new(FilePicker {
-            input: TextInput::new(
-                if export.is_some() {
-                    String::new()
-                } else {
-                    start.join("").display().to_string()
-                },
-                PATH_MAX_CHARS,
-            ),
-            list: ListPicker::new(0),
+            input: if export.is_some() {
+                String::new()
+            } else {
+                FilePicker::directory_text(&start)
+            },
+            list: Selection::new(0),
             dir: start,
             entries: Vec::new(),
             sessions: Vec::new(),
@@ -334,7 +340,7 @@ impl Modal {
     }
 
     /// Active text field, excluding prompts behind a confirmation.
-    pub fn text_input_mut(&mut self) -> Option<&mut TextInput> {
+    pub fn text_input_mut(&mut self) -> Option<&mut String> {
         match self {
             Self::OpenFile(picker) => match &mut picker.export {
                 Some(export) if export.editing_dpi => Some(&mut export.dpi),
@@ -350,26 +356,22 @@ impl Modal {
         }
     }
 
-    /// Inserts pasted text into the active field, recognizing dropped paths.
-    pub fn paste(&mut self, text: &str) {
+    /// Replaces the active field with the complete edited value.
+    pub fn set_text(&mut self, text: String) {
         if let Self::OpenFile(picker) = self
             && !picker.export.as_ref().is_some_and(|e| e.editing_dpi)
         {
             picker.typed = true;
-            if let Some(path) = rthid_io::paste::dropped_path(text) {
-                picker.input = TextInput::new(path.to_string_lossy(), PATH_MAX_CHARS);
-                return;
-            }
         }
-        if let Some(input) = self.text_input_mut() {
-            input.insert_str(text);
+        if let Some(value) = self.text_input_mut() {
+            *value = text;
         }
     }
 
     /// Opens on the current preset, or the first preset for detached colors.
     pub fn presets(settings: &Settings, palettes: &Palettes) -> Self {
-        let list = ListPicker::new(palettes.find(settings.palette.name()).unwrap_or(0));
-        list.reset_scroll();
+        let list = Selection::new(palettes.find(settings.palette.name()).unwrap_or(0));
+
         Self::Presets {
             list,
             confirm: None,
@@ -378,8 +380,8 @@ impl Modal {
 
     /// Opens the saved settings list at the first entry.
     pub fn templates() -> Self {
-        let list = ListPicker::new(0);
-        list.reset_scroll();
+        let list = Selection::new(0);
+
         Self::Templates {
             list,
             prompt: None,
@@ -387,121 +389,6 @@ impl Modal {
         }
     }
 
-    /// Key descriptions for the component currently receiving input.
-    pub fn hints(&self, ctx: &Ctx<'_>) -> Vec<Hint> {
-        match self {
-            Self::Dropdown(_) => vec![ListPicker::MOVE, ListPicker::SUBMIT, ListPicker::CANCEL],
-            Self::Confirm { question, .. } => question.hints().to_vec(),
-            Self::OpenFile(picker) => {
-                if let Some(export) = &picker.export {
-                    let mut hints = vec![
-                        Hint::new("Enter", "export"),
-                        ListPicker::CANCEL,
-                        Hint::new("Tab/BackTab", "format"),
-                    ];
-                    if export.format != Format::Svg {
-                        hints.push(Hint::new("F2", "path/DPI"));
-                    }
-                    if !export.editing_dpi && !picker.entries.is_empty() {
-                        hints.push(Hint::new("Up/Down", "select"));
-                    }
-                    return hints;
-                }
-                let listed = !picker.entries.is_empty();
-                [
-                    (picker.typed || listed).then_some(Hint::new("Enter", "open")),
-                    Some(ListPicker::CANCEL),
-                    listed.then_some(Hint::new("Up/Down", "select")),
-                    Some(TextInput::CURSOR),
-                ]
-                .into_iter()
-                .flatten()
-                .collect()
-            }
-            Self::Presets {
-                confirm: Some((question, _)),
-                ..
-            }
-            | Self::Templates {
-                confirm: Some((question, _)),
-                ..
-            } => question.hints().to_vec(),
-            Self::Presets { .. } => vec![
-                Hint {
-                    label: "apply",
-                    ..ListPicker::SUBMIT
-                },
-                ListPicker::CANCEL,
-                ListPicker::MOVE,
-                Hint::new("n", "new"),
-                Hint::new("e", "edit"),
-                Hint::new("x", "delete"),
-            ],
-            Self::Templates {
-                prompt: Some(_), ..
-            } => vec![
-                Hint {
-                    label: "save",
-                    ..TextInput::SUBMIT
-                },
-                Hint {
-                    label: "back",
-                    ..TextInput::CANCEL
-                },
-                TextInput::CURSOR,
-            ],
-            Self::Templates { .. } => {
-                let listed = !ctx.templates.is_empty();
-                [
-                    listed.then_some(Hint {
-                        label: "apply",
-                        ..ListPicker::SUBMIT
-                    }),
-                    Some(ListPicker::CANCEL),
-                    listed.then_some(ListPicker::MOVE),
-                    Some(Hint::new("n", "save current")),
-                    listed.then_some(Hint::new("x", "delete")),
-                ]
-                .into_iter()
-                .flatten()
-                .collect()
-            }
-            Self::Editor(editor) if editor.input.is_some() => vec![
-                Hint {
-                    label: "commit",
-                    ..TextInput::SUBMIT
-                },
-                Hint {
-                    label: "cancel edit",
-                    ..TextInput::CANCEL
-                },
-                TextInput::CURSOR,
-            ],
-            Self::Editor(editor) => [
-                (!editor.on_mode_row()).then_some(Hint::new("Enter/e", "edit")),
-                Some(Hint {
-                    label: "cancel",
-                    ..ListPicker::CANCEL
-                }),
-                editor
-                    .on_mode_row()
-                    .then_some(Hint::new("Left/Right h/l", "mode")),
-                Some(Hint::new("s", "save")),
-                Some(Hint {
-                    label: "row",
-                    ..ListPicker::MOVE
-                }),
-                editor.can_add().then_some(Hint::new("a", "add")),
-                editor.can_remove().then_some(Hint::new("x", "remove")),
-            ]
-            .into_iter()
-            .flatten()
-            .collect(),
-        }
-    }
-
-    // TODO: Route keys to an open text field here for every dialog once more fields exist.
-    // The editor and the template prompt each implement that capture today.
     /// Handles component outcomes without mutating application state.
     pub fn handle_key(&mut self, key: Key, ctx: Ctx<'_>) -> Step {
         // Releases must not change whether the file picker submits its field or list.
@@ -514,7 +401,7 @@ impl Modal {
             back,
         } = self
         {
-            return match question.handle_key(key.for_widget()) {
+            return match question.handle_key(key) {
                 Outcome::Submit(()) => Step::effect(
                     back.take()
                         .map_or(Next::Close, |modal| Next::Replace(*modal)),
@@ -533,7 +420,7 @@ impl Modal {
             Self::Dropdown(dropdown) => {
                 let len = dropdown.entries().len();
                 let before = dropdown.list.selected(len).unwrap();
-                let outcome = dropdown.list.handle_key(key.for_widget(), len);
+                let outcome = dropdown.list.handle_key(key, len);
                 return dropdown.outcome(
                     outcome,
                     before,
@@ -552,7 +439,7 @@ impl Modal {
             Self::Confirm { .. } => unreachable!(),
         };
         if let Some((question, _)) = confirm {
-            match question.handle_key(key.for_widget()) {
+            match question.handle_key(key) {
                 Outcome::Submit(()) => {
                     let (_, action) = confirm.take().unwrap();
                     return match action {
@@ -571,95 +458,93 @@ impl Modal {
             return Step::stay();
         }
         match self {
-            Self::Presets { list, confirm } => {
-                match list.handle_key(key.for_widget(), ctx.palettes.len()) {
-                    Outcome::Cancel => {
-                        return Step::close();
-                    }
-                    Outcome::Submit(i) => {
-                        return Step::effect(
-                            Next::Close,
-                            Effect::Preview(ctx.settings.with_preset(ctx.palettes.get(i).unwrap())),
-                        );
-                    }
-                    Outcome::Ignored => match key.code {
-                        KeyCode::Char('n' | 'e') => {
-                            let draft = if key.code == KeyCode::Char('n') {
-                                Preset {
-                                    name: String::new(),
-                                    colors: ctx.settings.palette.hex().to_vec(),
-                                    mode: None,
-                                    builtin: false,
-                                }
-                            } else {
-                                let Some(preset) = list
-                                    .selected(ctx.palettes.len())
-                                    .and_then(|i| ctx.palettes.get(i))
-                                else {
-                                    return Step::stay();
-                                };
-                                let mut preset = preset.clone();
-                                if preset.builtin {
-                                    preset.name.push_str(" copy");
-                                }
-                                preset.builtin = false;
-                                preset
-                            };
-                            let editor = Editor::new(&ctx, draft);
-                            let preview = editor.preview();
-                            return Step::effect(
-                                Next::Replace(Self::Editor(Box::new(editor))),
-                                Effect::Preview(preview),
-                            );
-                        }
-                        KeyCode::Char('x') => {
+            Self::Presets { list, confirm } => match list.handle_key(key, ctx.palettes.len()) {
+                Outcome::Cancel => {
+                    return Step::close();
+                }
+                Outcome::Submit(i) => {
+                    return Step::effect(
+                        Next::Close,
+                        Effect::Preview(ctx.settings.with_preset(ctx.palettes.get(i).unwrap())),
+                    );
+                }
+                Outcome::Ignored => match key.code {
+                    KeyCode::Char('n' | 'e') => {
+                        let draft = if key.code == KeyCode::Char('n') {
+                            Preset {
+                                name: String::new(),
+                                colors: ctx.settings.palette.hex().to_vec(),
+                                mode: None,
+                                builtin: false,
+                            }
+                        } else {
                             let Some(preset) = list
                                 .selected(ctx.palettes.len())
                                 .and_then(|i| ctx.palettes.get(i))
                             else {
                                 return Step::stay();
                             };
+                            let mut preset = preset.clone();
                             if preset.builtin {
-                                return Step::notice("built-in presets cannot be removed".into());
+                                preset.name.push_str(" copy");
                             }
-                            *confirm = Some((
-                                Confirm::new("Delete preset?").action_label("delete"),
-                                OnYes::RemovePreset(preset.name.clone()),
-                            ));
+                            preset.builtin = false;
+                            preset
+                        };
+                        let editor = Editor::new(&ctx, draft);
+                        let preview = editor.preview();
+                        return Step::effect(
+                            Next::Replace(Self::Editor(Box::new(editor))),
+                            Effect::Preview(preview),
+                        );
+                    }
+                    KeyCode::Char('x') => {
+                        let Some(preset) = list
+                            .selected(ctx.palettes.len())
+                            .and_then(|i| ctx.palettes.get(i))
+                        else {
+                            return Step::stay();
+                        };
+                        if preset.builtin {
+                            return Step::notice("built-in presets cannot be removed".into());
                         }
-                        _ => {}
-                    },
+                        *confirm = Some((
+                            Confirm::new("Delete preset?").action_label("delete"),
+                            OnYes::RemovePreset(preset.name.clone()),
+                        ));
+                    }
                     _ => {}
-                }
-            }
+                },
+                _ => {}
+            },
             Self::Templates {
                 list,
                 prompt,
                 confirm,
             } => {
                 if let Some(input) = prompt {
-                    match input.handle_key(key.for_widget()) {
-                        Outcome::Cancel => *prompt = None,
-                        Outcome::Submit(()) => {
-                            if let Err(error) = validate_name(input.text(), "template") {
+                    match key.code {
+                        KeyCode::Esc => *prompt = None,
+                        KeyCode::Enter => {
+                            if let Err(error) = validate_name(input, "template") {
                                 return Step::notice(error);
                             }
-                            if ctx.templates.find(input.text()).is_some() {
+                            if ctx.templates.find(input).is_some() {
                                 *confirm = Some((
                                     Confirm::new("Overwrite template?").action_label("overwrite"),
-                                    OnYes::OverwriteTemplate(input.text().into()),
+                                    OnYes::OverwriteTemplate(input.clone()),
                                 ));
                             } else {
                                 return Step::effect(
                                     Next::Close,
-                                    Effect::SaveTemplate(input.text().into()),
+                                    Effect::SaveTemplate(input.clone()),
                                 );
                             }
                         }
                         _ => {}
                     }
                 } else {
-                    match list.handle_key(key.for_widget(), ctx.templates.len()) {
+                    match list.handle_key(key, ctx.templates.len()) {
                         Outcome::Cancel => {
                             return Step::close();
                         }
@@ -672,9 +557,7 @@ impl Modal {
                             };
                         }
                         Outcome::Ignored => match key.code {
-                            KeyCode::Char('n') => {
-                                *prompt = Some(TextInput::new("", MAX_NAME_CHARS))
-                            }
+                            KeyCode::Char('n') => *prompt = Some(String::new()),
                             KeyCode::Char('x') => {
                                 let Some(template) = list
                                     .selected(ctx.templates.len())

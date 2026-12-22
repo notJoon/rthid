@@ -1,7 +1,5 @@
 //! Keys, pointer input and pasted text delivered by a frontend.
 
-pub(crate) mod terminal;
-
 /// Input dispatched by the frontend event loop.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Input {

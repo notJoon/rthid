@@ -1,7 +1,8 @@
 //! Keyboard routing, paste handling, key reference overlay, brush controls, and setting edits.
 
 use super::{App, Focus};
-use crate::input::{Key, KeyCode, KeyKind, Modifiers, Pointer};
+use crate::input::{Key, KeyCode, KeyKind, Modifiers};
+use crate::selection::{Confirm, Outcome, Row, Selection};
 use crate::{
     brush::{Brush, BrushRow},
     modal::{Effect, Modal, Next, Step},
@@ -10,7 +11,6 @@ use crate::{
     view::View,
     viewport::{PreviewGeometry, Zoom},
 };
-use rthid_widgets::{Confirm, ListPicker, Outcome, Row};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Open keyboard/mouse reference overlay state. Absent when closed.
@@ -54,7 +54,7 @@ pub(crate) struct BrushState {
     /// Whether left preview drags paint exposure.
     pub(crate) active: bool,
     /// Cursor over the brush sidebar rows.
-    pub(crate) picker: ListPicker,
+    pub(crate) picker: Selection,
 }
 
 impl Default for BrushState {
@@ -62,7 +62,7 @@ impl Default for BrushState {
         Self {
             controls: Brush::default(),
             active: false,
-            picker: ListPicker::new(0),
+            picker: Selection::new(0),
         }
     }
 }
@@ -77,11 +77,7 @@ impl BrushState {
 
     /// Handles brush sidebar navigation and control adjustment keys.
     fn handle_key(&mut self, key: Key) -> bool {
-        if self
-            .picker
-            .handle_key(key.for_widget(), BrushRow::ALL.len())
-            != Outcome::Ignored
-        {
+        if self.picker.handle_key(key, BrushRow::ALL.len()) != Outcome::Ignored {
             return true;
         }
         let Some(row) = self.selected_row() else {
@@ -99,11 +95,6 @@ impl BrushState {
         row.adjust(&mut self.controls, direction);
         true
     }
-
-    pub(super) fn handle_mouse(&mut self, mouse: Pointer) -> Outcome<usize> {
-        self.picker
-            .handle_mouse(mouse.for_widget(), BrushRow::ALL.len())
-    }
 }
 
 /// Preview navigation and view-toggle actions resolved from keys.
@@ -118,14 +109,21 @@ enum PreviewKey {
 }
 
 impl App {
-    /// Inserts pasted text into the active field or requests a dropped image.
-    pub fn handle_paste(&mut self, text: &str) {
+    /// Ends a gesture and clears its notice when a field takes a key.
+    pub(crate) fn finish_text_key(&mut self) {
+        self.pointer
+            .end_active(&mut self.document, &mut self.layers);
+        self.notice = None;
+    }
+
+    /// Ends the gesture or help overlay and opens a dropped image outside dialogs.
+    pub fn finish_paste(&mut self, text: &str) {
         self.pointer
             .end_active(&mut self.document, &mut self.layers);
         self.keys = None;
-        if let Some(modal) = &mut self.modal {
-            modal.paste(text);
-        } else if let Some(path) = rthid_io::paste::dropped_path(text) {
+        if self.modal.is_none()
+            && let Some(path) = rthid_io::paste::dropped_path(text)
+        {
             self.request_open(path, None);
         }
     }
@@ -286,10 +284,7 @@ impl App {
             return;
         }
         if self.focus == Focus::Layers
-            && self
-                .layers
-                .handle_key(key.for_widget(), self.document.layers().len())
-                != Outcome::Ignored
+            && self.layers.handle_key(key, self.document.layers().len()) != Outcome::Ignored
         {
             return;
         }
@@ -353,13 +348,13 @@ impl App {
             key.code,
             KeyCode::Up | KeyCode::Down | KeyCode::Char('k' | 'j')
         ) {
-            return self.panel.handle_key(key.for_widget(), &lens);
+            return self.panel.handle_key(key, &lens);
         }
         // Inactive rows are skipped here, not in Outline. Move this into the widget if another list needs disabled rows.
         let start = self.panel.selected(&lens);
         loop {
             let before = self.panel.selected(&lens);
-            let outcome = self.panel.handle_key(key.for_widget(), &lens);
+            let outcome = self.panel.handle_key(key, &lens);
             let after = self.panel.selected(&lens);
             if after == before {
                 if let Some(row) = start {

@@ -1,6 +1,7 @@
 //! Typed IO completions decoded from `rthid_io::io::Done` and applied to `App`.
 
 use super::{App, Notice, Source, document::SaveCompletion};
+use crate::selection::Confirm;
 use crate::{
     export,
     modal::{Effect, Modal},
@@ -14,7 +15,6 @@ use rthid_io::{
         Updated,
     },
 };
-use rthid_widgets::Confirm;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,

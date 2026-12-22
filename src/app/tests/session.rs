@@ -752,7 +752,7 @@ fn failed_first_save_leftovers_ask_to_overwrite() {
     };
     assert_eq!(question.message(), "Overwrite photo.rthid?");
     assert_eq!(
-        question.lines()[0].to_string(),
+        question.detail.as_deref().unwrap(),
         "Files from an earlier save will be replaced."
     );
 }

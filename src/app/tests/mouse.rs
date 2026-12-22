@@ -6,14 +6,10 @@ fn focus_click_does_not_submit_selected_dither_or_toggle_selected_layer() {
     let layout = standard_layout(100, 40, 0);
     let screen = layout.screen;
     let geometry = app.geometry(layout.preview);
-    render_panel(&app, layout.parameters);
+    render_panels(&mut app, screen);
     let row = app
-        .panel
-        .selected_row(
-            layout.parameters,
-            Some(&ratatui::widgets::Block::bordered()),
-            &GROUP_LENS,
-        )
+        .test_terminal
+        .panel_anchor(&app, layout.parameters)
         .unwrap();
     app.focus = Focus::Brush;
     for kind in [
@@ -30,7 +26,7 @@ fn focus_click_does_not_submit_selected_dither_or_toggle_selected_layer() {
     app.modal = None;
 
     press(&mut app, KeyCode::Char('n'));
-    render_layers(&mut app, screen);
+    render_panels(&mut app, screen);
     let layout = crate::ui::layout(screen, app.document.layers().len());
     let target = app.document.selected();
     assert!(target.is_some());
@@ -73,18 +69,7 @@ fn mouse_click_and_wheel_focus_each_block_and_keep_other_cursors() {
     }
     let layout = standard_layout(100, 40, 12);
     let screen = layout.screen;
-    render_panel(&app, layout.parameters);
-    render_layers(&mut app, screen);
-    app.brush.picker.render(
-        BrushRow::ALL.map(|row| ratatui::text::Line::raw(row.label(app.brush.controls))),
-        rthid_widgets::ListRender {
-            block: Some(ratatui::widgets::Block::bordered()),
-            ..rthid_widgets::ListRender::new(
-                layout.brush,
-                &mut ratatui::buffer::Buffer::empty(layout.brush),
-            )
-        },
-    );
+    render_panels(&mut app, screen);
     let geometry = app.geometry(layout.preview);
     for (area, focus) in [
         (layout.parameters, Focus::Parameters),
@@ -107,9 +92,9 @@ fn mouse_click_and_wheel_focus_each_block_and_keep_other_cursors() {
     for _ in 0..11 {
         press(&mut app, KeyCode::Down);
     }
-    render_layers(&mut app, screen);
-    assert!(app.layers.offset() > 0);
-    let visible = app.layers.offset();
+    render_panels(&mut app, screen);
+    assert!(app.test_terminal.layer_offset() > 0);
+    let visible = app.test_terminal.layer_offset();
     click(
         &mut app,
         layout.layers.x + 3,
@@ -128,7 +113,7 @@ fn second_click_opens_each_parameter_list() {
         select(&mut app, Setting::Brightness);
         let screen = Rect::new(0, 0, 100, 60);
         let layout = crate::ui::layout(screen, 0);
-        render_panel(&app, layout.parameters);
+        render_panels(&mut app, screen);
         let index = Setting::ALL
             .iter()
             .position(|item| *item == setting)
@@ -149,7 +134,7 @@ fn panel_mouse_toggles_headers_and_leaves_seed_and_numeric_rows_unchanged() {
     let mut app = App::empty();
     let screen = Rect::new(0, 0, 80, 40);
     let layout = crate::ui::layout(screen, 0);
-    render_panel(&app, layout.parameters);
+    render_panels(&mut app, screen);
     let geometry = app.geometry(layout.preview);
     assert!(click(
         &mut app,
@@ -163,7 +148,7 @@ fn panel_mouse_toggles_headers_and_leaves_seed_and_numeric_rows_unchanged() {
     let mut app = App::empty();
     app.settings.dither = Dither::Noise;
     app.settings.seed = 7;
-    render_panel(&app, layout.parameters);
+    render_panels(&mut app, screen);
     let geometry = app.geometry(layout.preview);
     let seed_row = layout.parameters.y + 15;
     for _ in 0..2 {
@@ -180,7 +165,7 @@ fn panel_mouse_toggles_headers_and_leaves_seed_and_numeric_rows_unchanged() {
 
     let mut app = App::drag_fixture();
     app.focus = Focus::Preview;
-    render_panel(&app, layout.parameters);
+    render_panels(&mut app, screen);
     let geometry = app.geometry(layout.preview);
     let viewport = (app.view.viewport.x, app.view.viewport.y);
     click(

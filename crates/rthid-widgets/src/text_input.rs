@@ -11,6 +11,24 @@ use ratatui::{
 
 use crate::{Hint, Outcome, outcome::is_release};
 
+/// Cursor movements and edits accepted by a single line field.
+pub enum Edit {
+    /// Insert a printable character at the cursor.
+    Insert(char),
+    /// Remove the previous character.
+    Backspace,
+    /// Remove the next character.
+    Delete,
+    /// Move one character toward the start.
+    Left,
+    /// Move one character toward the end.
+    Right,
+    /// Move to the start.
+    Home,
+    /// Move to the end.
+    End,
+}
+
 /// Single line text field with a cursor and a length limit.
 ///
 /// The limit and the cursor count Unicode scalar values (`char`), not bytes,
@@ -166,39 +184,55 @@ impl TextInput {
         if is_release(&key) {
             return Outcome::Consumed;
         }
-        match key.code {
+        let edit = match key.code {
             KeyCode::Char(c)
                 if !c.is_control()
                     && !key
                         .modifiers
                         .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
             {
-                if self.text.chars().count() < self.max {
+                Edit::Insert(c)
+            }
+            KeyCode::Backspace => Edit::Backspace,
+            KeyCode::Delete => Edit::Delete,
+            KeyCode::Left => Edit::Left,
+            KeyCode::Right => Edit::Right,
+            KeyCode::Home => Edit::Home,
+            KeyCode::End => Edit::End,
+            KeyCode::Enter => return Outcome::Submit(()),
+            KeyCode::Esc => return Outcome::Cancel,
+            _ => return Outcome::Ignored,
+        };
+        self.edit(edit);
+        Outcome::Consumed
+    }
+
+    /// Applies a cursor or text change from a frontend binding.
+    pub fn edit(&mut self, edit: Edit) {
+        match edit {
+            Edit::Insert(c) => {
+                if !c.is_control() && self.text.chars().count() < self.max {
                     self.text.insert(self.byte_cursor(), c);
                     self.cursor += 1;
                 }
             }
-            KeyCode::Backspace => {
+            Edit::Backspace => {
                 if self.cursor > 0 {
                     self.cursor -= 1;
                     self.text.remove(self.byte_cursor());
                 }
             }
-            KeyCode::Delete => {
+            Edit::Delete => {
                 let byte = self.byte_cursor();
                 if byte < self.text.len() {
                     self.text.remove(byte);
                 }
             }
-            KeyCode::Left => self.cursor = self.cursor.saturating_sub(1),
-            KeyCode::Right => self.cursor = (self.cursor + 1).min(self.text.chars().count()),
-            KeyCode::Home => self.cursor = 0,
-            KeyCode::End => self.cursor = self.text.chars().count(),
-            KeyCode::Enter => return Outcome::Submit(()),
-            KeyCode::Esc => return Outcome::Cancel,
-            _ => return Outcome::Ignored,
+            Edit::Left => self.cursor = self.cursor.saturating_sub(1),
+            Edit::Right => self.cursor = (self.cursor + 1).min(self.text.chars().count()),
+            Edit::Home => self.cursor = 0,
+            Edit::End => self.cursor = self.text.chars().count(),
         }
-        Outcome::Consumed
     }
 
     /// Draws `prefix` unstyled followed by the text in `style` on the first

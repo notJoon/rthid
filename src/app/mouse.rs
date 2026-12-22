@@ -2,6 +2,7 @@
 
 use super::{App, Focus};
 use crate::input::{Pointer, PointerButton, PointerKind};
+use crate::selection::{ListAction, Outcome, Selection};
 use crate::{
     brush::Stroke,
     document::{Document, ExposureMap},
@@ -9,7 +10,6 @@ use crate::{
     settings::{GROUP_LENS, Setting},
     viewport::PreviewGeometry,
 };
-use rthid_widgets::{ListPicker, Outcome};
 
 /// Part of the editor under the pointer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,7 +150,7 @@ impl PointerState {
     }
 
     /// Ends a layer reorder and invalidates list hit-testing if any row moved.
-    pub(super) fn end_layer_drag(&mut self, layers: &mut ListPicker) -> bool {
+    pub(super) fn end_layer_drag(&mut self, layers: &mut Selection) -> bool {
         if !self.take_layer().is_some_and(|drag| drag.moved) {
             return false;
         }
@@ -167,7 +167,7 @@ impl PointerState {
     }
 
     /// Ends any active stroke or layer reorder before unrelated input changes context.
-    pub(super) fn end_active(&mut self, document: &mut Document, layers: &mut ListPicker) -> bool {
+    pub(super) fn end_active(&mut self, document: &mut Document, layers: &mut Selection) -> bool {
         self.end_stroke(document);
         self.end_layer_drag(layers)
     }
@@ -248,6 +248,7 @@ impl App {
         mouse: Pointer,
         geometry: &PreviewGeometry,
         region: Option<Region>,
+        action: Option<ListAction>,
     ) -> bool {
         let mut ended = false;
         if mouse.kind != PointerKind::Drag(PointerButton::Left) {
@@ -264,7 +265,12 @@ impl App {
                 .end_active(&mut self.document, &mut self.layers);
             if moved && mouse.kind != PointerKind::Up(PointerButton::Left) {
                 // A lost release: handle this event too, and redraw for the reorder.
-                self.handle_mouse(mouse, geometry, region);
+                let action = if region.and_then(Region::panel_focus) == Some(Focus::Layers) {
+                    None
+                } else {
+                    action
+                };
+                self.handle_mouse(mouse, geometry, region, action);
                 return true;
             }
             ended |= moved;
@@ -282,7 +288,7 @@ impl App {
             self.pointer.clear_preview();
             let ctx = self.modal_ctx();
             let before = modal.selection(&ctx);
-            let step = modal.handle_mouse(mouse, ctx);
+            let step = modal.handle_mouse(action, ctx);
             let changed = before != modal.selection(&self.modal_ctx())
                 || step.effect.is_some()
                 || !matches!(step.next, Next::Stay);
@@ -312,9 +318,14 @@ impl App {
             self.pointer.set_stroke(stroke);
             return painted;
         }
-        let position = (mouse.column, mouse.row).into();
         let len = self.document.layers().len();
-        let hit = self.layers.row_at(position, len);
+        let hit = match (region, action) {
+            (
+                Some(Region::Layers | Region::LayerVisibility),
+                Some(ListAction::Click(row) | ListAction::Drag(row)),
+            ) => Some(row),
+            _ => None,
+        };
         if let Some(mut drag) = active_drag {
             if let Some(to) = hit.and_then(|row| self.layer_index(row))
                 && to != drag.index
@@ -344,11 +355,14 @@ impl App {
                 self.focus = focus;
             }
             let outcome = match focus {
-                Focus::Parameters => self.panel.handle_mouse(mouse.for_widget(), &GROUP_LENS),
-                Focus::Brush => self.brush.handle_mouse(mouse),
+                Focus::Parameters => self.panel.act(action, &GROUP_LENS),
+                Focus::Brush => self
+                    .brush
+                    .picker
+                    .act(action, crate::brush::BrushRow::ALL.len()),
                 Focus::Layers => {
                     let before = self.layers.selected(len);
-                    let outcome = self.layers.handle_mouse(mouse.for_widget(), len);
+                    let outcome = self.layers.act(action, len);
                     if outcome != Outcome::Ignored
                         && self.source_path().is_some()
                         && mouse.kind == PointerKind::Down(PointerButton::Left)

@@ -1,6 +1,7 @@
 //! Companion and interactive export state, destination protection, and submission.
 
 use super::{App, Outbox};
+use crate::selection::Confirm;
 use crate::{
     Format,
     document::Document,
@@ -13,7 +14,6 @@ use crate::{
 use image::RgbaImage;
 use rthid_dither::{dither::PaletteColor, mass::MassOptions};
 use rthid_io::io::{IoError, Job};
-use rthid_widgets::Confirm;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,

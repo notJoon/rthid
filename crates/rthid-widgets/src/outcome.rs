@@ -45,7 +45,7 @@ pub(crate) fn is_release(key: &KeyEvent) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Confirm, ListPicker, TextInput};
+    use crate::TextInput;
     use ratatui::crossterm::event::{KeyCode, KeyEventState, KeyModifiers};
 
     #[test]
@@ -58,21 +58,11 @@ mod tests {
                 KeyEventState::NONE,
             )
         };
-        assert_eq!(
-            Confirm::new("?").handle_key(release(KeyCode::Char('d'))),
-            Outcome::Consumed
-        );
         let mut input = TextInput::new("", 8);
         assert_eq!(
             input.handle_key(release(KeyCode::Char('a'))),
             Outcome::Consumed
         );
         assert_eq!(input.text(), "");
-        let mut picker = ListPicker::new(0);
-        assert_eq!(
-            picker.handle_key(release(KeyCode::Down), 3),
-            Outcome::Consumed
-        );
-        assert_eq!(picker.selected(3), Some(0));
     }
 }

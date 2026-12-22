@@ -159,11 +159,16 @@ fn open_dialog_requests_listing_and_retains_failed_open() {
         let Some(Modal::OpenFile(picker)) = &app.modal else {
             panic!("open dialog expected")
         };
-        assert_eq!(picker.input.text(), "/tmp/My Photo.png");
+        assert_eq!(picker.input.as_str(), "/tmp/My Photo.png");
         assert!(picker.typed);
         app.handle_paste(" suffix");
         assert_eq!(
-            app.modal.as_mut().unwrap().text_input_mut().unwrap().text(),
+            app.modal
+                .as_mut()
+                .unwrap()
+                .text_input_mut()
+                .unwrap()
+                .as_str(),
             "/tmp/My Photo.png suffix"
         );
         for path in ["/typed.png", "relative.png"] {

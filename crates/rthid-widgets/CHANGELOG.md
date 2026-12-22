@@ -7,16 +7,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
-- Replace `picker.render(items, block, highlight, area, buf)` with
-  `picker.render(items, ListRender { block, highlight, area, buf })`.
-  Use the same target for `Outline::render` and `Outline::render_iter`.
-  Replace the unreleased `OutlineRender` with `ListRender`.
-  For default styling use `ListRender::new(area, buf)`.
-- Replace `picker.index_at(position, block, area, len)` with
-  `picker.row_at_in(position, area, block, len)`.
-- Replace `confirm.yes_label(label)` with `confirm.action_label(label)`.
-- `TextInput::insert_str` now returns the number of Unicode scalar values
-  inserted. Callers can use a trailing semicolon to discard the count.
+- Replace `ListPicker` with `ListView`. Supply selection to `render` and
+  resolve terminal hits with `row_at` or `contains`. The caller handles list
+  keys and clicks.
+- Replace `Outline` and `Row` with `render_outline`. Supply collapse flags
+  and the cursor in visible row order. Check `ListView::matches_groups` before
+  interpreting a hit if group sizes can change.
+- Use `ListRender` for the destination, style, and optional block of both
+  flat and grouped lists.
+- Supply the affirmative action label and optional detail to `Confirm::body`.
+  Confirmation state and key decisions belong to the caller.
+- `TextInput::insert_str` returns the number of characters inserted.
+  `TextInput::edit` accepts cursor and editing operations directly.
 
 ### Changed
 
@@ -25,8 +27,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- `ListPicker::reset_scroll` ignores mouse input until the next draw.
-- Lazy outline rows can query the previous draw with `row_at` during rendering.
+- Resetting scroll discards hits until the next draw.
+- Lazy outline rows can query the previous draw during rendering.
 
 ## [0.3.0] - 2026-11-29
 

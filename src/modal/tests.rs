@@ -1,23 +1,15 @@
 use super::*;
 use crate::input::Modifiers;
+use crate::selection::ListAction;
 use crate::{
     settings::{Dither, MAX_COLORS, Template},
     test_support::key,
 };
-use ratatui::{layout::Rect, text::Line};
 use rthid_dither::dither::Mode;
 use rthid_io::dir::Entry;
 
-fn mouse(kind: crate::input::PointerKind, area: Rect, row: u16) -> Pointer {
-    Pointer {
-        kind,
-        column: area.x,
-        row: area.y + row,
-        modifiers: Modifiers::NONE,
-    }
-}
-
 struct Harness {
+    fields: std::cell::RefCell<crate::ui::Fields>,
     palettes: Palettes,
     templates: Templates,
     settings: Settings,
@@ -26,6 +18,7 @@ struct Harness {
 impl Default for Harness {
     fn default() -> Self {
         Self {
+            fields: Default::default(),
             palettes: Palettes::builtin(),
             templates: Templates::default(),
             settings: Settings::default(),
@@ -44,14 +37,17 @@ impl Harness {
     }
 
     fn press(&self, modal: &mut Modal, code: KeyCode) -> Step {
-        modal.handle_key(key(code), self.ctx())
+        if self.fields.borrow_mut().key(modal, key(code)) {
+            return Step::stay();
+        }
+        let step = modal.handle_key(key(code), self.ctx());
+        self.fields.borrow_mut().sync(Some(modal));
+        step
     }
 }
 
 #[test]
 fn dropdown_skips_headers_and_mouse_never_selects_them() {
-    use crate::input::{PointerButton, PointerKind};
-    use ratatui::buffer::Buffer;
     let harness = Harness::default();
     let settings = &harness.settings;
     let context = || harness.ctx();
@@ -78,20 +74,7 @@ fn dropdown_skips_headers_and_mouse_never_selects_them() {
         modal.handle_key(key(KeyCode::Char('k')), context());
         assert_eq!(selected(&modal), expected);
     }
-    let area = Rect::new(0, 0, 25, 12);
-    let Modal::Dropdown(dropdown) = &modal else {
-        unreachable!()
-    };
-    dropdown.list.render(
-        dropdown.entries().into_iter().map(|(_, line)| line),
-        rthid_widgets::ListRender::new(area, &mut Buffer::empty(area)),
-    );
-    let click = |row| Pointer {
-        kind: PointerKind::Down(PointerButton::Left),
-        column: 2,
-        row,
-        modifiers: Modifiers::NONE,
-    };
+    let click = |row| Some(ListAction::Click(row));
     assert!(modal.handle_mouse(click(6), context()).effect.is_none());
     assert_eq!(selected(&modal), 0);
     assert!(modal.handle_mouse(click(7), context()).effect.is_none());
@@ -100,20 +83,15 @@ fn dropdown_skips_headers_and_mouse_never_selects_them() {
         modal.handle_mouse(click(7), context()).effect,
         Some(Effect::Choose(Setting::Dither, 5))
     ));
-    let outside = modal.handle_mouse(click(20), context());
+    let outside = modal.handle_mouse(None, context());
     assert!(outside.effect.is_none() && matches!(outside.next, Next::Stay));
-    let wheel = Pointer {
-        kind: PointerKind::ScrollUp,
-        ..click(7)
-    };
+    let wheel = Some(ListAction::Up);
     assert!(modal.handle_mouse(wheel, context()).effect.is_none());
     assert_eq!(selected(&modal), 4);
 }
 
 #[test]
 fn dropdown_confirming_current_value_closes_without_effect() {
-    use crate::input::{PointerButton, PointerKind};
-    use ratatui::buffer::Buffer;
     let harness = Harness::default();
     let settings = &harness.settings;
     let context = || harness.ctx();
@@ -127,19 +105,7 @@ fn dropdown_confirming_current_value_closes_without_effect() {
         };
         let entries = dropdown.entries();
         let selected = dropdown.list.selected(entries.len()).unwrap();
-        let area = Rect::new(0, 0, 25, 16);
-        dropdown.list.render(
-            entries.into_iter().map(|(_, line)| line),
-            rthid_widgets::ListRender::new(area, &mut Buffer::empty(area)),
-        );
-        let step = modal.handle_mouse(
-            mouse(
-                PointerKind::Down(PointerButton::Left),
-                area,
-                selected as u16,
-            ),
-            context(),
-        );
+        let step = modal.handle_mouse(Some(ListAction::Click(selected)), context());
         assert!(matches!(step.next, Next::Close));
         assert!(step.effect.is_none());
     }
@@ -147,7 +113,6 @@ fn dropdown_confirming_current_value_closes_without_effect() {
 
 #[test]
 fn session_directories_open_on_enter_and_click() {
-    use crate::input::{PointerButton, PointerKind};
     let temp = tempfile::tempdir().unwrap();
     let session = temp.path().join("photo.rthid");
     std::fs::create_dir(&session).unwrap();
@@ -172,25 +137,7 @@ fn session_directories_open_on_enter_and_click() {
     assert!(
         matches!(step.effect, Some(Effect::Open(path, _)) if path == std::path::Path::new("photo.rthid"))
     );
-    let area = modal
-        .layout(
-            Rect::new(0, 0, 80, 24),
-            Rect::new(0, 0, 100, 30),
-            &context(),
-        )
-        .list
-        .unwrap();
-    let Modal::OpenFile(picker) = &modal else {
-        unreachable!()
-    };
-    picker.list.render(
-        [Line::raw("photo.rthid [session]")],
-        rthid_widgets::ListRender::new(area, &mut ratatui::buffer::Buffer::empty(area)),
-    );
-    let step = modal.handle_mouse(
-        mouse(PointerKind::Down(PointerButton::Left), area, 0),
-        context(),
-    );
+    let step = modal.handle_mouse(Some(ListAction::Click(0)), context());
     assert!(
         matches!(step.effect, Some(Effect::Open(path, _)) if path == std::path::Path::new("photo.rthid"))
     );
@@ -198,7 +145,6 @@ fn session_directories_open_on_enter_and_click() {
 
 #[test]
 fn open_mouse_selects_submits_and_scrolls() {
-    use crate::input::{PointerButton, PointerKind};
     let harness = Harness::default();
     let context = || harness.ctx();
     let mut modal = Modal::open_file("/images".into(), 1);
@@ -221,20 +167,7 @@ fn open_mouse_selects_submits_and_scrolls() {
         ],
     );
     picker.typed = true;
-    let layout = modal.layout(
-        Rect::new(0, 0, 80, 24),
-        Rect::new(0, 0, 100, 30),
-        &context(),
-    );
-    let area = layout.list.unwrap();
-    let Modal::OpenFile(picker) = &modal else {
-        unreachable!()
-    };
-    picker.list.render(
-        picker.entries.iter().map(|entry| Line::raw(&entry.name)),
-        rthid_widgets::ListRender::new(area, &mut ratatui::buffer::Buffer::empty(area)),
-    );
-    let click = |row| mouse(PointerKind::Down(PointerButton::Left), area, row);
+    let click = |row| Some(ListAction::Click(row));
     assert!(modal.handle_mouse(click(1), context()).effect.is_none());
     assert!(
         matches!(&modal, Modal::OpenFile(p) if p.list.selected(p.entries.len()) == Some(1) && !p.typed)
@@ -243,38 +176,24 @@ fn open_mouse_selects_submits_and_scrolls() {
     assert!(
         matches!(step.effect, Some(Effect::Open(path, dir)) if path == std::path::Path::new("photo.png") && dir == std::path::Path::new("/images"))
     );
-    modal.handle_mouse(mouse(PointerKind::ScrollUp, area, 0), context());
+    modal.handle_mouse(Some(ListAction::Up), context());
     assert!(matches!(&modal, Modal::OpenFile(p) if p.list.selected(p.entries.len()) == Some(0)));
     assert!(
         matches!(modal.handle_mouse(click(0), context()).effect, Some(Effect::ListDir(path)) if path == std::path::Path::new("/images/album"))
     );
-    modal.handle_mouse(mouse(PointerKind::ScrollDown, area, 0), context());
+    modal.handle_mouse(Some(ListAction::Down), context());
     assert!(matches!(&modal, Modal::OpenFile(p) if p.list.selected(p.entries.len()) == Some(1)));
-    let outside = mouse(PointerKind::Down(PointerButton::Left), layout.dialog, 0);
+    let outside = None;
     assert!(modal.handle_mouse(outside, context()).effect.is_none());
 }
 
 #[test]
 fn preset_mouse_click_again_applies_selection() {
-    use crate::input::{PointerButton, PointerKind};
     let harness = Harness::default();
     let (palettes, settings) = (&harness.palettes, &harness.settings);
     let context = || harness.ctx();
     let mut modal = Modal::presets(settings, palettes);
-    let layout = modal.layout(
-        Rect::new(0, 0, 80, 24),
-        Rect::new(0, 0, 100, 30),
-        &context(),
-    );
-    let area = layout.list.unwrap();
-    let Modal::Presets { list, .. } = &modal else {
-        unreachable!()
-    };
-    list.render(
-        (0..palettes.len()).map(|_| Line::default()),
-        rthid_widgets::ListRender::new(area, &mut ratatui::buffer::Buffer::empty(area)),
-    );
-    let click = mouse(PointerKind::Down(PointerButton::Left), area, 1);
+    let click = Some(ListAction::Click(1));
     assert!(modal.handle_mouse(click, context()).effect.is_none());
     let step = modal.handle_mouse(click, context());
     assert!(matches!(step.next, Next::Close));
@@ -336,7 +255,7 @@ fn open_file_ignores_key_releases() {
         unreachable!()
     };
     assert_eq!(picker.list.selected(picker.entries.len()), Some(1));
-    assert_eq!(picker.input.text(), "/images/");
+    assert_eq!(picker.input.as_str(), "/images/");
     let mut release = key(KeyCode::Char('a'));
     release.kind = KeyKind::Release;
     modal.handle_key(release, harness.ctx());
@@ -357,12 +276,12 @@ fn open_file_routes_selected_directories_and_files() {
         matches!(step.effect, Some(Effect::Open(path, dir)) if path == std::path::Path::new("photo.png") && dir == std::path::Path::new("/images"))
     );
     modal.handle_key(key(KeyCode::Up), harness.ctx());
-    modal.handle_key(key(KeyCode::Char('j')), harness.ctx());
+    harness.press(&mut modal, KeyCode::Char('j'));
     let Modal::OpenFile(picker) = &modal else {
         unreachable!()
     };
     assert_eq!(picker.list.selected(picker.entries.len()), Some(1));
-    assert_eq!(picker.input.text(), "/images/j");
+    assert_eq!(picker.input.as_str(), "/images/j");
 }
 
 #[test]
@@ -371,7 +290,7 @@ fn open_file_routes_typed_text_then_returns_to_selection() {
     let Modal::OpenFile(picker) = &mut modal else {
         unreachable!()
     };
-    picker.input = TextInput::new("~/raw path.png", PATH_MAX_CHARS);
+    picker.input = "~/raw path.png".into();
     picker.typed = true;
     let mut release = key(KeyCode::Down);
     release.kind = KeyKind::Release;
@@ -406,7 +325,7 @@ fn open_file_handles_parent_only_and_empty_listings() {
     assert_eq!(picker.list.selected(picker.entries.len()), Some(0));
     picker.set_listing(PathBuf::from("/empty"), vec![]);
     assert_eq!(picker.list.selected(picker.entries.len()), None);
-    assert_eq!(picker.list.offset(), 0);
+    assert_eq!(picker.list.index(), 0);
     assert!(!picker.typed);
     let step = modal.handle_key(key(KeyCode::Enter), harness.ctx());
     assert!(matches!(step.next, Next::Stay));
@@ -486,7 +405,7 @@ fn editor_rejects_invalid_input_previews_colors_and_restores_snapshot() {
         harness.ctx(),
     );
     assert!(
-        matches!(&modal, Modal::Editor(e) if e.rows.selected(e.draft.colors.len() + 2) == Some(1) && e.draft.colors.len() == 2 && e.input.as_ref().is_some_and(|i| i.text() == "#123456"))
+        matches!(&modal, Modal::Editor(e) if e.rows.selected(e.draft.colors.len() + 2) == Some(1) && e.draft.colors.len() == 2 && e.input.as_ref().is_some_and(|i| i.as_str() == "#123456"))
     );
     let step = harness.press(&mut modal, KeyCode::Enter);
     assert!(matches!(step.effect, Some(Effect::Preview(s)) if s.palette.hex()[0] == "#123456"));
@@ -588,11 +507,11 @@ fn template_overwrite_cancel_retains_text_cursor_and_list_selection() {
     ));
     harness.press(&mut modal, KeyCode::Esc);
     assert!(
-        matches!(&modal, Modal::Templates { list, prompt: Some(input), confirm: None } if input.text() == "Zine" && list.selected(harness.templates.len()) == Some(1))
+        matches!(&modal, Modal::Templates { list, prompt: Some(input), confirm: None } if input.as_str() == "Zine" && list.selected(harness.templates.len()) == Some(1))
     );
     harness.press(&mut modal, KeyCode::Char('!'));
     assert!(
-        matches!(&modal, Modal::Templates { prompt: Some(input), .. } if input.text() == "Zi!ne")
+        matches!(&modal, Modal::Templates { prompt: Some(input), .. } if input.as_str() == "Zi!ne")
     );
     harness.press(&mut modal, KeyCode::Backspace);
     harness.press(&mut modal, KeyCode::Enter);
@@ -611,4 +530,35 @@ fn template_overwrite_cancel_retains_text_cursor_and_list_selection() {
         .effect,
         Some(Effect::RemoveTemplate(name)) if name == "Zine"
     ));
+}
+
+#[test]
+fn export_fields_keep_independent_cursors_when_focus_changes() {
+    let harness = Harness::default();
+    let mut modal = Modal::export_file(
+        "/images".into(),
+        1,
+        "test.png".into(),
+        harness.settings.card,
+    );
+    for code in [
+        KeyCode::Char('a'),
+        KeyCode::Char('b'),
+        KeyCode::Left,
+        KeyCode::F(2),
+        KeyCode::Char('3'),
+        KeyCode::Char('0'),
+        KeyCode::Home,
+        KeyCode::F(2),
+        KeyCode::Char('x'),
+        KeyCode::F(2),
+        KeyCode::Char('1'),
+    ] {
+        harness.press(&mut modal, code);
+    }
+    let Modal::OpenFile(picker) = modal else {
+        unreachable!()
+    };
+    assert_eq!(picker.input, "axb");
+    assert_eq!(picker.export.unwrap().dpi, "130");
 }

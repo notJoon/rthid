@@ -300,7 +300,7 @@ fn late_listing_preserves_editor_draft_and_restore_state() {
     let Some(Modal::Editor(editor)) = &app.modal else {
         panic!("editor expected")
     };
-    assert_eq!(editor.input.as_ref().unwrap().text(), "draft");
+    assert_eq!(editor.input.as_ref().unwrap().as_str(), "draft");
     assert!(app.notice().is_none());
     press(&mut app, KeyCode::Esc);
     press(&mut app, KeyCode::Esc);

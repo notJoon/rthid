@@ -360,17 +360,17 @@ fn saved_keeps_palette_selection_by_name_and_reports_warnings() {
     let settings = app.settings.clone();
     app.apply(Effect::SaveTemplate("Zine".into())).unwrap();
     let mut preset_confirm = Modal::Presets {
-        list: rthid_widgets::ListPicker::new(0),
+        list: crate::selection::Selection::new(0),
         confirm: Some((
-            rthid_widgets::Confirm::new("Delete preset?").action_label("delete"),
+            crate::selection::Confirm::new("Delete preset?").action_label("delete"),
             crate::modal::OnYes::RemovePreset("Selected".into()),
         )),
     };
     let mut template_confirm = Modal::Templates {
-        list: rthid_widgets::ListPicker::new(0),
+        list: crate::selection::Selection::new(0),
         prompt: None,
         confirm: Some((
-            rthid_widgets::Confirm::new("Delete template?").action_label("delete"),
+            crate::selection::Confirm::new("Delete template?").action_label("delete"),
             crate::modal::OnYes::RemoveTemplate("Zine".into()),
         )),
     };

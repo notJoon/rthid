@@ -2,16 +2,25 @@
 //! and status line.
 //!
 //! Drawing borrows App immutably. Renderer retains preview caches and terminal
-//! graphics while each picker retains its own scroll offset.
+//! graphics along with list scroll positions and text cursors.
 
+mod fields;
+mod lists;
+mod modal;
+pub(crate) mod terminal;
+use crate::selection::{Row, Selection};
 use crate::{
     brush::BrushRow,
     cells,
-    modal::{Modal, editor_prefix, editor_rows, preset_rows, swatch_span, template_rows},
+    modal::Modal,
     print,
     view::{Pixels, View},
     viewport,
 };
+pub(crate) use fields::Fields;
+use lists::Lists;
+use modal::{confirm_lines, modal_hints, modal_layout};
+use modal::{dropdown_rows, editor_prefix, editor_rows, preset_rows, swatch_span, template_rows};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout as Split, Margin, Position, Rect};
@@ -19,7 +28,7 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 use rthid_graphics::Graphics;
-use rthid_widgets::{Dialog, Hint, KeyHelp, ListPicker, ListRender, Row, TextInput, hint_line};
+use rthid_widgets::{Dialog, Hint, KeyHelp, ListRender, ListView, TextInput, hint_line};
 
 use crate::{
     app::{App, Focus, Region},
@@ -31,7 +40,7 @@ type KeySection = (&'static str, &'static [Hint]);
 const PARAMETERS_KEYS: KeySection = (
     "Parameters",
     &[
-        ListPicker::MOVE,
+        ListView::MOVE,
         Hint::new("Left/Right h/l", "change/fold"),
         Hint::new("Enter", "list/seed/toggle"),
         Hint::new("d", "reset"),
@@ -40,7 +49,7 @@ const PARAMETERS_KEYS: KeySection = (
 const BRUSH_KEYS: KeySection = (
     "Brush",
     &[
-        ListPicker::MOVE,
+        ListView::MOVE,
         Hint::new("Left/Right h/l", "change"),
         Hint::new("d", "reset"),
     ],
@@ -66,7 +75,7 @@ const EXIT_PREVIEW: Hint = Hint::new("Esc", "parameters");
 const LAYERS_KEYS: KeySection = (
     "Layers",
     &[
-        ListPicker::MOVE,
+        ListView::MOVE,
         TARGET_LAYER,
         SHOW_LAYER,
         DELETE_LAYER,
@@ -171,7 +180,7 @@ const KEY_HELP_LEFT: &[KeySection] = &[
             NEW_LAYER,
             UNDO_PAINT_KEYS,
             REDO_PAINT_KEYS,
-            ListPicker::MOVE,
+            ListView::MOVE,
             TARGET_LAYER,
             SHOW_LAYER,
             DELETE_LAYER,
@@ -200,11 +209,7 @@ const KEY_HELP_RIGHT: &[KeySection] = &[
     ),
     (
         "Mouse: dialogs",
-        &[
-            ListPicker::CLICK,
-            ListPicker::CLICK_AGAIN,
-            ListPicker::WHEEL,
-        ],
+        &[ListView::CLICK, ListView::CLICK_AGAIN, ListView::WHEEL],
     ),
 ];
 
@@ -301,7 +306,7 @@ fn main_hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hint> {
         return hints;
     }
     if let Some(modal) = &app.modal {
-        return modal.hints(&app.modal_ctx());
+        return modal_hints(modal, &app.modal_ctx());
     }
     let mut result = focus_hints(app, geometry);
     result.extend(generic_main_hints(app, geometry));
@@ -334,11 +339,11 @@ fn focus_hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hint> {
     let mut result = if app.focus == Focus::Layers && app.document.layers().len() <= 1 {
         Vec::new()
     } else {
-        vec![ListPicker::MOVE]
+        vec![ListView::MOVE]
     };
     match app.focus {
         Focus::Parameters => match app.panel.selected(&GROUP_LENS) {
-            Some(Row::Header(_)) => result.extend_from_slice(app.panel.hints(&GROUP_LENS)),
+            Some(Row::Header(_)) => result.extend_from_slice(header_hints(&app.panel, &GROUP_LENS)),
             Some(Row::Item(i)) => {
                 let setting = Setting::ALL[i];
                 if setting.is_active(&app.settings) {
@@ -368,6 +373,16 @@ fn focus_hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hint> {
         _ => {}
     }
     result
+}
+
+fn header_hints(outline: &crate::selection::Outline, lens: &[usize]) -> &'static [Hint] {
+    match outline.selected(lens) {
+        Some(Row::Header(group)) if outline.is_collapsed(group) => {
+            &[ListView::EXPAND, ListView::TOGGLE]
+        }
+        Some(Row::Header(_)) => &[ListView::COLLAPSE, ListView::TOGGLE],
+        _ => &[],
+    }
 }
 
 fn generic_main_hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hint> {
@@ -486,11 +501,24 @@ pub fn layout(screen: impl Into<Rect>, layer_count: usize) -> Layout {
 /// stays borrowed immutably. Holds terminal graphics and RGB overview caches.
 #[derive(Default)]
 pub struct Renderer {
+    lists: Lists,
+    fields: Fields,
     graphics: Option<Graphics>,
     overviews: cells::OverviewCaches,
 }
 
 impl Renderer {
+    /// Drawn parameter row for terminal interaction tests.
+    #[cfg(test)]
+    pub(crate) fn panel_anchor(&self, app: &App, area: Rect) -> Option<Rect> {
+        self.lists.panel_anchor(app, area)
+    }
+    /// First visible layer in terminal interaction tests.
+    #[cfg(test)]
+    pub(crate) fn layer_offset(&self) -> usize {
+        self.lists.layers.view.offset()
+    }
+
     /// Pass None to draw every view with cell glyphs.
     pub fn new(graphics: Option<Graphics>) -> Self {
         Self {
@@ -617,7 +645,7 @@ impl Layout {
         } else if self.brush.contains(position) {
             Some(Region::Brush)
         } else if self.layers.contains(position) {
-            // The visibility mark follows the panel border and ListPicker's two column prefix.
+            // The visibility mark follows the panel border and ListView's two column prefix.
             Some(if position.x - self.layers.x == 3 {
                 Region::LayerVisibility
             } else {
@@ -701,13 +729,15 @@ pub fn draw(frame: &mut Frame, app: &App, layout: &Layout, renderer: &mut Render
         } else {
             Line::raw(title)
         };
-        (title, items)
+        (title, items, app.panel.is_collapsed(group))
     });
     let block = Block::bordered()
         .title("Parameters")
         .border_style(focus_style(app.focus == Focus::Parameters));
     let highlight = Style::default().fg(Color::Black).bg(Color::Cyan);
-    app.panel.render_iter(
+    rthid_widgets::render_outline(
+        renderer.lists.panel.prepare(&app.panel.picker),
+        app.panel.picker.index(),
         groups,
         ListRender {
             block: Some(block),
@@ -716,16 +746,24 @@ pub fn draw(frame: &mut Frame, app: &App, layout: &Layout, renderer: &mut Render
             buf: frame.buffer_mut(),
         },
     );
-    for (picker, (title, rows), area, focus) in [
+    for (cache, picker, (title, rows), area, focus) in [
         (
+            &renderer.lists.brush,
             &app.brush.picker,
             brush_group(app),
             layout.brush,
             Focus::Brush,
         ),
-        (&app.layers, layer_group(app), layout.layers, Focus::Layers),
+        (
+            &renderer.lists.layers,
+            &app.layers,
+            layer_group(app),
+            layout.layers,
+            Focus::Layers,
+        ),
     ] {
-        picker.render(
+        cache.prepare(picker).render(
+            picker.index(),
             rows,
             ListRender {
                 block: Some(
@@ -754,7 +792,8 @@ pub fn draw(frame: &mut Frame, app: &App, layout: &Layout, renderer: &mut Render
     if app.keys.is_some() {
         draw_key_help(frame, app, layout);
     } else if app.modal.is_some() {
-        draw_modal(frame, app, layout);
+        renderer.fields.sync(app.modal.as_ref());
+        draw_modal(frame, app, layout, renderer);
     }
 }
 
@@ -804,17 +843,46 @@ fn key_help_area(app: &App, layout: &Layout) -> Rect {
     )
 }
 
-/// Dispatches a terminal key with the input scroll limit for the current preview.
-pub(crate) fn handle_key(
-    app: &mut App,
-    key: crate::input::Key,
-    geometry: &viewport::PreviewGeometry,
-) {
-    let max = app
-        .keys
-        .as_ref()
-        .map_or(0, |_| key_help_scroll_max(app, geometry.area.height));
-    app.handle_key_with_limit(key, geometry, max);
+impl Renderer {
+    /// Dispatches a cell hit using the last displayed list positions.
+    pub(crate) fn pointer(
+        &self,
+        app: &mut App,
+        mouse: crate::input::Pointer,
+        geometry: &viewport::PreviewGeometry,
+        layout: &Layout,
+    ) -> bool {
+        self.lists.pointer(app, mouse, geometry, layout)
+    }
+
+    /// Applies a paste to the current editor before handling a dropped image.
+    pub(crate) fn paste(&mut self, app: &mut App, text: &str) {
+        if let Some(modal) = &mut app.modal {
+            self.fields.paste(modal, text);
+        }
+        app.finish_paste(text);
+    }
+    /// Dispatches a key to the active field and its enclosing dialog.
+    pub(crate) fn handle_key(
+        &mut self,
+        app: &mut App,
+        key: crate::input::Key,
+        geometry: &viewport::PreviewGeometry,
+    ) {
+        if app.keys.is_none()
+            && let Some(modal) = &mut app.modal
+            && self.fields.key(modal, key)
+        {
+            app.finish_text_key();
+            return;
+        }
+        let max = app
+            .keys
+            .as_ref()
+            .map_or(0, |_| key_help_scroll_max(app, geometry.area.height));
+        app.handle_key_with_limit(key, geometry, max);
+        self.fields.sync(app.modal.as_ref());
+    }
 }
 
 /// Maximum key reference offset for the available content height.
@@ -863,7 +931,7 @@ fn draw_key_help(frame: &mut Frame, app: &App, layout: &Layout) {
 struct ModalContent<'a> {
     title: &'a str,
     rows: Vec<Line<'static>>,
-    picker: Option<&'a ListPicker>,
+    picker: Option<&'a Selection>,
 }
 
 struct Editing<'a> {
@@ -873,20 +941,23 @@ struct Editing<'a> {
     swatch: Option<[u8; 3]>,
 }
 
-fn draw_modal(frame: &mut Frame, app: &App, screen_layout: &Layout) {
+fn draw_modal(frame: &mut Frame, app: &App, screen_layout: &Layout, renderer: &mut Renderer) {
     let modal = app.modal.as_ref().unwrap();
     let anchor = if matches!(modal, Modal::Dropdown(_)) {
-        app.panel
-            .selected_row(
-                screen_layout.parameters,
-                Some(&Block::bordered()),
-                &GROUP_LENS,
-            )
+        renderer
+            .lists
+            .panel_anchor(app, screen_layout.parameters)
             .unwrap_or(screen_layout.parameters)
     } else {
         screen_layout.preview
     };
-    let layout = modal.layout(anchor, screen_layout.screen, &app.modal_ctx());
+    let layout = modal_layout(
+        modal,
+        anchor,
+        screen_layout.screen,
+        &app.modal_ctx(),
+        &renderer.lists.modal.view,
+    );
     let mut editing = None;
     let ModalContent {
         title,
@@ -895,11 +966,7 @@ fn draw_modal(frame: &mut Frame, app: &App, screen_layout: &Layout) {
     } = match modal {
         Modal::Dropdown(dropdown) => ModalContent {
             title: dropdown.setting.list_title().unwrap(),
-            rows: dropdown
-                .entries()
-                .into_iter()
-                .map(|(_, line)| line)
-                .collect(),
+            rows: dropdown_rows(dropdown),
             picker: Some(&dropdown.list),
         },
         Modal::Confirm { question, .. }
@@ -912,7 +979,7 @@ fn draw_modal(frame: &mut Frame, app: &App, screen_layout: &Layout) {
             ..
         } => ModalContent {
             title: question.message(),
-            rows: question.lines(),
+            rows: confirm_lines(question),
             picker: None,
         },
         Modal::OpenFile(picker) => {
@@ -946,8 +1013,9 @@ fn draw_modal(frame: &mut Frame, app: &App, screen_layout: &Layout) {
             let field = layout.field.unwrap();
             let entries = layout.list.unwrap();
             let mut cursor = if picker.export.is_none() || picker.typed {
-                picker
-                    .input
+                renderer
+                    .fields
+                    .primary()
                     .render("", Style::default(), field, frame.buffer_mut())
             } else {
                 None
@@ -970,13 +1038,15 @@ fn draw_modal(frame: &mut Frame, app: &App, screen_layout: &Layout) {
                     frame.render_widget(Paragraph::new(label), options);
                 } else {
                     let prefix = format!("{label}   DPI: ");
-                    let dpi_cursor =
-                        export
-                            .dpi
-                            .render(&prefix, Style::default(), options, frame.buffer_mut());
+                    let dpi_cursor = renderer.fields.dpi().render(
+                        &prefix,
+                        Style::default(),
+                        options,
+                        frame.buffer_mut(),
+                    );
                     if export.editing_dpi {
                         cursor = dpi_cursor;
-                    } else if export.dpi.text().is_empty() {
+                    } else if export.dpi.is_empty() {
                         frame.render_widget(Paragraph::new(format!("{prefix}preview")), options);
                     }
                 }
@@ -984,7 +1054,8 @@ fn draw_modal(frame: &mut Frame, app: &App, screen_layout: &Layout) {
             if let Some(cursor) = cursor {
                 frame.set_cursor_position(cursor);
             }
-            picker.list.render(
+            renderer.lists.modal.prepare(&picker.list).render(
+                picker.list.index(),
                 rows,
                 ListRender {
                     highlight: Style::default().bg(Color::DarkGray),
@@ -1008,14 +1079,14 @@ fn draw_modal(frame: &mut Frame, app: &App, screen_layout: &Layout) {
                 });
             if let Some(input) = prompt {
                 editing = Some(Editing {
-                    input,
+                    input: renderer.fields.primary(),
                     prefix: "Name: ".to_owned(),
                     invalid: false,
                     swatch: None,
                 });
                 ModalContent {
                     title,
-                    rows: vec![Line::raw(format!("Name: {}", input.text()))],
+                    rows: vec![Line::raw(format!("Name: {input}"))],
                     picker: None,
                 }
             } else {
@@ -1038,11 +1109,11 @@ fn draw_modal(frame: &mut Frame, app: &App, screen_layout: &Layout) {
             }
         }
         Modal::Editor(editor) => {
-            if let Some(input) = &editor.input
+            if editor.input.is_some()
                 && let Some(row) = editor.selected_row()
             {
                 editing = Some(Editing {
-                    input,
+                    input: renderer.fields.primary(),
                     prefix: editor_prefix(row),
                     invalid: editor.invalid_hex(),
                     swatch: editor.swatch_rgb(row),
@@ -1062,7 +1133,8 @@ fn draw_modal(frame: &mut Frame, app: &App, screen_layout: &Layout) {
     dialog.render(layout.dialog, frame.buffer_mut());
     let highlight = Style::default().bg(Color::DarkGray);
     if let Some(picker) = picker {
-        picker.render(
+        renderer.lists.modal.prepare(picker).render(
+            picker.index(),
             rows,
             ListRender {
                 highlight,
@@ -1078,13 +1150,14 @@ fn draw_modal(frame: &mut Frame, app: &App, screen_layout: &Layout) {
         invalid,
         swatch,
     }) = editing
-        && let Some(text_area) = modal
-            .layout(
-                screen_layout.preview,
-                screen_layout.screen,
-                &app.modal_ctx(),
-            )
-            .field
+        && let Some(text_area) = modal_layout(
+            modal,
+            screen_layout.preview,
+            screen_layout.screen,
+            &app.modal_ctx(),
+            &renderer.lists.modal.view,
+        )
+        .field
     {
         frame.render_widget(Paragraph::new("").style(highlight), text_area);
         let style = highlight.fg(if invalid { Color::Red } else { Color::Reset });
@@ -1395,13 +1468,20 @@ mod tests {
             let screen = layout(Rect::new(0, 0, 100, 45), 0);
             let text = draw_text(&mut terminal, &app, &mut renderer);
             assert!(text.contains("Enter: list"));
-            let anchor = app
-                .panel
-                .selected_row(screen.parameters, Some(&Block::bordered()), &GROUP_LENS)
+            let anchor = renderer
+                .lists
+                .panel_anchor(&app, screen.parameters)
                 .unwrap();
             app.handle_key(key(KeyCode::Enter), &app.geometry(screen.preview));
             let modal = app.modal.as_ref().unwrap();
-            let popup = modal.layout(anchor, screen.screen, &app.modal_ctx()).dialog;
+            let popup = modal_layout(
+                modal,
+                anchor,
+                screen.screen,
+                &app.modal_ctx(),
+                &renderer.lists.modal.view,
+            )
+            .dialog;
             assert_eq!(popup.y, anchor.bottom());
             let text = draw_text(&mut terminal, &app, &mut renderer);
             let buffer = terminal.backend().buffer();
@@ -1463,12 +1543,14 @@ mod tests {
         app.document.add_layer(app.document.next_layer_name());
         app.handle_key(key(KeyCode::Char('q')), &geometry);
         draw_text(&mut terminal, &app, &mut renderer);
-        let area = app
-            .modal
-            .as_ref()
-            .unwrap()
-            .layout(screen.preview, screen.screen, &app.modal_ctx())
-            .dialog;
+        let area = modal_layout(
+            app.modal.as_ref().unwrap(),
+            screen.preview,
+            screen.screen,
+            &app.modal_ctx(),
+            &renderer.lists.modal.view,
+        )
+        .dialog;
         let inner = Block::bordered().inner(area);
         let buffer = terminal.backend().buffer();
         let body: String = inner
@@ -1482,7 +1564,7 @@ mod tests {
         assert!(body.contains("y  discard changes"));
         assert!(body.contains("Esc / any other key"));
         assert_eq!(
-            app.modal.as_ref().unwrap().hints(&app.modal_ctx())[0],
+            modal_hints(app.modal.as_ref().unwrap(), &app.modal_ctx())[0],
             Hint::new("y", "discard changes")
         );
     }
@@ -1525,7 +1607,7 @@ mod tests {
         }
         app.layers.select(11);
         draw_text(&mut terminal, &app, &mut renderer);
-        assert!(app.layers.offset() > 0);
+        assert!(renderer.lists.layers.view.offset() > 0);
         let buffer = terminal.backend().buffer();
         let rows: Vec<String> = Block::bordered()
             .inner(regions.layers)
@@ -1696,7 +1778,7 @@ mod tests {
             let app = hint_fixture(state);
             let screen = test_layout(100, 40, app.document.layers().len());
             assert_eq!(
-                hints(&app, &app.geometry(screen.preview)).contains(&ListPicker::MOVE),
+                hints(&app, &app.geometry(screen.preview)).contains(&ListView::MOVE),
                 shown,
                 "{state:?}"
             );
@@ -1781,7 +1863,7 @@ mod tests {
 
     fn hint_fixture(state: HintState) -> App {
         use crate::modal::{Editor, OnYes};
-        use rthid_widgets::Confirm;
+        use crate::selection::Confirm;
 
         let mut app = match state {
             HintState::EmptyPanel | HintState::EmptyPreview | HintState::OpenFile => App::empty(),
@@ -1867,9 +1949,7 @@ mod tests {
             HintState::Header | HintState::CollapsedHeader => {
                 app.panel.select(Row::Header(1), &GROUP_LENS);
                 if matches!(state, HintState::CollapsedHeader) {
-                    let _ = app
-                        .panel
-                        .handle_key(key(KeyCode::Enter).for_widget(), &GROUP_LENS);
+                    let _ = app.panel.handle_key(key(KeyCode::Enter), &GROUP_LENS);
                 }
             }
             HintState::DiffusionSkip => {
@@ -1892,10 +1972,7 @@ mod tests {
                 );
                 if let Some(Modal::OpenFile(picker)) = &mut app.modal {
                     picker.list.select(1);
-                    picker.input = TextInput::new(
-                        "/images/abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz.png",
-                        4096,
-                    );
+                    picker.input = "/images/abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz.png".into();
                 }
             }
             HintState::Presets => {
@@ -1906,7 +1983,7 @@ mod tests {
             }
             HintState::PresetsConfirm => {
                 app.modal = Some(Modal::Presets {
-                    list: ListPicker::new(2),
+                    list: Selection::new(2),
                     confirm: Some((
                         Confirm::new("Delete preset?").action_label("delete"),
                         OnYes::RemovePreset("Warm".into()),
@@ -1917,23 +1994,23 @@ mod tests {
             HintState::Templates => {
                 add_templates(&mut app);
                 app.modal = Some(Modal::Templates {
-                    list: ListPicker::new(1),
+                    list: Selection::new(1),
                     prompt: None,
                     confirm: None,
                 });
             }
             HintState::TemplatesPrompt => {
                 app.modal = Some(Modal::Templates {
-                    list: ListPicker::new(0),
-                    prompt: Some(TextInput::new("abcdefghijklmnopqrstuvwxyzabcdef", 32)),
+                    list: Selection::new(0),
+                    prompt: Some("abcdefghijklmnopqrstuvwxyzabcdef".into()),
                     confirm: None,
                 });
             }
             HintState::TemplatesConfirm => {
                 add_templates(&mut app);
                 app.modal = Some(Modal::Templates {
-                    list: ListPicker::new(1),
-                    prompt: Some(TextInput::new("Two", 32)),
+                    list: Selection::new(1),
+                    prompt: Some("Two".into()),
                     confirm: Some((
                         Confirm::new("Overwrite template?").action_label("overwrite"),
                         OnYes::OverwriteTemplate("Two".into()),
@@ -1956,7 +2033,7 @@ mod tests {
                     _ => 2,
                 });
                 if matches!(state, HintState::EditorInput) {
-                    editor.input = Some(TextInput::new("abcdefghijklmnopqrstuvwxyzabcdef", 32));
+                    editor.input = Some("abcdefghijklmnopqrstuvwxyzabcdef".into());
                 }
                 app.modal = Some(Modal::Editor(Box::new(editor)));
             }
@@ -2052,21 +2129,21 @@ mod tests {
         }
         if matches!(key.code, KeyCode::Right | KeyCode::End)
             && let Some(modal) = &mut app.modal
-            && let Some(input) = modal.text_input_mut()
+            && modal.text_input_mut().is_some()
         {
-            let _ = input.handle_key(
+            renderer.fields.key(
+                modal,
                 crate::test_support::key(if key.code == KeyCode::Right {
                     KeyCode::Left
                 } else {
                     KeyCode::Home
-                })
-                .for_widget(),
+                }),
             );
         }
         app.record_saved();
         let before = draw_snapshot(&mut app, &mut terminal, &mut renderer);
         let geometry = app.geometry(screen.preview);
-        app.handle_key(key, &geometry);
+        renderer.handle_key(&mut app, key, &geometry);
         app.record_saved();
         before != draw_snapshot(&mut app, &mut terminal, &mut renderer)
     }
@@ -2299,7 +2376,7 @@ mod tests {
         }
         let after = draw_text(&mut terminal, &app, &mut renderer);
         assert!(after.contains("Mouse: dialogs"));
-        assert!(after.contains(ListPicker::WHEEL.label));
+        assert!(after.contains(ListView::WHEEL.label));
         assert!(after.contains("↑ more"));
         assert!(!after.contains("↓ more"));
         assert!(!main_hints(&app, &geometry).contains(&Hint::new("Down/j", "scroll down")));
@@ -2448,13 +2525,18 @@ mod tests {
             .unwrap()
             .text_input_mut()
             .unwrap()
-            .text()
+            .as_str()
             .to_owned();
         let geometry = app.geometry(screen.preview);
         app.handle_key(key(KeyCode::Char('?')), &geometry);
         assert!(app.keys.is_none());
         assert_eq!(
-            app.modal.as_mut().unwrap().text_input_mut().unwrap().text(),
+            app.modal
+                .as_mut()
+                .unwrap()
+                .text_input_mut()
+                .unwrap()
+                .as_str(),
             format!("{before}?")
         );
     }
@@ -2770,7 +2852,6 @@ mod tests {
     #[test]
     fn editor_modal_draws_swatches_errors_cursor_and_tiny_layouts() {
         use crate::{modal::Editor, settings::Preset};
-        use rthid_widgets::{ListPicker, TextInput};
         let mut renderer = Renderer::default();
         let mut app = App::builtin(RgbaImage::new(12, 12), None);
         let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
@@ -2794,8 +2875,8 @@ mod tests {
                 .any(|cell| cell.symbol() == "█" && cell.fg == Color::Rgb(0, 0, 0))
         );
         if let Some(Modal::Editor(editor)) = &mut app.modal {
-            editor.rows = ListPicker::new(1);
-            editor.input = Some(TextInput::new("oops", 7));
+            editor.rows = Selection::new(1);
+            editor.input = Some("oops".into());
         }
         draw_text(&mut terminal, &app, &mut renderer);
         assert!(
@@ -2807,13 +2888,15 @@ mod tests {
                 .any(|cell| cell.symbol() == "o" && cell.fg == Color::Red)
         );
         let layout = layout(terminal.size().unwrap(), 0);
-        let inner = app
-            .modal
-            .as_ref()
-            .unwrap()
-            .layout(layout.preview, layout.screen, &app.modal_ctx())
-            .list
-            .unwrap();
+        let inner = modal_layout(
+            app.modal.as_ref().unwrap(),
+            layout.preview,
+            layout.screen,
+            &app.modal_ctx(),
+            &renderer.lists.modal.view,
+        )
+        .list
+        .unwrap();
         assert_eq!(
             terminal.get_cursor_position().unwrap(),
             (inner.x + 2 + 3 + 4, inner.y + 1).into()
@@ -2826,15 +2909,14 @@ mod tests {
 
     #[test]
     fn template_modal_draws_prompt_rows_and_cursor() {
-        use crate::settings::{MAX_NAME_CHARS, Settings};
-        use rthid_widgets::{ListPicker, TextInput};
+        use crate::settings::Settings;
         let mut renderer = Renderer::default();
         let mut app = App::builtin(RgbaImage::new(12, 12), None);
         let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
         let layout = layout(terminal.size().unwrap(), 0);
         app.modal = Some(Modal::Templates {
-            list: ListPicker::new(0),
-            prompt: Some(TextInput::new("Z", MAX_NAME_CHARS)),
+            list: Selection::new(0),
+            prompt: Some("Z".into()),
             confirm: None,
         });
         assert!(draw_text(&mut terminal, &app, &mut renderer).contains("Name: Z"));
@@ -2873,13 +2955,16 @@ mod tests {
         app.library.templates.upsert(template).unwrap();
         assert!(
             usize::from(
-                app.modal
-                    .as_ref()
-                    .unwrap()
-                    .layout(layout.preview, layout.screen, &app.modal_ctx())
-                    .list
-                    .unwrap()
-                    .width
+                modal_layout(
+                    app.modal.as_ref().unwrap(),
+                    layout.preview,
+                    layout.screen,
+                    &app.modal_ctx(),
+                    &renderer.lists.modal.view
+                )
+                .list
+                .unwrap()
+                .width
             ) >= Line::raw("A template with a long name | A palette with a long name | tone")
                 .width()
         );
@@ -2900,7 +2985,7 @@ mod tests {
             },
         );
         editor.rows.select(8);
-        editor.input = Some(TextInput::new("oops", 7));
+        editor.input = Some("oops".into());
         app.modal = Some(Modal::Editor(Box::new(editor)));
         let mut renderer = Renderer::new(None);
         for height in [24, 7, 24] {
@@ -2908,10 +2993,15 @@ mod tests {
             draw_text(&mut terminal, &app, &mut renderer);
             let modal = app.modal.as_ref().unwrap();
             let screen = layout(terminal.size().unwrap(), app.document.layers().len());
-            let field = modal
-                .layout(screen.preview, screen.screen, &app.modal_ctx())
-                .field
-                .unwrap();
+            let field = modal_layout(
+                modal,
+                screen.preview,
+                screen.screen,
+                &app.modal_ctx(),
+                &renderer.lists.modal.view,
+            )
+            .field
+            .unwrap();
             assert_eq!(terminal.get_cursor_position().unwrap().y, field.y);
             assert!(
                 terminal
@@ -3240,9 +3330,7 @@ mod tests {
         app.settings.tone.brightness = 0.1;
         app.settings.tone.contrast = 0.1;
         app.panel.select(Row::Header(2), &GROUP_LENS);
-        let _ = app
-            .panel
-            .handle_key(key(KeyCode::Enter).for_widget(), &GROUP_LENS);
+        let _ = app.panel.handle_key(key(KeyCode::Enter), &GROUP_LENS);
         app.panel.select(Row::Item(0), &GROUP_LENS);
         let mut terminal = Terminal::new(TestBackend::new(80, 32)).unwrap();
         let text = draw_text(&mut terminal, &app, &mut renderer);
@@ -3252,26 +3340,65 @@ mod tests {
     }
 
     #[test]
+    fn modal_clicks_resolve_against_the_displayed_list() {
+        let mut app = App::empty();
+        app.modal = Some(Modal::presets(&app.settings, &app.library.palettes));
+        let mut renderer = Renderer::default();
+        let screen = test_layout(80, 24, 0);
+        let geometry = app.geometry(screen.preview);
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        draw_text(&mut terminal, &app, &mut renderer);
+        let area = modal_layout(
+            app.modal.as_ref().unwrap(),
+            screen.preview,
+            screen.screen,
+            &app.modal_ctx(),
+            &renderer.lists.modal.view,
+        )
+        .list
+        .unwrap();
+        let click = crate::input::Pointer {
+            kind: PointerKind::Down(PointerButton::Left),
+            column: area.x,
+            row: area.y + 1,
+            modifiers: Modifiers::NONE,
+        };
+        assert!(renderer.pointer(&mut app, click, &geometry, &screen));
+        assert_eq!(
+            app.modal.as_ref().unwrap().selection(&app.modal_ctx()).0,
+            Some(1)
+        );
+        assert!(renderer.pointer(&mut app, click, &geometry, &screen));
+        assert!(app.modal.is_none());
+        app.modal = Some(Modal::presets(&app.settings, &app.library.palettes));
+        assert!(!renderer.pointer(&mut app, click, &geometry, &screen));
+        assert!(app.modal.is_some());
+    }
+
+    #[test]
     fn collapsed_group_header_click_expands_after_draw() {
         let mut renderer = Renderer::default();
         let mut app = App::empty();
         for group in [1, 0] {
             app.panel.select(Row::Header(group), &GROUP_LENS);
-            let _ = app
-                .panel
-                .handle_key(key(KeyCode::Enter).for_widget(), &GROUP_LENS);
+            let _ = app.panel.handle_key(key(KeyCode::Enter), &GROUP_LENS);
             assert!(app.panel.is_collapsed(group));
         }
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         draw_text(&mut terminal, &app, &mut renderer);
         let screen: Rect = terminal.size().unwrap().into();
         let layout = layout(screen, 0);
-        app.mouse_at(
-            PointerKind::Down(PointerButton::Left),
-            layout.parameters.x + 2,
-            layout.parameters.y + 1,
-            &app.geometry(layout.preview),
-            layout.screen,
+        let geometry = app.geometry(layout.preview);
+        renderer.pointer(
+            &mut app,
+            crate::input::Pointer {
+                kind: PointerKind::Down(PointerButton::Left),
+                column: layout.parameters.x + 2,
+                row: layout.parameters.y + 1,
+                modifiers: Modifiers::NONE,
+            },
+            &geometry,
+            &layout,
         );
         assert!(!app.panel.is_collapsed(0));
     }
@@ -3294,11 +3421,11 @@ mod tests {
             }],
         );
         let mut modal = app.modal.take().unwrap();
-        modal.paste("stale.png");
+        Fields::default().paste(&mut modal, "stale.png");
         for code in [KeyCode::Down, KeyCode::F(2)] {
             modal.handle_key(key(code), app.modal_ctx());
         }
-        modal.paste("300");
+        Fields::default().paste(&mut modal, "300");
         let step = modal.handle_key(key(KeyCode::Enter), app.modal_ctx());
         assert!(
             matches!(step.effect, Some(crate::modal::Effect::Export { path, dpi: Some(300), .. })
@@ -3337,10 +3464,7 @@ mod tests {
                 .draw(|frame| draw(frame, &app, &layout, &mut renderer))
                 .unwrap();
             if width == 60 {
-                let Some(Modal::OpenFile(picker)) = &app.modal else {
-                    unreachable!()
-                };
-                assert!(picker.list.offset() > 0);
+                assert!(renderer.lists.modal.view.offset() > 0);
                 let cursor = terminal.get_cursor_position().unwrap();
                 let buffer = terminal.backend().buffer();
                 let text: String = buffer.content().iter().map(|cell| cell.symbol()).collect();

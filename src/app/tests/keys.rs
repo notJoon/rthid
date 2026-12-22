@@ -114,7 +114,12 @@ fn paste_edits_active_fields_or_requests_an_image() {
     }
     app.handle_paste("My\n Pa\tlette猫\u{1b}");
     assert_eq!(
-        app.modal.as_mut().unwrap().text_input_mut().unwrap().text(),
+        app.modal
+            .as_mut()
+            .unwrap()
+            .text_input_mut()
+            .unwrap()
+            .as_str(),
         "My Palette猫"
     );
     assert!(jobs(&mut app).is_empty());
@@ -126,7 +131,12 @@ fn paste_edits_active_fields_or_requests_an_image() {
     press(&mut app, KeyCode::Char('n'));
     app.handle_paste("Template");
     assert_eq!(
-        app.modal.as_mut().unwrap().text_input_mut().unwrap().text(),
+        app.modal
+            .as_mut()
+            .unwrap()
+            .text_input_mut()
+            .unwrap()
+            .as_str(),
         "Template"
     );
     app.modal = None;
@@ -149,12 +159,12 @@ fn paste_edits_active_fields_or_requests_an_image() {
         panic!("open dialog expected")
     };
     assert!(picker.typed);
-    assert_eq!(picker.input.text().chars().count(), PATH_MAX_CHARS);
+    assert_eq!(picker.input.as_str().chars().count(), PATH_MAX_CHARS);
     app.handle_paste(&format!("/{}.png", "a".repeat(5000)));
     let Some(Modal::OpenFile(picker)) = &app.modal else {
         panic!("open dialog expected")
     };
-    assert_eq!(picker.input.text().chars().count(), PATH_MAX_CHARS);
+    assert_eq!(picker.input.as_str().chars().count(), PATH_MAX_CHARS);
 }
 
 #[test]

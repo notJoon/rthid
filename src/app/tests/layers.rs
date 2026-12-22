@@ -283,7 +283,7 @@ fn layer_click_after_document_change_without_redraw_ignores_stale_layout() {
         let layout = standard_layout(100, 40, app.document.layers().len());
         let screen = layout.screen;
         let geometry = app.geometry(layout.preview);
-        render_layers(&mut app, screen);
+        render_panels(&mut app, screen);
         let mut top = layout.layers.y + 1;
         let mark_x = layout.layers.x + 3;
         if case == "add" {
@@ -298,7 +298,7 @@ fn layer_click_after_document_change_without_redraw_ignores_stale_layout() {
         if case == "add" {
             assert!(app.document.layers().iter().all(|layer| layer.visible));
         }
-        render_layers(&mut app, screen);
+        render_panels(&mut app, screen);
         if case == "add" {
             top = crate::ui::layout(screen, app.document.layers().len())
                 .layers
@@ -320,7 +320,7 @@ fn layer_mouse_selects_marks_and_drag_does_not_undo() {
     let layout = standard_layout(100, 40, app.document.layers().len());
     let screen = layout.screen;
     let geometry = app.geometry(layout.preview);
-    render_layers(&mut app, screen);
+    render_panels(&mut app, screen);
     let top = layout.layers.y + 1;
     let x = layout.layers.x + 5;
     let click = PointerKind::Down(PointerButton::Left);
@@ -401,7 +401,7 @@ fn layer_drag_back_to_start_keeps_visibility() {
     let layout = standard_layout(100, 40, app.document.layers().len());
     let screen = layout.screen;
     let geometry = app.geometry(layout.preview);
-    render_layers(&mut app, screen);
+    render_panels(&mut app, screen);
     let top = layout.layers.y + 1;
     let x = layout.layers.x + 5;
     click(&mut app, x, top, &geometry, screen);

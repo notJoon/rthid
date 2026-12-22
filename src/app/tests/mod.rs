@@ -37,7 +37,16 @@ mod viewport;
 impl App {
     /// Sends a key with the scroll limit used by the terminal.
     pub(crate) fn handle_key(&mut self, key: Key, geometry: &PreviewGeometry) {
-        crate::ui::handle_key(self, key, geometry);
+        let mut terminal = std::mem::take(&mut self.test_terminal);
+        terminal.handle_key(self, key, geometry);
+        self.test_terminal = terminal;
+    }
+
+    /// Pastes through the terminal field at its current cursor.
+    pub(crate) fn handle_paste(&mut self, text: &str) {
+        let mut terminal = std::mem::take(&mut self.test_terminal);
+        terminal.paste(self, text);
+        self.test_terminal = terminal;
     }
 
     /// Sends a mouse event at a cell using the supplied preview geometry.
@@ -50,8 +59,10 @@ impl App {
         screen: Rect,
     ) -> bool {
         let layout = crate::ui::layout(screen, self.document.layers().len());
-        let region = layout.region_at((column, row).into(), geometry);
-        self.handle_mouse(mouse_event(kind, column, row), geometry, region)
+        let terminal = std::mem::take(&mut self.test_terminal);
+        let changed = terminal.pointer(self, mouse_event(kind, column, row), geometry, &layout);
+        self.test_terminal = terminal;
+        changed
     }
 }
 
@@ -122,31 +133,19 @@ fn test_layout() -> Layout {
     crate::ui::layout(Rect::new(0, 0, 41, 9), 0)
 }
 
-fn render_panel(app: &App, area: Rect) {
-    let groups = crate::settings::GROUPS.map(|(title, len)| {
-        (
-            ratatui::text::Line::raw(title),
-            vec![ratatui::text::Line::default(); len],
-        )
-    });
-    app.panel.render(
-        groups,
-        rthid_widgets::ListRender {
-            block: Some(ratatui::widgets::Block::bordered()),
-            ..rthid_widgets::ListRender::new(area, &mut ratatui::buffer::Buffer::empty(area))
-        },
-    );
-}
-
-fn render_layers(app: &mut App, screen: Rect) {
-    let area = crate::ui::layout(screen, app.document.layers().len()).layers;
-    app.layers.render(
-        vec![ratatui::text::Line::raw("layer"); app.document.layers().len()],
-        rthid_widgets::ListRender {
-            block: Some(ratatui::widgets::Block::bordered()),
-            ..rthid_widgets::ListRender::new(area, &mut ratatui::buffer::Buffer::empty(area))
-        },
-    );
+fn render_panels(app: &mut App, screen: Rect) {
+    let layout = crate::ui::layout(screen, app.document.layers().len());
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(
+        screen.width,
+        screen.height,
+    ))
+    .unwrap();
+    let mut renderer = std::mem::take(&mut app.test_terminal);
+    app.sync(layout.preview);
+    terminal
+        .draw(|frame| crate::ui::draw(frame, app, &layout, &mut renderer))
+        .unwrap();
+    app.test_terminal = renderer;
 }
 
 fn versions(app: &App) -> (u64, u64) {

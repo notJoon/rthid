@@ -19,6 +19,7 @@ pub(crate) use complete::LoadedDocument;
 pub(crate) use input::KeyOverlay;
 pub(crate) use mouse::Region;
 
+use crate::selection::{Confirm, Outline, Row, Selection};
 use crate::{
     brush::BrushRow,
     document::Document,
@@ -40,7 +41,6 @@ use rthid_io::{
     dir::Entry,
     io::{Done, Job},
 };
-use rthid_widgets::{Confirm, ListPicker, Outline, Row};
 use std::{
     path::{Path, PathBuf},
     time::Instant,
@@ -122,6 +122,8 @@ impl Notice {
 
 /// All interactive state: document, persistence, exports, preview viewport, and UI state.
 pub struct App {
+    #[cfg(test)]
+    test_terminal: crate::ui::Renderer,
     source: Option<LoadedSource>,
     sessions: SessionTracker,
     exports: Exports,
@@ -151,7 +153,7 @@ pub struct App {
     /// Collapsible parameter groups and their cursor.
     pub(crate) panel: Outline,
     /// Document layer list selection.
-    pub(crate) layers: ListPicker,
+    pub(crate) layers: Selection,
     /// Whether the event loop should exit.
     pub quit: bool,
 }
@@ -160,6 +162,8 @@ impl App {
     /// Starts the editor with the validated companion destinations.
     pub fn with_exports(export: Option<Export>, mass_svg: Option<PathBuf>, loaded: Loaded) -> Self {
         Self {
+            #[cfg(test)]
+            test_terminal: Default::default(),
             source: None,
             sessions: SessionTracker::default(),
             exports: Exports::new(export, mass_svg),
@@ -177,7 +181,7 @@ impl App {
             keys: None,
             settings: Settings::default(),
             panel: Outline::new(&GROUP_LENS),
-            layers: ListPicker::new(0),
+            layers: Selection::new(0),
             quit: false,
         }
     }

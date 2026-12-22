@@ -533,9 +533,9 @@ fn export_picker_cycles_formats_validates_dpi_and_uses_the_directory() {
     );
     modal.handle_key(key(KeyCode::Tab), app.modal_ctx());
     modal.handle_key(key(KeyCode::F(2)), app.modal_ctx());
-    modal.paste("4801");
+    crate::ui::Fields::default().paste(&mut modal, "4801");
     assert!(matches!(submit(&mut modal), Some(Effect::Notice(_))));
-    modal.handle_key(key(KeyCode::Backspace), app.modal_ctx());
+    crate::ui::Fields::default().key(&mut modal, key(KeyCode::Backspace));
     assert!(
         matches!(submit(&mut modal), Some(Effect::Export {path, format: Format::Zip, dpi: Some(480)}) if path == dir.path().join("scan-business-portrait-480dpi.zip"))
     );
@@ -545,7 +545,7 @@ fn export_picker_cycles_formats_validates_dpi_and_uses_the_directory() {
     );
     modal.handle_key(key(KeyCode::Tab), app.modal_ctx());
     modal.handle_key(key(KeyCode::BackTab), app.modal_ctx());
-    modal.paste(dir.path().to_str().unwrap());
+    crate::ui::Fields::default().paste(&mut modal, dir.path().to_str().unwrap());
     app.apply_step(modal.handle_key(key(KeyCode::Enter), app.modal_ctx()));
     let (path, svg) = encoded_bytes(jobs(&mut app).pop().unwrap());
     assert_eq!(path, dir.path().join("test-image.svg"));

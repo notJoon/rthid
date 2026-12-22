@@ -2,6 +2,7 @@
 
 use super::App;
 use crate::input::KeyCode;
+use crate::selection::Confirm;
 use crate::{
     document::{Document, Revision},
     modal::{Effect, Modal},
@@ -11,7 +12,6 @@ use crate::{
 };
 use image::RgbaImage;
 use rthid_io::io::{IoError, Job};
-use rthid_widgets::Confirm;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,

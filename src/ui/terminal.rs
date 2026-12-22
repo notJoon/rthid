@@ -1,6 +1,6 @@
 //! Terminal event translation at the frontend boundary.
 
-use super::*;
+use crate::input::{Input, Key, KeyCode, KeyKind, Modifiers, Pointer, PointerButton, PointerKind};
 use ratatui::crossterm::event as term;
 
 /// Focus events only request a redraw in the terminal loop.
@@ -72,75 +72,6 @@ fn modifiers(flags: term::KeyModifiers) -> Modifiers {
     }
 }
 
-// Step 3 removes these adapters when widgets accept frontend neutral input.
-impl Key {
-    /// Reconstructs the fields read by terminal widgets.
-    pub(crate) fn for_widget(self) -> term::KeyEvent {
-        let code = match self.code {
-            KeyCode::Char(c) => term::KeyCode::Char(c),
-            KeyCode::F(n) => term::KeyCode::F(n),
-            KeyCode::Enter => term::KeyCode::Enter,
-            KeyCode::Esc => term::KeyCode::Esc,
-            KeyCode::Backspace => term::KeyCode::Backspace,
-            KeyCode::Delete => term::KeyCode::Delete,
-            KeyCode::Tab => term::KeyCode::Tab,
-            KeyCode::BackTab => term::KeyCode::BackTab,
-            KeyCode::Up => term::KeyCode::Up,
-            KeyCode::Down => term::KeyCode::Down,
-            KeyCode::Left => term::KeyCode::Left,
-            KeyCode::Right => term::KeyCode::Right,
-            KeyCode::Home => term::KeyCode::Home,
-            KeyCode::End => term::KeyCode::End,
-            KeyCode::PageUp => term::KeyCode::PageUp,
-            KeyCode::PageDown => term::KeyCode::PageDown,
-            KeyCode::Other => term::KeyCode::Null,
-        };
-        let kind = match self.kind {
-            KeyKind::Press => term::KeyEventKind::Press,
-            KeyKind::Repeat => term::KeyEventKind::Repeat,
-            KeyKind::Release => term::KeyEventKind::Release,
-        };
-        term::KeyEvent::new_with_kind(code, widget_modifiers(self.modifiers), kind)
-    }
-}
-
-impl Pointer {
-    /// Preserves the position and button for terminal widget hit testing.
-    pub(crate) fn for_widget(self) -> term::MouseEvent {
-        let button = |button| match button {
-            PointerButton::Left => term::MouseButton::Left,
-            PointerButton::Middle => term::MouseButton::Middle,
-            PointerButton::Right => term::MouseButton::Right,
-        };
-        term::MouseEvent {
-            kind: match self.kind {
-                PointerKind::Down(b) => term::MouseEventKind::Down(button(b)),
-                PointerKind::Up(b) => term::MouseEventKind::Up(button(b)),
-                PointerKind::Drag(b) => term::MouseEventKind::Drag(button(b)),
-                PointerKind::Moved => term::MouseEventKind::Moved,
-                PointerKind::ScrollUp => term::MouseEventKind::ScrollUp,
-                PointerKind::ScrollDown => term::MouseEventKind::ScrollDown,
-                PointerKind::ScrollLeft => term::MouseEventKind::ScrollLeft,
-                PointerKind::ScrollRight => term::MouseEventKind::ScrollRight,
-            },
-            column: self.column,
-            row: self.row,
-            modifiers: widget_modifiers(self.modifiers),
-        }
-    }
-}
-
-fn widget_modifiers(modifiers: Modifiers) -> term::KeyModifiers {
-    let mut flags = term::KeyModifiers::NONE;
-    flags.set(term::KeyModifiers::SHIFT, modifiers.shift);
-    flags.set(term::KeyModifiers::CONTROL, modifiers.control);
-    flags.set(term::KeyModifiers::ALT, modifiers.alt);
-    flags.set(term::KeyModifiers::SUPER, modifiers.super_key);
-    flags.set(term::KeyModifiers::HYPER, modifiers.hyper);
-    flags.set(term::KeyModifiers::META, modifiers.meta);
-    flags
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,14 +90,12 @@ mod tests {
             };
             assert_eq!(key.code, KeyCode::Other);
             assert_eq!(key.kind, kind);
-            assert_ne!(key.modifiers, Modifiers::CONTROL);
-            assert_eq!(key.for_widget().modifiers, modifiers);
-            assert_eq!(key.for_widget().kind, phase);
+            assert!(key.modifiers.control && key.modifiers.super_key);
         }
     }
 
     #[test]
-    fn drag_preserves_the_button_cell_and_modifiers_for_widgets() {
+    fn drag_preserves_the_button_cell_and_modifiers_for_the_frontend() {
         let raw = term::MouseEvent {
             kind: term::MouseEventKind::Drag(term::MouseButton::Middle),
             column: 42,
@@ -179,6 +108,5 @@ mod tests {
         assert_eq!(pointer.kind, PointerKind::Drag(PointerButton::Middle));
         assert_eq!((pointer.column, pointer.row), (42, 7));
         assert!(pointer.modifiers.alt);
-        assert_eq!(pointer.for_widget(), raw);
     }
 }

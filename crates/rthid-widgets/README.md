@@ -55,82 +55,40 @@ Combining marks and ZWJ sequences can therefore be split while editing.
 
 ## Composition
 
-Each component holds its own state, turns key events into an `Outcome` and draws
-itself. Components know nothing about the app, so the app decides what a submit or
-cancel means and composes them into dialogs as needed.
-
-Keep a component open on `Ignored` and `Consumed`. In particular, key releases
-return `Consumed` so parent fallback bindings do not run and confirmations stay
-open. Validate values on `Submit` before closing the component. An invalid value can stay open for editing.
-
-| Component | Purpose |
-| --- | --- |
-| `TextInput` | Single line text editing with a character limit and a cursor position for the caller |
-| `ListPicker` | Cursor over a caller-owned list, with retained scroll, mouse area, and overflow scrollbar |
-| `Outline` | Independently collapsible groups with a shared item indent and selection gutter |
-| `ListRender` | Destination, optional block and selection style for either list widget |
-| `Confirm` | A yes or no question answered by y or any other key |
-| `Dialog` | Centered popup area with a cleared background and a border |
-| `Hint` | One key and what it does now |
-| `hint_line` | Fits an ordered prefix of key hints into a display width |
-| `KeyHelp` | Titled, aligned groups of key hints for a full reference |
-
-## List selection
-
-Lists stay owned by the app. Pass their current length when handling input or
-querying selection. `selected(len)` returns `None` for an empty list and clamps
-to the last item after removals, matching the selection shown by `render`:
+Keep one `ListView` for each displayed list. The caller supplies the selected
+index and owns navigation, group collapse, and activation. The view retains
+scroll position and the last drawn content area. Use `row_at` to resolve a click
+and `contains` to recognize wheel input over blank list content.
 
 ```rust
-use rthid_widgets::ListPicker;
+use ratatui::{buffer::Buffer, layout::{Position, Rect}, text::Line};
+use rthid_widgets::{ListRender, ListView};
 
-let picker = ListPicker::new(4);
-let items = ["warm", "cool"];
-assert_eq!(picker.selected(items.len()), Some(1));
-assert_eq!(picker.selected(0), None);
-```
-
-`Outline::new(lens)` starts on the first item when the first group is non-empty,
-or on the first group header otherwise. Derive the lengths and rendered rows
-from the same data so mouse input matches the display.
-
-```rust
-use ratatui::{buffer::Buffer, layout::Rect, text::Line};
-use rthid_widgets::{ListRender, Outline, Row};
-
-let groups = [("Tone", vec!["gamma", "contrast"]), ("Print", vec!["copies"])];
-let lens = groups.each_ref().map(|(_, items)| items.len());
-let outline = Outline::new(&lens);
-let rows = groups.iter().map(|(title, items)| {
-    (Line::raw(*title), items.iter().copied().map(Line::raw))
-});
-let area = Rect::new(0, 0, 20, 5);
+let view = ListView::default();
+let area = Rect::new(0, 0, 12, 2);
 let mut buf = Buffer::empty(area);
-outline.render_iter(rows, ListRender::new(area, &mut buf));
-assert_eq!(outline.selected(&lens), Some(Row::Item(0)));
-assert_eq!(buf[(2, 1)].symbol(), "g");
+view.render(2, ["one", "two", "three"].map(Line::raw),
+            ListRender::new(area, &mut buf));
+assert_eq!(view.offset(), 1);
+assert_eq!(view.row_at(Position::new(1, 0), 3), Some(1));
 ```
 
-Use `row_at(position, len)` for the last draw or
-`row_at_in(position, area, block, len)` for an explicit layout.
-`handle_mouse(mouse, len)` uses the content area retained by the
-last render, so borders do not select items and input before the first render is
-ignored. After `reset_scroll()`, redraw before handling mouse input.
-`selected_row(area, block, len)` returns the selected screen row using
-the last draw's offset, or `None` for an empty list or a selection outside the
-visible content area. Lists that overflow draw a scrollbar on the right edge.
+Pass the preferred index even when the list shrinks. Drawing clamps it to the
+remaining rows. Call `invalidate` after reordering rows, or `reset_scroll` when
+replacing a list. Both discard hits until the next draw.
 
-`ListPicker` returns `Ignored` for keys with Ctrl or Alt so the parent can handle
-shortcuts such as Ctrl+k. Shift is allowed. Releases are always consumed.
+For grouped lists, pass the selected **visible** index to `render_outline`.
+Each group supplies a title, an exact size iterator of item lines, and a collapse
+flag. Collapsed items are never formatted. Check `matches_groups` before
+resolving hits when group sizes can change between frames.
 
-`Dialog::area` reserves the content width plus four columns: a border and one
-padding column on each side.
+`Confirm::body(action, detail)` formats the choice labels and optional context.
+The caller keeps the question, its pending action and the approval rule.
 
-`TextInput` filters control characters from initial and pasted text. `Confirm`
-approves only an unmodified lowercase `y`; other pressed keys cancel.
+`TextInput` retains its cursor, filters control characters, and enforces a
+character limit. Use `handle_key` for crossterm input, `edit` for a bound edit
+operation, and `insert_str` for pasted text. Read `text()` to send the complete
+value to the owner of the field.
 
-Widgets expose `Hint` constants for the keys and mouse actions they handle. Use
-`hint_line` for help lines that must fit a width and `KeyHelp` for a full key
-reference.
-
-See the crate docs (`cargo doc -p rthid-widgets --open`) for the API and examples.
+`Dialog` measures and draws popups. Use `hint_line` for a help line that fits
+the available width and `KeyHelp` for a full reference.

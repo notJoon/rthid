@@ -1,10 +1,10 @@
 //! Shared file picker and export destination draft state.
 
-use super::{Effect, Next, PATH_MAX_CHARS, Step};
+use super::{Effect, Next, Step};
 use crate::input::{Key, KeyCode};
+use crate::selection::Selection;
 use crate::{Format, settings::Card};
 use rthid_io::dir::Entry;
-use rthid_widgets::{ListPicker, Outcome, TextInput};
 use std::path::{Path, PathBuf};
 
 /// Tracks whether an in-flight directory listing was user navigation or an export refresh.
@@ -20,7 +20,7 @@ pub(crate) struct ExportDraft {
     /// Current encoder.
     pub(crate) format: Format,
     /// Optional raster resolution.
-    pub(crate) dpi: TextInput,
+    pub(crate) dpi: String,
     /// Routes text editing to the resolution field.
     pub(crate) editing_dpi: bool,
     source: PathBuf,
@@ -33,7 +33,7 @@ impl ExportDraft {
         Self {
             pending_list: None,
             format: Format::Png,
-            dpi: TextInput::new("", 32),
+            dpi: String::new(),
             editing_dpi: false,
             source,
             card,
@@ -43,7 +43,7 @@ impl ExportDraft {
     /// File name used for empty fields and directory destinations.
     pub(crate) fn filename(&self) -> PathBuf {
         self.format
-            .filename(Some(&self.source), self.card, self.dpi.text().parse().ok())
+            .filename(Some(&self.source), self.card, self.dpi.parse().ok())
     }
 
     /// Marks an in-flight user-initiated directory navigation.
@@ -80,9 +80,9 @@ pub struct FilePicker {
     /// Export controls when selecting a destination.
     pub(crate) export: Option<ExportDraft>,
     /// Editable path submitted after a text edit.
-    pub input: TextInput,
-    /// Selected entry and retained scroll position.
-    pub list: ListPicker,
+    pub input: String,
+    /// Selected directory entry.
+    pub list: Selection,
     /// Directory containing the listed entries.
     pub dir: PathBuf,
     /// Visible directories and supported image files.
@@ -96,6 +96,11 @@ pub struct FilePicker {
 }
 
 impl FilePicker {
+    /// Initial editable path, limited to the printable characters in the field.
+    pub(super) fn directory_text(dir: &Path) -> String {
+        super::initial_text(&dir.join("").to_string_lossy(), super::PATH_MAX_CHARS)
+    }
+
     /// Updates the entries, retaining the export destination on a same-directory refresh.
     pub fn set_listing(&mut self, dir: PathBuf, entries: Vec<Entry>) {
         self.update_destination(&dir, &entries);
@@ -111,7 +116,7 @@ impl FilePicker {
         if let Some(export) = &mut self.export {
             export.clear_pending_list();
             if !crate::same_path(dir, &self.dir) {
-                self.input = TextInput::new("", PATH_MAX_CHARS);
+                self.input = String::new();
             } else if !self.typed
                 && let Some(index) = self.selected_index_in(entries)
             {
@@ -119,11 +124,11 @@ impl FilePicker {
                 return;
             }
         } else {
-            self.input = TextInput::new(dir.join("").to_string_lossy(), PATH_MAX_CHARS);
+            self.input = Self::directory_text(dir);
         }
 
         let skip_parent = entries.len() > 1 && entries[0].name == "..";
-        self.list = ListPicker::new(usize::from(skip_parent));
+        self.list = Selection::new(usize::from(skip_parent));
         self.typed = self.export.is_some();
     }
 
@@ -137,7 +142,6 @@ impl FilePicker {
     pub(crate) fn export_placeholder(&self, export: &ExportDraft) -> Option<PathBuf> {
         if self.typed {
             self.input
-                .text()
                 .is_empty()
                 .then(|| self.dir.join(export.filename()))
         } else {
@@ -150,10 +154,10 @@ impl FilePicker {
         let Some(export) = &self.export else {
             return Step::effect(Next::Stay, Effect::Open(path.to_owned(), self.dir.clone()));
         };
-        let dpi = if export.format == Format::Svg || export.dpi.text().is_empty() {
+        let dpi = if export.format == Format::Svg || export.dpi.is_empty() {
             None
         } else {
-            match crate::settings::parse_dpi(export.dpi.text()) {
+            match crate::settings::parse_dpi(&export.dpi) {
                 Ok(value) => Some(value),
                 Err(message) => return Step::notice(message.into()),
             }
@@ -171,6 +175,7 @@ impl FilePicker {
         )
     }
 
+    /// Commits or cancels the path and navigates entries or export options.
     pub(super) fn handle_key(&mut self, key: Key) -> Step {
         if let Some(export) = &mut self.export {
             if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
@@ -183,22 +188,20 @@ impl FilePicker {
                 return Step::stay();
             }
             if export.editing_dpi && !matches!(key.code, KeyCode::Enter | KeyCode::Esc) {
-                let _ = export.dpi.handle_key(key.for_widget());
                 return Step::stay();
             }
         }
         if matches!(key.code, KeyCode::Up | KeyCode::Down) {
-            let _ = self.list.handle_key(key.for_widget(), self.entries.len());
+            let _ = self.list.handle_key(key, self.entries.len());
             self.typed = false;
             return Step::stay();
         }
-        match self.input.handle_key(key.for_widget()) {
-            Outcome::Consumed => self.typed = true,
-            Outcome::Cancel => return Step::close(),
-            Outcome::Submit(()) if self.typed => {
-                return self.submit(Path::new(self.input.text()));
+        match key.code {
+            KeyCode::Esc => return Step::close(),
+            KeyCode::Enter if self.typed => {
+                return self.submit(Path::new(self.input.as_str()));
             }
-            Outcome::Submit(()) => {
+            KeyCode::Enter => {
                 if let Some((index, entry)) = self
                     .list
                     .selected(self.entries.len())
@@ -213,7 +216,7 @@ impl FilePicker {
                     return self.submit(Path::new(&entry.file_name));
                 }
             }
-            Outcome::Ignored => {}
+            _ => {}
         }
         Step::stay()
     }
