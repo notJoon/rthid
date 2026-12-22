@@ -2,73 +2,45 @@
 
 use super::{App, Source};
 use crate::{
-    cells::Glyphs,
     grid::GridCache,
     life::{Life, Preview},
     print::Placement,
     view::{Pixels, View},
-    viewport::{
-        CELL_ASPECT, PreviewGeometry, Viewport, Zoom, default_minimap_inner, geometry_with_minimap,
-    },
+    viewport::{Area, PreviewGeometry, Surface, Units, Viewport, geometry_with_minimap},
 };
-use ratatui::layout::{Rect, Size};
 use rthid_dither::dither::PaletteColor;
 
 /// Composition placement that the stored viewport coordinates reference, absent without a source.
 pub(super) type ViewportBasis = Option<Placement>;
 
-/// Ephemeral terminal and layout runtime state for the preview pane (excluded from sessions).
+/// Preview measurements and animation state kept between draws.
+#[derive(Default)]
 pub(crate) struct PreviewRuntime {
-    /// Glyph set for sampled Dithered cells and the minimap.
-    pub(crate) glyphs: Glyphs,
-    /// Largest minimap map inside its border, or the area-based default when None.
-    pub(crate) minimap_inner: Option<Size>,
-    /// Whether the renderer draws Original at Fit with native terminal graphics.
-    graphics: bool,
-    /// Terminal cell height divided by its width.
-    cell_aspect: f64,
     /// Composition placement that the stored viewport coordinates reference.
     basis: ViewportBasis,
     /// Preview area used by settings edits between draws.
-    area: Rect,
+    area: Area,
+    units: Units,
     /// Whether the last synced preview has a visible minimap.
     minimap_visible: bool,
     /// Easter egg Life animation on the dithered preview.
     pub(crate) life: Life,
 }
 
-impl Default for PreviewRuntime {
-    fn default() -> Self {
-        Self {
-            glyphs: Glyphs::default(),
-            minimap_inner: None,
-            graphics: false,
-            cell_aspect: CELL_ASPECT,
-            basis: None,
-            area: Rect::default(),
-            minimap_visible: false,
-            life: Life::default(),
-        }
-    }
-}
-
 impl PreviewRuntime {
-    pub(super) fn area(&self) -> Rect {
+    /// Display area used to remap edits between draws.
+    pub(super) fn area(&self) -> Area {
         self.area
     }
 
+    /// Whether the most recent sync included an inset.
     pub(super) fn minimap_visible(&self) -> bool {
         self.minimap_visible
     }
 
+    /// Records the source placement referenced by a restored viewport.
     pub(super) fn set_basis(&mut self, basis: ViewportBasis) {
         self.basis = basis;
-    }
-
-    /// Uses the renderer's detected font aspect and native graphics support.
-    pub(crate) fn set_terminal(&mut self, cell_aspect: f64, graphics: bool) {
-        self.cell_aspect = cell_aspect;
-        self.graphics = graphics;
     }
 
     /// Updates the stored placement basis and remaps every live/snapshot viewport when the
@@ -76,7 +48,7 @@ impl PreviewRuntime {
     pub(super) fn remap_viewports<'a>(
         &mut self,
         new: ViewportBasis,
-        area: Rect,
+        area: Area,
         source: (u32, u32),
         viewports: impl Iterator<Item = &'a mut Viewport>,
     ) -> bool {
@@ -91,13 +63,12 @@ impl PreviewRuntime {
 
         // An empty grid has no viewport position to carry over.
         if let (Some(old), Some(new)) = (old, new) {
-            let aspect = self.cell_aspect;
             for viewport in viewports {
                 viewport.resize_grid(
                     (old.width, old.height),
                     (new.width, new.height),
                     area,
-                    aspect,
+                    self.units,
                     |point| remap_center(point, old, new, source),
                 );
             }
@@ -127,7 +98,10 @@ impl App {
     /// Rebuilds the grid and requested preview pixels, sends a new dither to the
     /// companion PNG and clamps the viewport to the preview area. Call before each draw.
     /// Returns whether the grid, dither or mass study was rebuilt.
-    pub fn sync(&mut self, preview: Rect) -> bool {
+    pub fn sync(&mut self, surface: impl Into<Surface>) -> bool {
+        let surface = surface.into();
+        let preview = surface.area;
+        self.preview.units = surface.units;
         let versions = |cache: &GridCache| {
             (
                 cache.grid.version(),
@@ -139,17 +113,16 @@ impl App {
         let before = versions(&self.grid_cache);
         self.preview.area = preview;
         self.resize_viewports(preview);
-        let inset_mass = self.view.mass_minimap && self.geometry(preview).minimap.is_some();
+        let inset_mass = self.view.mass_minimap && self.geometry(surface).minimap.is_some();
         self.refresh(inset_mass);
-        self.clamp_viewport(preview);
-        let geometry = self.geometry(preview);
+        self.clamp_viewport(surface);
+        let geometry = self.geometry(surface);
         self.preview.minimap_visible = geometry.minimap.is_some();
         let version = self.grid_cache.dithered.version();
         let dither = self
             .grid_cache
             .dithered()
             .map(|dither| (dither.as_slice(), version));
-        let glyphs = self.preview.glyphs;
         let mode = self.view.mode;
         let painting = self.brush.active;
         let covered = self.overlay_open();
@@ -160,50 +133,31 @@ impl App {
             covered,
             dither,
             paper,
-            glyphs,
+            samples: surface.samples,
             geometry,
         });
         before != versions(&self.grid_cache)
     }
 
     /// Coordinates shared by preview input and rendering.
-    pub fn geometry(&self, area: Rect) -> PreviewGeometry {
-        // The terminal image covers the whole preview, so no minimap fits over it.
-        let minimap = (!self.image_mode()).then(|| {
-            self.preview
-                .minimap_inner
-                .unwrap_or_else(|| default_minimap_inner(area))
-        });
-        geometry_with_minimap(
-            &self.view.viewport,
-            self.grid_size(),
-            area,
-            self.preview.cell_aspect,
-            minimap,
-        )
-    }
-
-    /// Whether the preview shows Original at Fit as a native terminal image instead of glyphs.
-    pub(crate) fn image_mode(&self) -> bool {
-        self.preview.graphics
-            && !self.overlay_open()
-            && !self.brush.active
-            && self.view.mode == View::Original
-            && self.view.viewport.zoom == Zoom::Fit
+    pub fn geometry(&self, surface: impl Into<Surface>) -> PreviewGeometry {
+        geometry_with_minimap(&self.view.viewport, self.grid_size(), surface.into())
     }
 
     /// Keeps the viewport within the current grid and preview area.
-    pub fn clamp_viewport(&mut self, area: Rect) {
+    pub fn clamp_viewport(&mut self, surface: impl Into<Surface>) {
+        let surface = surface.into();
+        let area = surface.area;
+        self.preview.units = surface.units;
         if !self.grid_cache.has_source() {
             return;
         }
         self.preview.area = area;
         let (w, h) = self.grid_size();
         self.resize_viewports(area);
-        let aspect = self.preview.cell_aspect;
         // Snapshots share the live clamp so a resize (or a grid-shrinking edit) never dirties.
         for viewport in self.viewports_mut() {
-            viewport.clamp(w, h, area, aspect);
+            viewport.clamp(w, h, area, surface.units);
         }
     }
 
@@ -217,7 +171,7 @@ impl App {
         self.grid_cache.placement(&self.settings)
     }
 
-    pub(super) fn resize_viewports(&mut self, area: Rect) {
+    pub(super) fn resize_viewports(&mut self, area: Area) {
         let new = self.current_viewport_basis();
         let source = self.source_size();
         let viewports =

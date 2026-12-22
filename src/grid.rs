@@ -876,6 +876,7 @@ mod tests {
             .draw(|f| ui::draw(f, &app, &layout, &mut renderer))
             .unwrap();
         ui::log_minimap(
+            renderer.glyphs,
             &app,
             &mut std::io::sink(),
             &frame,

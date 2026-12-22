@@ -295,7 +295,7 @@ mod tests {
             cells::render(
                 app.displayed().unwrap(),
                 app.inset().unwrap(),
-                app.preview.glyphs,
+                crate::cells::Glyphs::default(),
                 &app.geometry(area),
                 &mut Buffer::empty(area),
                 &mut caches,

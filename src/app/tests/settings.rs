@@ -1,5 +1,5 @@
 use super::*;
-use crate::{settings::Palettes, viewport::CELL_ASPECT};
+use crate::{settings::Palettes, ui::Renderer};
 use ratatui::layout::Size;
 
 #[test]
@@ -411,12 +411,14 @@ fn mass_minimap_builds_at_fit_in_glyph_mode() {
     let mut app = App::builtin(RgbaImage::new(400, 400), None);
     let area = Rect::new(0, 0, 69, 36);
     assert!(app.view.mass_minimap);
-    app.preview.set_terminal(CELL_ASPECT, true);
-    assert!(!app.sync(area));
+    let [graphics, ..] = rthid_graphics::Graphics::fakes();
+    let image = Renderer::new(Some(graphics)).preview_surface(&app, area);
+    assert!(!app.sync(image));
     assert_eq!(app.grid_cache.mass_version(), 0);
-    assert!(app.geometry(area).minimap.is_none());
-    app.preview.set_terminal(CELL_ASPECT, false);
-    app.preview.minimap_inner = Some(Size::new(24, 12));
+    assert!(app.geometry(image).minimap.is_none());
+    let mut renderer = Renderer::default();
+    renderer.minimap_inner = Some(Size::new(24, 12));
+    let area = renderer.preview_surface(&app, area);
     assert!(app.sync(area));
     let inset = app.geometry(area).minimap.unwrap();
     assert_eq!(inset.viewport, inset.map);
@@ -1023,7 +1025,7 @@ fn bench_rgb_blur_preview() {
                 crate::cells::render(
                     app.displayed().unwrap(),
                     app.inset().unwrap(),
-                    app.preview.glyphs,
+                    crate::cells::Glyphs::default(),
                     &app.geometry(area),
                     &mut buffer,
                     &mut caches,

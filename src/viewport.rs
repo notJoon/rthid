@@ -1,20 +1,86 @@
-//! Pure preview geometry shared by input and rendering.
-//!
-//! Dots are grid pixels. Fit and Out preserve the detected terminal cell aspect,
-//! or the default 2.25 aspect when it is unknown.
-//! In uses crisp half blocks, so dots look 12.5 percent taller.
+//! Preview geometry in display units and grid dots.
 
-use ratatui::{
-    layout::{Constraint, Rect, Size},
-    widgets::Block,
-};
+/// Rectangle in frontend display units with exclusive right and bottom edges.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Area {
+    /// Left edge.
+    pub x: u16,
+    /// Top edge.
+    pub y: u16,
+    /// Horizontal extent.
+    pub width: u16,
+    /// Vertical extent.
+    pub height: u16,
+}
 
-/// Default terminal cell height divided by its width, regardless of glyph set.
-pub(crate) const CELL_ASPECT: f64 = 2.25;
+impl Area {
+    /// Clips extents to the coordinate range.
+    pub fn new(x: u16, y: u16, width: u16, height: u16) -> Self {
+        Self {
+            x,
+            y,
+            width: x.saturating_add(width) - x,
+            height: y.saturating_add(height) - y,
+        }
+    }
+
+    /// Exclusive horizontal limit.
+    pub fn right(self) -> u16 {
+        self.x.saturating_add(self.width)
+    }
+
+    /// Exclusive vertical limit.
+    pub fn bottom(self) -> u16 {
+        self.y.saturating_add(self.height)
+    }
+
+    /// Whether either dimension is zero.
+    pub fn is_empty(self) -> bool {
+        self.width == 0 || self.height == 0
+    }
+
+    /// Tests a position in the same display coordinates.
+    pub fn contains(self, (x, y): (u16, u16)) -> bool {
+        (self.x..self.right()).contains(&x) && (self.y..self.bottom()).contains(&y)
+    }
+}
+
+/// Measurements used to project dots onto the preview.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Units {
+    /// Display unit height divided by its width at sampled zoom levels.
+    pub aspect: f64,
+    /// Dot columns and rows per display unit at 100 percent.
+    pub exact: (u16, u16),
+}
+
+impl Default for Units {
+    fn default() -> Self {
+        Self {
+            aspect: 1.0,
+            exact: (1, 1),
+        }
+    }
+}
+
+/// Frontend measurements for one preview layout.
+#[derive(Clone, Copy, Debug)]
+pub struct Surface {
+    /// Available display coordinates.
+    pub area: Area,
+    /// Shape and resolution of a display unit.
+    pub units: Units,
+    /// Maximum map dimensions inside its border, absent when overlays are unavailable.
+    pub minimap: Option<(u16, u16)>,
+    /// Inset on each edge of the minimap.
+    pub border: u16,
+    /// Board samples per display unit at sampled zoom levels.
+    pub samples: (u32, u32),
+}
 
 /// Largest (cols, rows) inside `area` that keeps the grid shape when a cell is
 /// `aspect` times taller than wide. Each is at least 1 unless `area` is empty.
-pub(crate) fn fit_aspect(w: u32, h: u32, area: Rect, aspect: f64) -> (u16, u16) {
+pub(crate) fn fit_aspect(w: u32, h: u32, area: Area, aspect: f64) -> (u16, u16) {
     if area.is_empty() {
         return (0, 0);
     }
@@ -27,136 +93,35 @@ pub(crate) fn fit_aspect(w: u32, h: u32, area: Rect, aspect: f64) -> (u16, u16) 
 }
 
 /// Preview scale, ordered from the fitted image to enlarged dots.
-///
-/// A dot is one pixel of the composed card grid. At the default 2.25 aspect a
-/// terminal cell splits into top and bottom halves that are nearly square. The
-/// status line prints the zoom scale as a percentage, so 100% means one dot per
-/// cell column.
-///
-/// | Zoom     | Status          | Dots per cell, columns x rows |
-/// |----------|-----------------|------------------------------------|
-/// | `Fit`    | `Fit (sextant)` | whatever fits the whole grid       |
-/// | `Out(4)` | `25%`           | 4 x 9                              |
-/// | `Out(3)` | `33%`           | 3 x 6.75                           |
-/// | `Out(2)` | `50%`           | 2 x 4.5                            |
-/// | `In(1)`  | `100%`          | 1 x 2                              |
-/// | `In(2)`  | `200%`          | 1/2 x 1                            |
-/// | `In(3)`  | `300%`          | 1/3 x 2/3                          |
-/// | `In(4)`  | `400%`          | 1/4 x 1/2                          |
-///
-/// # In(k): exact dots
-///
-/// Every cell is `▀` with the top half cell as foreground and the bottom half
-/// cell as background, and a cell whose halves share a color is drawn as a
-/// space on that background. No color is mixed or dropped. A half cell is about
-/// 1.125 times taller than wide, so dots look slightly tall.
-///
-/// At In(1) each dot fills one half cell, so a cell shows two vertically
-/// adjacent dots. Below an odd last row the bottom half keeps the terminal
-/// default color.
-///
-/// ```text
-/// dots       cells
-/// a b c d    ▀▀▀▀    fg a b c d    bg e f g h
-/// e f g h
-/// i j k l    ▀▀▀▀    fg i j k l    bg m n o p
-/// m n o p
-/// ```
-///
-/// At In(k) each dot fills k cell columns and k half rows. With an even k both
-/// halves of every cell come from the same dot, so In(2) and In(4) draw only
-/// spaces.
-///
-/// ```text
-/// In(2)
-/// dots    half cells    cells, all spaces
-/// a b     a a b b       bg a a b b
-/// e f     a a b b
-///         e e f f       bg e e f f
-///         e e f f
-/// ```
-///
-/// With an odd k a dot spans one and a half cells, so every other dot row
-/// boundary falls inside a cell and that cell keeps a `▀`.
-///
-/// ```text
-/// In(3), one column
-/// dots    half rows    cell rows
-/// a       0 a          0  a over a    space, bg a
-///         1 a
-/// e       2 a          1  a over e    ▀, fg a, bg e
-///         3 e
-///         4 e          2  e over e    space, bg e
-///         5 e
-/// ```
-///
-/// # Out(n) and Fit: sampled cells
-///
-/// Many dots feed one cell. At Out(n) a cell covers n dot columns and
-/// n x the detected cell aspect in dot rows, so the image keeps its shape on screen.
-/// Fractional row counts are rounded at each half cell or subcell boundary, so
-/// at Out(2) and Out(3) neighbouring cells cover slightly different row counts.
-/// Fit uses the same rules with the block that fits the whole grid into
-/// [`PreviewGeometry::target`], and repeats dots when the grid is smaller than
-/// the target.
-///
-/// Original averages every dot in each half cell box (`cells::average_rgb`) and
-/// then draws `▀` or a space like In(k). Dithered keeps exact palette colors. It
-/// takes one dot at the center of each glyph subcell, 2 x 2 for quadrant and
-/// 2 x 3 for sextant (`cells::render_overview_indexed`). Then `cells::reduce_cell`
-/// keeps the most frequent sample as background and the next distinct one as foreground,
-/// snaps any third color to the nearer of the two, and draws the quadrant or
-/// sextant glyph whose filled subcells hold the foreground. Fit reports that
-/// snap as `approximate` in the status line.
-///
-/// ```text
-/// Out(4), one cell covers 4 x 9 dots
-/// row   Original             Quadrant    Sextant
-/// 0     t t t t              . . . .     . . . .
-/// 1     t t t t   top =      . . . .     . A . B
-/// 2     t t t t   mean of t  . A . B     . . . .
-/// 3     t t t t              . . . .     . . . .
-/// 4     b b b b              . . . .     . C . D
-/// 5     b b b b   bottom =   . . . .     . . . .
-/// 6     b b b b   mean of b  . C . D     . . . .
-/// 7     b b b b              . . . .     . E . F
-/// 8     b b b b              . . . .     . . . .
-/// ```
-///
-/// With Original at Fit, a graphics backend and the brush off, the preview is drawn
-/// as a real image and none of these cells are painted.
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Zoom {
-    /// The whole grid fitted to the preview with the cell aspect preserved.
-    /// Labeled `Fit` with the glyph set name.
+    /// Fits the whole grid within the available area.
     #[default]
     Fit,
-    /// Dots per cell column, from two through four, with n x the detected cell
-    /// aspect in dot rows per cell row. Labeled 50%, 33% and 25%.
+    /// Samples two to four dot columns per display unit.
     Out(u8),
-    /// Cells wide and half cells tall per dot, from one through four.
-    /// Labeled 100% through 400%.
+    /// Enlarges the native dot size by a factor of one to four.
     In(u8),
 }
 
 impl Zoom {
-    /// Cell columns per dot, with Fit determined by the available area.
-    pub(crate) fn scale(self, grid: (u32, u32), area: Rect, cell_aspect: f64) -> f64 {
+    /// Horizontal display units per dot at the current scale.
+    pub(crate) fn scale(self, grid: (u32, u32), area: Area, units: Units) -> f64 {
         match self {
             Self::Fit => {
                 if grid.0 == 0 || grid.1 == 0 || area.is_empty() {
                     return 0.0;
                 }
                 (f64::from(area.width) / f64::from(grid.0))
-                    .min(f64::from(area.height) * cell_aspect / f64::from(grid.1))
+                    .min(f64::from(area.height) * units.aspect / f64::from(grid.1))
             }
             Self::Out(n) => 1.0 / f64::from(n),
-            Self::In(k) => f64::from(k),
+            Self::In(k) => f64::from(k) / f64::from(units.exact.0),
         }
     }
 
     /// Next scale in the chosen direction, skipping scales no larger than Fit.
-    pub(crate) fn step(self, inward: bool, grid: (u32, u32), area: Rect, cell_aspect: f64) -> Self {
+    pub(crate) fn step(self, inward: bool, grid: (u32, u32), area: Area, units: Units) -> Self {
         let steps = [
             Self::Out(4),
             Self::Out(3),
@@ -166,37 +131,35 @@ impl Zoom {
             Self::In(3),
             Self::In(4),
         ];
-        let fit = Self::Fit.scale(grid, area, cell_aspect);
-        let current = self.scale(grid, area, cell_aspect);
+        let fit = Self::Fit.scale(grid, area, units);
+        let current = self.scale(grid, area, units);
         if inward {
             steps
                 .into_iter()
-                .find(|s| s.scale(grid, area, cell_aspect) > current.max(fit))
+                .find(|s| s.scale(grid, area, units) > current.max(fit))
                 .unwrap_or(self)
         } else {
             steps
                 .into_iter()
                 .rev()
                 .find(|s| {
-                    let scale = s.scale(grid, area, cell_aspect);
+                    let scale = s.scale(grid, area, units);
                     scale < current && scale > fit
                 })
                 .unwrap_or(Self::Fit)
         }
     }
 
-    /// Dots covered by one cell on each axis.
-    pub(crate) fn dots_per_cell(
-        self,
-        grid: (u32, u32),
-        area: Rect,
-        cell_aspect: f64,
-    ) -> (f64, f64) {
+    /// Dot span of one display unit on each axis.
+    pub(crate) fn dots_per_unit(self, grid: (u32, u32), area: Area, units: Units) -> (f64, f64) {
         match self {
-            Self::In(k) => (1.0 / f64::from(k), 2.0 / f64::from(k)),
+            Self::In(k) => (
+                f64::from(units.exact.0) / f64::from(k),
+                f64::from(units.exact.1) / f64::from(k),
+            ),
             _ => {
-                let dots = 1.0 / self.scale(grid, area, cell_aspect);
-                (dots, dots * cell_aspect)
+                let dots = 1.0 / self.scale(grid, area, units);
+                (dots, dots * units.aspect)
             }
         }
     }
@@ -222,7 +185,8 @@ pub(crate) struct RelativeCenter {
     point: (f64, f64),
     origin: (u32, u32),
     zoom: Zoom,
-    area: Rect,
+    area: Area,
+    units: Units,
 }
 
 // The in-memory center is a rounding aid, not part of the saved view.
@@ -244,20 +208,20 @@ impl PartialEq for Viewport {
 pub struct PreviewGeometry {
     /// Grid dimensions in dots after scaling and rotation.
     pub grid: (u32, u32),
-    /// Terminal cells available for the preview.
-    pub area: Rect,
+    /// Display coordinates available for the preview.
+    pub area: Area,
     /// Current preview scale.
     pub zoom: Zoom,
-    /// Terminal cell height divided by its width.
-    pub cell_aspect: f64,
+    /// Projection used for navigation and sampling.
+    pub units: Units,
     /// Fully visible dot dimensions used for navigation, status and overflow.
     pub visible: (u32, u32),
     /// Dot dimensions to paint, which at In(k) also include the partially visible edge dot.
     pub drawn: (u32, u32),
     /// Clamped dot origin of the visible region.
     pub origin: (u32, u32),
-    /// Cells occupied by the visible region.
-    pub target: Rect,
+    /// Display coordinates occupied by the visible region.
+    pub target: Area,
     /// Whether the minimap can be toggled in this layout.
     pub minimap_available: bool,
     /// Visible minimap and its highlighted region.
@@ -265,11 +229,11 @@ pub struct PreviewGeometry {
 }
 
 impl PreviewGeometry {
-    /// Grid dot under the cell center, excluding cells outside the preview target.
+    /// Grid dot under a display unit center inside the preview target.
     /// Integer coordinates are dot centers. A trailing partial cell maps to the
     /// last dot it draws.
     pub(crate) fn dot_at(&self, column: u16, row: u16) -> Option<(f64, f64)> {
-        if !self.target.contains((column, row).into()) {
+        if !self.target.contains((column, row)) {
             return None;
         }
         let (dx, dy) = if self.zoom == Zoom::Fit {
@@ -278,8 +242,7 @@ impl PreviewGeometry {
                 f64::from(self.grid.1) / f64::from(self.target.height),
             )
         } else {
-            self.zoom
-                .dots_per_cell(self.grid, self.area, self.cell_aspect)
+            self.zoom.dots_per_unit(self.grid, self.area, self.units)
         };
         let last = |len: u32| f64::from(len.saturating_sub(1));
         Some((
@@ -295,14 +258,12 @@ impl PreviewGeometry {
         self.grid.0 > self.visible.0 || self.grid.1 > self.visible.1
     }
 
-    /// Whole dot distance for a keyboard cell step on each axis.
+    /// Whole dot distance for a keyboard step on each axis.
     pub fn pan_step(&self) -> (u32, u32) {
         if self.zoom == Zoom::Fit || self.target.is_empty() {
             return (1, 1);
         }
-        let (x, y) = self
-            .zoom
-            .dots_per_cell(self.grid, self.area, self.cell_aspect);
+        let (x, y) = self.zoom.dots_per_unit(self.grid, self.area, self.units);
         (x.round().max(1.0) as u32, y.round().max(1.0) as u32)
     }
 }
@@ -311,11 +272,11 @@ impl PreviewGeometry {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Minimap {
     /// Inset including its border.
-    pub frame: Rect,
+    pub frame: Area,
     /// Cells of the fitted image inside the border.
-    pub map: Rect,
+    pub map: Area,
     /// Map cells covering the visible dots, which stay undimmed.
-    pub viewport: Rect,
+    pub viewport: Area,
 }
 
 /// [`geometry_with_minimap`] with the default minimap size.
@@ -323,45 +284,38 @@ pub struct Minimap {
 pub(crate) fn geometry(
     viewport: &Viewport,
     grid: (u32, u32),
-    area: Rect,
-    cell_aspect: f64,
+    area: impl Into<Area>,
+    aspect: f64,
 ) -> PreviewGeometry {
-    geometry_with_minimap(
-        viewport,
-        grid,
-        area,
-        cell_aspect,
-        Some(default_minimap_inner(area)),
-    )
+    let mut surface = crate::ui::Renderer::default().surface(area.into().into(), false);
+    surface.units.aspect = aspect;
+    geometry_with_minimap(viewport, grid, surface)
 }
 
-/// Default largest map inside the border: the bordered frame takes up to a third of
-/// each preview dimension, capped at 18x10 cells.
-pub(crate) fn default_minimap_inner(area: Rect) -> Size {
-    let frame = Rect::new(0, 0, (area.width / 3).min(18), (area.height / 3).min(10));
-    Block::bordered().inner(frame).as_size()
-}
-
-/// Clamped visible region, target cells and optional minimap for this preview, with
-/// `minimap` as the largest map inside the border, or `None` when none can show.
+/// Projects the viewport and optional inset into display coordinates.
 pub(crate) fn geometry_with_minimap(
     viewport: &Viewport,
     grid: (u32, u32),
-    area: Rect,
-    cell_aspect: f64,
-    minimap: Option<Size>,
+    surface: Surface,
 ) -> PreviewGeometry {
+    let Surface {
+        area,
+        units,
+        minimap,
+        border,
+        ..
+    } = surface;
     let (w, h) = grid;
     let mut viewport = *viewport;
-    viewport.clamp(w, h, area, cell_aspect);
-    let visible = viewport.visible(w, h, area, cell_aspect);
+    viewport.clamp(w, h, area, units);
+    let visible = viewport.visible(w, h, area, units);
     // In(k) paints the partial edge dot as well, capped by the grid remaining from the origin
     // so painting never reads past the image. Other zooms paint exactly the visible region.
     let drawn = if let Zoom::In(k) = viewport.zoom {
         let k = u32::from(k);
         (
-            (w - viewport.x).min(u32::from(area.width).div_ceil(k)),
-            (h - viewport.y).min((u32::from(area.height) * 2).div_ceil(k)),
+            (w - viewport.x).min((u32::from(area.width) * u32::from(units.exact.0)).div_ceil(k)),
+            (h - viewport.y).min((u32::from(area.height) * u32::from(units.exact.1)).div_ceil(k)),
         )
     } else {
         visible
@@ -369,28 +323,40 @@ pub(crate) fn geometry_with_minimap(
     let (cw, ch) = if area.is_empty() || w == 0 || h == 0 {
         (0, 0)
     } else if viewport.zoom == Zoom::Fit {
-        fit_aspect(w, h, area, cell_aspect)
+        fit_aspect(w, h, area, units.aspect)
     } else {
-        let (dx, dy) = viewport.zoom.dots_per_cell(grid, area, cell_aspect);
+        let (dx, dy) = viewport.zoom.dots_per_unit(grid, area, units);
         (
             ((f64::from(drawn.0) / dx).ceil() as u16).min(area.width),
             ((f64::from(drawn.1) / dy).ceil() as u16).min(area.height),
         )
     };
     let target = if viewport.zoom == Zoom::Fit {
-        area.centered(Constraint::Length(cw), Constraint::Length(ch))
+        Area::new(
+            area.x + (area.width - cw).div_ceil(2),
+            area.y + (area.height - ch).div_ceil(2),
+            cw,
+            ch,
+        )
     } else {
-        Rect::new(area.x, area.y, cw, ch)
+        Area::new(area.x, area.y, cw, ch)
     };
-    let room = Block::bordered().inner(area);
+    let edges = border.saturating_mul(2);
     let inner = minimap
-        .map(|max| Rect::new(0, 0, max.width.min(room.width), max.height.min(room.height)))
+        .map(|(width, height)| {
+            Area::new(
+                0,
+                0,
+                width.min(area.width.saturating_sub(edges)),
+                height.min(area.height.saturating_sub(edges)),
+            )
+        })
         .filter(|inner| w > 0 && h > 0 && inner.width >= 3 && inner.height >= 3);
     let minimap_available = inner.is_some();
     let minimap = inner.filter(|_| !viewport.hide_minimap).map(|inner| {
-        let (mw, mh) = fit_aspect(w, h, inner, cell_aspect);
-        let frame = Rect::new(area.right() - mw - 2, area.y, mw + 2, mh + 2);
-        let map = Block::bordered().inner(frame);
+        let (mw, mh) = fit_aspect(w, h, inner, units.aspect);
+        let frame = Area::new(area.right() - mw - edges, area.y, mw + edges, mh + edges);
+        let map = Area::new(frame.x + border, frame.y + border, mw, mh);
         Minimap {
             frame,
             map,
@@ -401,7 +367,7 @@ pub(crate) fn geometry_with_minimap(
         grid,
         area,
         zoom: viewport.zoom,
-        cell_aspect,
+        units,
         visible,
         drawn,
         origin: (viewport.x, viewport.y),
@@ -412,31 +378,33 @@ pub(crate) fn geometry_with_minimap(
 }
 
 impl Viewport {
-    fn relative_center(&self, grid: (u32, u32), area: Rect, cell_aspect: f64) -> (f64, f64) {
+    fn relative_center(&self, grid: (u32, u32), area: Area, units: Units) -> (f64, f64) {
         if let Some(center) = self.center
             && center.origin == (self.x, self.y)
             && center.zoom == self.zoom
             && center.area == area
+            && center.units == units
         {
             return center.point;
         }
-        let visible = self.visible(grid.0, grid.1, area, cell_aspect);
+        let visible = self.visible(grid.0, grid.1, area, units);
         (
             (f64::from(self.x) + f64::from(visible.0) / 2.0) / f64::from(grid.0),
             (f64::from(self.y) + f64::from(visible.1) / 2.0) / f64::from(grid.1),
         )
     }
 
-    fn remember_center(&mut self, grid: (u32, u32), area: Rect, cell_aspect: f64) {
+    fn remember_center(&mut self, grid: (u32, u32), area: Area, units: Units) {
         if grid.0 == 0 || grid.1 == 0 {
             self.center = None;
             return;
         }
         self.center = Some(RelativeCenter {
-            point: self.relative_center(grid, area, cell_aspect),
+            point: self.relative_center(grid, area, units),
             origin: (self.x, self.y),
             zoom: self.zoom,
             area,
+            units,
         });
     }
 
@@ -449,21 +417,21 @@ impl Viewport {
 
     /// Whole dots that fit. A clipped edge dot is excluded so it stays reachable by panning
     /// and the status line does not report it as shown.
-    pub(crate) fn visible(&self, w: u32, h: u32, area: Rect, cell_aspect: f64) -> (u32, u32) {
+    pub(crate) fn visible(&self, w: u32, h: u32, area: Area, units: Units) -> (u32, u32) {
         if self.zoom == Zoom::Fit {
             return (w, h);
         }
         if area.is_empty() {
             return (0, 0);
         }
-        let (dx, dy) = self.zoom.dots_per_cell((w, h), area, cell_aspect);
+        let (dx, dy) = self.zoom.dots_per_unit((w, h), area, units);
         let count = |cells: u16, dots: f64| (f64::from(cells) * dots).floor() as u32;
         (w.min(count(area.width, dx)), h.min(count(area.height, dy)))
     }
 
     /// Keeps the visible region inside the grid.
-    pub(crate) fn clamp(&mut self, w: u32, h: u32, area: Rect, cell_aspect: f64) {
-        let (vw, vh) = self.visible(w, h, area, cell_aspect);
+    pub(crate) fn clamp(&mut self, w: u32, h: u32, area: Area, units: Units) {
+        let (vw, vh) = self.visible(w, h, area, units);
         self.x = self.x.min(w.saturating_sub(vw));
         self.y = self.y.min(h.saturating_sub(vh));
     }
@@ -473,15 +441,15 @@ impl Viewport {
         &mut self,
         old: (u32, u32),
         new: (u32, u32),
-        area: Rect,
-        cell_aspect: f64,
+        area: Area,
+        units: Units,
         transform: impl FnOnce((f64, f64)) -> (f64, f64),
     ) {
         if old.0 == 0 || old.1 == 0 || new.0 == 0 || new.1 == 0 {
             return;
         }
-        let center = transform(self.relative_center(old, area, cell_aspect));
-        let new_visible = self.visible(new.0, new.1, area, cell_aspect);
+        let center = transform(self.relative_center(old, area, units));
+        let new_visible = self.visible(new.0, new.1, area, units);
         let origin = |center: f64, new: u32, visible: u32| {
             (center * f64::from(new) - f64::from(visible) / 2.0)
                 .round()
@@ -489,12 +457,13 @@ impl Viewport {
         };
         self.x = origin(center.0, new.0, new_visible.0);
         self.y = origin(center.1, new.1, new_visible.1);
-        self.clamp(new.0, new.1, area, cell_aspect);
+        self.clamp(new.0, new.1, area, units);
         self.center = Some(RelativeCenter {
             point: center,
             origin: (self.x, self.y),
             zoom: self.zoom,
             area,
+            units,
         });
     }
 
@@ -502,11 +471,11 @@ impl Viewport {
     pub fn set_zoom(&mut self, zoom: Zoom, geometry: &PreviewGeometry) {
         self.zoom = zoom;
         let (w, h) = geometry.grid;
-        let next = self.visible(w, h, geometry.area, geometry.cell_aspect);
+        let next = self.visible(w, h, geometry.area, geometry.units);
         self.x = (geometry.origin.0 + geometry.visible.0 / 2).saturating_sub(next.0 / 2);
         self.y = (geometry.origin.1 + geometry.visible.1 / 2).saturating_sub(next.1 / 2);
-        self.clamp(w, h, geometry.area, geometry.cell_aspect);
-        self.remember_center((w, h), geometry.area, geometry.cell_aspect);
+        self.clamp(w, h, geometry.area, geometry.units);
+        self.remember_center((w, h), geometry.area, geometry.units);
     }
 
     /// Shifts the visible region by dots and clamps to the grid.
@@ -521,12 +490,12 @@ impl Viewport {
             geometry.grid.0,
             geometry.grid.1,
             geometry.area,
-            geometry.cell_aspect,
+            geometry.units,
         );
-        self.remember_center(geometry.grid, geometry.area, geometry.cell_aspect);
+        self.remember_center(geometry.grid, geometry.area, geometry.units);
     }
 
-    /// Centers the visible region on the dots under a terminal cell inside the map.
+    /// Centers the visible region on a display position inside the map.
     /// Does nothing without a minimap.
     pub fn center_on_minimap(&mut self, point: (u16, u16), geometry: &PreviewGeometry) {
         let Some(Minimap { map, .. }) = geometry.minimap else {
@@ -551,7 +520,7 @@ impl Viewport {
     }
 
     /// Map cells covering the visible dots, at least one cell on each axis.
-    pub(crate) fn viewport_rect(&self, w: u32, h: u32, visible: (u32, u32), map: Rect) -> Rect {
+    pub(crate) fn viewport_rect(&self, w: u32, h: u32, visible: (u32, u32), map: Area) -> Area {
         let project = |start: u32, length: u32, total: u32, cells: u16| {
             let first = (u64::from(start) * u64::from(cells) / u64::from(total)) as u16;
             let end =
@@ -560,13 +529,39 @@ impl Viewport {
         };
         let (x, width) = project(self.x, visible.0, w, map.width);
         let (y, height) = project(self.y, visible.1, h, map.height);
-        Rect::new(map.x + x, map.y + y, width, height)
+        Area::new(map.x + x, map.y + y, width, height)
     }
+}
+
+/// Grid index of the dot sampled for subcell (sx, sy) at Fit and Out(n).
+pub(crate) fn overview_dot(
+    geometry: &PreviewGeometry,
+    (cols, rows): (u32, u32),
+    sx: u32,
+    sy: u32,
+) -> usize {
+    let (w, h) = geometry.visible;
+    let (ox, oy) = geometry.origin;
+    let (cw, ch) = (geometry.target.width, geometry.target.height);
+    let (x, y) = if let Zoom::Out(n) = geometry.zoom {
+        (
+            ((f64::from(sx) + 0.5) * f64::from(n) / f64::from(cols)) as u32,
+            ((f64::from(sy) + 0.5) * f64::from(n) * geometry.units.aspect / f64::from(rows)) as u32,
+        )
+    } else {
+        (
+            ((u64::from(sx) * 2 + 1) * u64::from(w) / (u64::from(cw) * u64::from(cols) * 2)) as u32,
+            ((u64::from(sy) * 2 + 1) * u64::from(h) / (u64::from(ch) * u64::from(rows) * 2)) as u32,
+        )
+    };
+    let (x, y) = (x.min(w - 1), y.min(h - 1));
+    ((oy + y) * geometry.grid.0 + ox + x) as usize
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::{CELL_ASPECT, terminal_units};
 
     const STEPS: [Zoom; 8] = [
         Zoom::Fit,
@@ -580,12 +575,34 @@ mod tests {
     ];
 
     #[test]
+    fn pixel_surface_uses_square_dots_and_its_own_border() {
+        let surface = Surface {
+            area: Area::new(5, 7, 23, 17),
+            units: Units::default(),
+            border: 2,
+            minimap: Some((8, 8)),
+            samples: (1, 1),
+        };
+        let viewport = Viewport {
+            zoom: Zoom::In(2),
+            ..Viewport::default()
+        };
+        let g = geometry_with_minimap(&viewport, (64, 64), surface);
+        assert_eq!(g.visible, (11, 8));
+        assert_eq!(g.drawn, (12, 9));
+        assert_eq!(g.dot_at(8, 10), Some((1.25, 1.25)));
+        let inset = g.minimap.unwrap();
+        assert_eq!(inset.frame, Area::new(16, 7, 12, 12));
+        assert_eq!(inset.map, Area::new(18, 9, 8, 8));
+    }
+
+    #[test]
     fn cell_centers_map_to_dots_at_fit_out_and_in() {
-        let area = Rect::new(3, 5, 20, 10);
+        let area = Area::new(3, 5, 20, 10);
         for (zoom, target, first, second) in [
             (
                 Zoom::Fit,
-                Rect::new(3, 6, 20, 8),
+                Area::new(3, 6, 20, 8),
                 (2.0, 5.125),
                 (7.0, 16.375),
             ),
@@ -614,7 +631,7 @@ mod tests {
             zoom: Zoom::In(1),
             ..Viewport::default()
         };
-        let area = Rect::new(0, 0, 20, 10);
+        let area = Area::new(0, 0, 20, 10);
         for (grid, row, y) in [((10, 1), 0, 0.0), ((10, 3), 1, 2.0)] {
             let g = geometry(&viewport, grid, area, CELL_ASPECT);
             assert_eq!(g.dot_at(g.target.x, g.target.y + row), Some((0.0, y)));
@@ -625,9 +642,9 @@ mod tests {
     fn partial_edge_dots_remain_reachable() {
         for (zoom, area, visible, origin) in [
             // 47 columns at 3x clip the sixteenth column, while 23 rows at 3x and 31 rows at 4x clip the sixteenth row.
-            (Zoom::In(3), Rect::new(0, 0, 47, 24), (15, 16), (1, 0)),
-            (Zoom::In(3), Rect::new(0, 0, 48, 23), (16, 15), (0, 1)),
-            (Zoom::In(4), Rect::new(0, 0, 64, 31), (16, 15), (0, 1)),
+            (Zoom::In(3), Area::new(0, 0, 47, 24), (15, 16), (1, 0)),
+            (Zoom::In(3), Area::new(0, 0, 48, 23), (16, 15), (0, 1)),
+            (Zoom::In(4), Area::new(0, 0, 64, 31), (16, 15), (0, 1)),
         ] {
             let mut viewport = Viewport {
                 zoom,
@@ -657,14 +674,14 @@ mod tests {
     #[test]
     fn zoom_step_table_and_limits() {
         let grid = (1000, 1000);
-        let area = Rect::new(2, 3, 48, 18);
+        let area = Area::new(2, 3, 48, 18);
         for (i, zoom) in STEPS.into_iter().enumerate() {
             assert_eq!(
-                zoom.step(true, grid, area, CELL_ASPECT),
+                zoom.step(true, grid, area, terminal_units(CELL_ASPECT)),
                 STEPS[(i + 1).min(7)]
             );
             assert_eq!(
-                zoom.step(false, grid, area, CELL_ASPECT),
+                zoom.step(false, grid, area, terminal_units(CELL_ASPECT)),
                 STEPS[i.saturating_sub(1)]
             );
         }
@@ -685,14 +702,14 @@ mod tests {
             (480, Zoom::Fit),
             (600, Zoom::Fit),
         ] {
-            let area = Rect::new(0, 0, width, 100);
+            let area = Area::new(0, 0, width, 100);
             assert_eq!(
-                Zoom::Fit.step(true, grid, area, CELL_ASPECT),
+                Zoom::Fit.step(true, grid, area, terminal_units(CELL_ASPECT)),
                 first,
                 "width {width}"
             );
             assert_eq!(
-                first.step(false, grid, area, CELL_ASPECT),
+                first.step(false, grid, area, terminal_units(CELL_ASPECT)),
                 Zoom::Fit,
                 "width {width}"
             );
@@ -701,7 +718,7 @@ mod tests {
 
     #[test]
     fn visible_regions_targets_and_clamps_at_every_zoom() {
-        let area = Rect::new(2, 3, 48, 18);
+        let area = Area::new(2, 3, 48, 18);
         let grid = (1000, 1000);
         for (zoom, visible) in [
             (Zoom::Fit, grid),
@@ -727,7 +744,7 @@ mod tests {
             assert_eq!(
                 g.target,
                 if zoom == Zoom::Fit {
-                    Rect::new(6, 3, 40, 18)
+                    Area::new(6, 3, 40, 18)
                 } else {
                     area
                 }
@@ -750,7 +767,7 @@ mod tests {
 
     #[test]
     fn zoom_preserves_the_center_dot_and_clamps_at_edges() {
-        let area = Rect::new(0, 0, 48, 18);
+        let area = Area::new(0, 0, 48, 18);
         let grid = (1000, 1000);
         let mut viewport = Viewport::default();
         for zoom in STEPS.into_iter().chain(STEPS.into_iter().rev()) {
@@ -780,7 +797,7 @@ mod tests {
             zoom: Zoom::In(4),
             ..Default::default()
         };
-        let area = Rect::new(2, 3, 60, 30);
+        let area = Area::new(2, 3, 60, 30);
         let grid = (1000, 1000);
         let g = geometry(&viewport, grid, area, CELL_ASPECT);
         let map = g.minimap.unwrap().map;
@@ -796,7 +813,7 @@ mod tests {
 
     #[test]
     fn minimap_requires_grid_space_and_user_visibility() {
-        let area = Rect::new(2, 3, 48, 18);
+        let area = Area::new(2, 3, 48, 18);
         for zoom in STEPS {
             for hidden in [false, true] {
                 for grid in [(120, 120), (1, 1), (0, 0)] {
@@ -808,7 +825,7 @@ mod tests {
                     let g = geometry(&viewport, grid, area, CELL_ASPECT);
                     assert_eq!(g.minimap.is_some(), !hidden && grid.0 > 0 && grid.1 > 0);
                     assert!(
-                        geometry(&viewport, grid, Rect::new(0, 0, 10, 5), CELL_ASPECT)
+                        geometry(&viewport, grid, Area::new(0, 0, 10, 5), CELL_ASPECT)
                             .minimap
                             .is_none()
                     );
@@ -824,16 +841,16 @@ mod tests {
         assert_eq!(
             geometry(&viewport, (120, 120), area, CELL_ASPECT).minimap,
             Some(Minimap {
-                frame: Rect::new(39, 3, 11, 6),
-                map: Rect::new(40, 4, 9, 4),
-                viewport: Rect::new(45, 6, 4, 2),
+                frame: Area::new(39, 3, 11, 6),
+                map: Area::new(40, 4, 9, 4),
+                viewport: Area::new(45, 6, 4, 2),
             })
         );
     }
 
     #[test]
     fn minimap_frame_hugs_wide_map_at_top_right() {
-        let area = Rect::new(2, 3, 48, 18);
+        let area = Area::new(2, 3, 48, 18);
         let viewport = Viewport {
             zoom: Zoom::In(1),
             ..Viewport::default()
@@ -842,13 +859,13 @@ mod tests {
             geometry(&viewport, (480, 120), area, CELL_ASPECT)
                 .minimap
                 .map(|m| (m.frame, m.map)),
-            Some((Rect::new(34, 3, 16, 3), Rect::new(35, 4, 14, 1)))
+            Some((Area::new(34, 3, 16, 3), Area::new(35, 4, 14, 1)))
         );
     }
 
     #[test]
     fn minimap_click_keeps_one_cell_axis_in_place() {
-        let area = Rect::new(2, 3, 48, 18);
+        let area = Area::new(2, 3, 48, 18);
         let grid = (480, 120);
         for y in [0, 120] {
             let mut viewport = Viewport {
@@ -874,9 +891,9 @@ mod tests {
                 ..Viewport::default()
             };
             for area in [
-                Rect::default(),
-                Rect::new(2, 3, 0, 5),
-                Rect::new(2, 3, 5, 0),
+                Area::default(),
+                Area::new(2, 3, 0, 5),
+                Area::new(2, 3, 5, 0),
             ] {
                 let g = geometry(&viewport, (100, 100), area, CELL_ASPECT);
                 assert!(g.target.is_empty());
@@ -884,15 +901,15 @@ mod tests {
             }
         }
         assert_eq!(
-            fit_aspect(120, 120, Rect::new(0, 0, 60, 40), CELL_ASPECT),
+            fit_aspect(120, 120, Area::new(0, 0, 60, 40), CELL_ASPECT),
             (60, 26)
         );
         assert_eq!(
-            fit_aspect(120, 120, Rect::new(0, 0, 20, 5), CELL_ASPECT),
+            fit_aspect(120, 120, Area::new(0, 0, 20, 5), CELL_ASPECT),
             (11, 5)
         );
         assert_eq!(
-            fit_aspect(1, 1000, Rect::new(0, 0, 1, 1), CELL_ASPECT),
+            fit_aspect(1, 1000, Area::new(0, 0, 1, 1), CELL_ASPECT),
             (1, 1)
         );
     }

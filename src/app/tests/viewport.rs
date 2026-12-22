@@ -402,7 +402,7 @@ fn minimap_drag_pauses_over_panel_and_resumes_outside_the_map() {
     assert!(app.pointer.preview_drag().is_some_and(|drag| drag.minimap));
     let back = (minimap.frame.x, minimap.frame.bottom());
     assert!(layout.preview.contains(back.into()));
-    assert!(!minimap.frame.contains(back.into()));
+    assert!(!minimap.frame.contains(back));
     let geometry = app.geometry(layout.preview);
     drag(&mut app, back.0, back.1, &geometry, screen);
     assert_eq!((app.view.viewport.x, app.view.viewport.y), centered);

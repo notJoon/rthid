@@ -97,14 +97,14 @@ impl Modifiers {
     };
 }
 
-/// Pointer input located in terminal cells.
+/// Pointer input in the display coordinates of the preview surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Pointer {
     /// Action reported at the current position.
     pub kind: PointerKind,
-    /// Horizontal cell offset from the left edge.
+    /// Horizontal display offset from the left edge.
     pub column: u16,
-    /// Vertical cell offset from the top edge.
+    /// Vertical display offset from the top edge.
     pub row: u16,
     /// Keyboard modifiers held during this action.
     pub modifiers: Modifiers,

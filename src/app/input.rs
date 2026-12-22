@@ -380,7 +380,7 @@ impl App {
                 code != KeyCode::Char('-'),
                 geometry.grid,
                 geometry.area,
-                geometry.cell_aspect,
+                geometry.units,
             ))),
             _ if self.focus == Focus::Preview => {
                 pan_delta(code, geometry.visible, geometry.pan_step())

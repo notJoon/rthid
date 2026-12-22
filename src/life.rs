@@ -12,9 +12,8 @@
 use std::time::{Duration, Instant};
 
 use crate::{
-    cells::{self, Glyphs},
     memo::Memo,
-    viewport::PreviewGeometry,
+    viewport::{PreviewGeometry, Zoom, overview_dot},
 };
 
 const LIFE_INTERVAL: Duration = Duration::from_millis(250);
@@ -31,8 +30,11 @@ pub(crate) struct Preview<'a> {
     pub covered: bool,
     /// Dither indices and their version, when built.
     pub dither: Option<(&'a [u8], u64)>,
+    /// Palette index for an empty board site.
     pub paper: u8,
-    pub glyphs: Glyphs,
+    /// Board samples per display unit.
+    pub samples: (u32, u32),
+    /// Visible portion of the dither used to seed the board.
     pub geometry: PreviewGeometry,
 }
 
@@ -43,10 +45,11 @@ pub(crate) struct Life {
     covered: bool,
     /// Keyed by the dither version and preview geometry it was sampled from;
     /// None inside when nothing is visible.
-    board: Memo<(u64, PreviewGeometry), Option<Board>>,
+    board: Memo<(u64, PreviewGeometry, (u32, u32)), Option<Board>>,
 }
 
 impl Life {
+    /// Switches the animation on or off.
     pub(crate) fn toggle(&mut self) {
         self.on = !self.on;
     }
@@ -58,7 +61,7 @@ impl Life {
         self.covered = preview.covered;
         match preview.dither {
             Some((dither, version)) if self.on && !preview.painting => {
-                let key = (version, preview.geometry);
+                let key = (version, preview.geometry, preview.samples);
                 self.board.update(key, || Board::new(dither, &preview));
             }
             _ => self.board.clear(),
@@ -87,6 +90,48 @@ impl Life {
     }
 }
 
+/// Samples the visible region of an indexed grid at the resolution the preview
+/// draws: one subcell at Fit and Out(n), one dot at In(k). The returned geometry
+/// renders the board back one sample per subcell or dot, without a minimap.
+fn sample_board(
+    indices: &[u8],
+    samples: (u32, u32),
+    geometry: &PreviewGeometry,
+) -> (Vec<u8>, PreviewGeometry) {
+    let (board, (w, h), zoom) = if let Zoom::In(_) = geometry.zoom {
+        let (w, h) = geometry.drawn;
+        let (ox, oy) = geometry.origin;
+        let board = (oy..oy + h)
+            .flat_map(|y| {
+                let start = (y * geometry.grid.0 + ox) as usize;
+                indices[start..start + w as usize].iter().copied()
+            })
+            .collect();
+        (board, (w, h), geometry.zoom)
+    } else {
+        let (cols, rows) = samples;
+        let w = u32::from(geometry.target.width) * cols;
+        let h = u32::from(geometry.target.height) * rows;
+        let board = (0..h)
+            .flat_map(|sy| {
+                (0..w).map(move |sx| indices[overview_dot(geometry, (cols, rows), sx, sy)])
+            })
+            .collect();
+        // Fit maps subcell n to board dot n.
+        (board, (w, h), Zoom::Fit)
+    };
+    let board_geometry = PreviewGeometry {
+        grid: (w, h),
+        zoom,
+        visible: (w, h),
+        drawn: (w, h),
+        origin: (0, 0),
+        minimap: None,
+        ..*geometry
+    };
+    (board, board_geometry)
+}
+
 struct Board {
     /// Draws the board one cell per subcell, or per dot at In(k).
     geometry: PreviewGeometry,
@@ -102,7 +147,7 @@ impl Board {
         if preview.geometry.target.is_empty() {
             return None;
         }
-        let (indices, geometry) = cells::screen_board(dither, preview.glyphs, &preview.geometry);
+        let (indices, geometry) = sample_board(dither, preview.samples, &preview.geometry);
         Some(Self {
             geometry,
             paper: preview.paper,
@@ -177,7 +222,7 @@ mod tests {
             covered: false,
             dither: Some((dither, 0)),
             paper,
-            glyphs: Glyphs::Sextant,
+            samples: (2, 3),
             geometry: geometry(&viewport, (width, height), area, 2.0),
         }
     }

@@ -3,10 +3,108 @@
 //! Paints into a ratatui buffer with half blocks or Sextant and Quadrant glyphs.
 //! The minimap is also called the inset.
 
+//! A dot is one pixel of the composed card grid. At the default 2.25 aspect a
+//! terminal cell splits into top and bottom halves that are nearly square. The
+//! status line prints the zoom scale as a percentage, so 100% means one dot per
+//! cell column.
+//!
+//! | Zoom     | Status          | Dots per cell, columns x rows |
+//! |----------|-----------------|------------------------------------|
+//! | `Fit`    | `Fit (sextant)` | whatever fits the whole grid       |
+//! | `Out(4)` | `25%`           | 4 x 9                              |
+//! | `Out(3)` | `33%`           | 3 x 6.75                           |
+//! | `Out(2)` | `50%`           | 2 x 4.5                            |
+//! | `In(1)`  | `100%`          | 1 x 2                              |
+//! | `In(2)`  | `200%`          | 1/2 x 1                            |
+//! | `In(3)`  | `300%`          | 1/3 x 2/3                          |
+//! | `In(4)`  | `400%`          | 1/4 x 1/2                          |
+//!
+//! # In(k): exact dots
+//!
+//! Every cell is `▀` with the top half cell as foreground and the bottom half
+//! cell as background, and a cell whose halves share a color is drawn as a
+//! space on that background. No color is mixed or dropped. A half cell is about
+//! 1.125 times taller than wide, so dots look slightly tall.
+//!
+//! At In(1) each dot fills one half cell, so a cell shows two vertically
+//! adjacent dots. Below an odd last row the bottom half keeps the terminal
+//! default color.
+//!
+//! ```text
+//! dots       cells
+//! a b c d    ▀▀▀▀    fg a b c d    bg e f g h
+//! e f g h
+//! i j k l    ▀▀▀▀    fg i j k l    bg m n o p
+//! m n o p
+//! ```
+//!
+//! At In(k) each dot fills k cell columns and k half rows. With an even k both
+//! halves of every cell come from the same dot, so In(2) and In(4) draw only
+//! spaces.
+//!
+//! ```text
+//! In(2)
+//! dots    half cells    cells, all spaces
+//! a b     a a b b       bg a a b b
+//! e f     a a b b
+//!         e e f f       bg e e f f
+//!         e e f f
+//! ```
+//!
+//! With an odd k a dot spans one and a half cells, so every other dot row
+//! boundary falls inside a cell and that cell keeps a `▀`.
+//!
+//! ```text
+//! In(3), one column
+//! dots    half rows    cell rows
+//! a       0 a          0  a over a    space, bg a
+//!         1 a
+//! e       2 a          1  a over e    ▀, fg a, bg e
+//!         3 e
+//!         4 e          2  e over e    space, bg e
+//!         5 e
+//! ```
+//!
+//! # Out(n) and Fit: sampled cells
+//!
+//! Many dots feed one cell. At Out(n) a cell covers n dot columns and
+//! n x the detected cell aspect in dot rows, so the image keeps its shape on screen.
+//! Fractional row counts are rounded at each half cell or subcell boundary, so
+//! at Out(2) and Out(3) neighbouring cells cover slightly different row counts.
+//! Fit uses the same rules with the block that fits the whole grid into
+//! [`PreviewGeometry::target`], and repeats dots when the grid is smaller than
+//! the target.
+//!
+//! Original averages every dot in each half cell box (`cells::average_rgb`) and
+//! then draws `▀` or a space like In(k). Dithered keeps exact palette colors. It
+//! takes one dot at the center of each glyph subcell, 2 x 2 for quadrant and
+//! 2 x 3 for sextant (`cells::render_overview_indexed`). Then `cells::reduce_cell`
+//! keeps the most frequent sample as background and the next distinct one as foreground,
+//! snaps any third color to the nearer of the two, and draws the quadrant or
+//! sextant glyph whose filled subcells hold the foreground. Fit reports that
+//! snap as `approximate` in the status line.
+//!
+//! ```text
+//! Out(4), one cell covers 4 x 9 dots
+//! row   Original             Quadrant    Sextant
+//! 0     t t t t              . . . .     . . . .
+//! 1     t t t t   top =      . . . .     . A . B
+//! 2     t t t t   mean of t  . A . B     . . . .
+//! 3     t t t t              . . . .     . . . .
+//! 4     b b b b              . . . .     . C . D
+//! 5     b b b b   bottom =   . . . .     . . . .
+//! 6     b b b b   mean of b  . C . D     . . . .
+//! 7     b b b b              . . . .     . E . F
+//! 8     b b b b              . . . .     . . . .
+//! ```
+//!
+//! With Original at Fit, a graphics backend and the brush off, the preview is drawn
+//! as a real image and none of these cells are painted.
+
 use crate::{
     memo::Memo,
     view::{Pixels, View},
-    viewport::{Minimap, PreviewGeometry, Viewport, Zoom},
+    viewport::{Minimap, PreviewGeometry, Zoom, overview_dot},
 };
 use image::RgbaImage;
 use ratatui::{
@@ -75,7 +173,8 @@ impl Glyphs {
         }
     }
 
-    fn subcells(self) -> (u32, u32) {
+    /// Sample columns and rows in a terminal cell.
+    pub(crate) fn subcells(self) -> (u32, u32) {
         match self {
             Self::Sextant => (2, 3),
             Self::Quadrant => (2, 2),
@@ -114,15 +213,18 @@ pub(crate) fn render_minimap(
     let Some(Minimap { frame, map, .. }) = geometry.minimap else {
         return;
     };
-    Clear.render(frame, buffer);
-    let mut fitted = crate::viewport::geometry_with_minimap(
-        &Viewport::default(),
-        geometry.grid,
-        map,
-        geometry.cell_aspect,
-        None,
-    );
-    fitted.target = map;
+    Clear.render(frame.into(), buffer);
+    let fitted = PreviewGeometry {
+        zoom: Zoom::Fit,
+        area: map,
+        target: map,
+        visible: geometry.grid,
+        drawn: geometry.grid,
+        origin: (0, 0),
+        minimap: None,
+        minimap_available: false,
+        ..*geometry
+    };
     render_overview(pixels, glyphs, &fitted, buffer, cache);
 }
 
@@ -159,7 +261,7 @@ fn write_cell(cell: &mut Cell, glyph: char, fg: Color, bg: Color) {
     cell.set_char(glyph).set_fg(fg).set_bg(bg);
 }
 
-/// Paints In(k) dot by dot, as drawn in the In(k) diagrams on [`Zoom`].
+/// Paints In(k) dot by dot, as drawn in the In(k) diagrams above.
 fn render_exact(pixels: Pixels<'_>, geometry: &PreviewGeometry, k: u8, buffer: &mut Buffer) {
     let (w, _) = geometry.grid;
     let area = geometry.target;
@@ -224,16 +326,18 @@ pub(crate) fn draw_minimap(
     render_minimap(pixels, glyphs, geometry, buffer, cache);
     Block::bordered()
         .border_style(Color::Gray)
-        .render(frame, buffer);
+        .render(frame.into(), buffer);
     map_rgb_colors(
         buffer,
-        map.positions().filter(|&pos| !viewport_rect.contains(pos)),
+        ratatui::layout::Rect::from(map)
+            .positions()
+            .filter(|&pos| !viewport_rect.contains(pos.into())),
         |[r, g, b]| Color::Rgb(r / 2, g / 2, b / 2),
     );
 }
 
 /// Samples the visible region into its target cells at Fit and Out(n), as drawn in
-/// the sampled cell diagram on [`Zoom`].
+/// the sampled cell diagram above.
 fn render_overview(
     pixels: Pixels<'_>,
     glyphs: Glyphs,
@@ -274,69 +378,7 @@ fn render_overview(
     }
 }
 
-/// Grid index of the dot sampled for subcell (sx, sy) at Fit and Out(n).
-fn overview_dot(geometry: &PreviewGeometry, (cols, rows): (u32, u32), sx: u32, sy: u32) -> usize {
-    let (w, h) = geometry.visible;
-    let (ox, oy) = geometry.origin;
-    let (cw, ch) = (geometry.target.width, geometry.target.height);
-    let (x, y) = if let Zoom::Out(n) = geometry.zoom {
-        (
-            ((f64::from(sx) + 0.5) * f64::from(n) / f64::from(cols)) as u32,
-            ((f64::from(sy) + 0.5) * f64::from(n) * geometry.cell_aspect / f64::from(rows)) as u32,
-        )
-    } else {
-        (
-            ((u64::from(sx) * 2 + 1) * u64::from(w) / (u64::from(cw) * u64::from(cols) * 2)) as u32,
-            ((u64::from(sy) * 2 + 1) * u64::from(h) / (u64::from(ch) * u64::from(rows) * 2)) as u32,
-        )
-    };
-    let (x, y) = (x.min(w - 1), y.min(h - 1));
-    ((oy + y) * geometry.grid.0 + ox + x) as usize
-}
-
-/// Samples the visible region of an indexed grid at the resolution the preview
-/// draws: one subcell at Fit and Out(n), one dot at In(k). The returned geometry
-/// renders the board back one sample per subcell or dot, without a minimap.
-pub(crate) fn screen_board(
-    indices: &[u8],
-    glyphs: Glyphs,
-    geometry: &PreviewGeometry,
-) -> (Vec<u8>, PreviewGeometry) {
-    let (board, (w, h), zoom) = if let Zoom::In(_) = geometry.zoom {
-        let (w, h) = geometry.drawn;
-        let (ox, oy) = geometry.origin;
-        let board = (oy..oy + h)
-            .flat_map(|y| {
-                let start = (y * geometry.grid.0 + ox) as usize;
-                indices[start..start + w as usize].iter().copied()
-            })
-            .collect();
-        (board, (w, h), geometry.zoom)
-    } else {
-        let (cols, rows) = glyphs.subcells();
-        let w = u32::from(geometry.target.width) * cols;
-        let h = u32::from(geometry.target.height) * rows;
-        let board = (0..h)
-            .flat_map(|sy| {
-                (0..w).map(move |sx| indices[overview_dot(geometry, (cols, rows), sx, sy)])
-            })
-            .collect();
-        // Fit maps subcell n to board dot n.
-        (board, (w, h), Zoom::Fit)
-    };
-    let board_geometry = PreviewGeometry {
-        grid: (w, h),
-        zoom,
-        visible: (w, h),
-        drawn: (w, h),
-        origin: (0, 0),
-        minimap: None,
-        ..*geometry
-    };
-    (board, board_geometry)
-}
-
-/// Draws averaged half blocks for RGB views, see the Original column on [`Zoom`].
+/// Draws averaged half blocks for RGB views, see the Original column above.
 /// Colors rebuild when the view, build version or preview geometry changes.
 fn render_overview_rgb(
     colors: impl FnOnce() -> Vec<Color>,
@@ -374,7 +416,7 @@ fn render_overview_rgb(
 }
 
 /// Samples one dot at each subcell center without averaging and draws one glyph per
-/// cell, see the Quadrant and Sextant columns on [`Zoom`]. Returns whether any cell
+/// cell, see the Quadrant and Sextant columns above. Returns whether any cell
 /// was approximated.
 fn render_overview_indexed(
     indices: &[u8],
@@ -447,7 +489,7 @@ fn reduce_cell(samples: &[u8], palette: &[PaletteColor]) -> (u32, u8, u8, bool) 
     (mask, fg, bg, approximate)
 }
 
-/// Averages the dots under each half cell, see the Original column on [`Zoom`].
+/// Averages the dots under each half cell, see the Original column above.
 /// Returns two color rows per cell row, in row major order.
 fn average_rgb(pixels: &RgbaImage, geometry: &PreviewGeometry) -> Vec<Color> {
     average_cells(geometry, |x0, y0, x1, y1| {
@@ -472,7 +514,7 @@ fn average_cells(
     let (w, h) = geometry.visible;
     let (ox, oy) = geometry.origin;
     let (dx, dy) = if let Zoom::Out(n) = geometry.zoom {
-        (f64::from(n), f64::from(n) * geometry.cell_aspect / 2.0)
+        (f64::from(n), f64::from(n) * geometry.units.aspect / 2.0)
     } else {
         (
             f64::from(w) / f64::from(cw),
@@ -505,7 +547,9 @@ fn average_cells(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::viewport::{CELL_ASPECT, fit_aspect, geometry};
+    use crate::ui::CELL_ASPECT;
+    use crate::viewport::Viewport;
+    use crate::viewport::{fit_aspect, geometry};
     use image::Rgba;
     use ratatui::layout::Constraint;
     use ratatui::{buffer::Buffer, layout::Rect, style::Color};
@@ -631,9 +675,14 @@ mod tests {
             &geometry,
             &mut buffer,
         );
-        assert!(map.positions().all(|pos| is_block(&buffer[pos])));
         assert!(
-            map.positions()
+            ratatui::layout::Rect::from(map)
+                .positions()
+                .all(|pos| is_block(&buffer[pos]))
+        );
+        assert!(
+            ratatui::layout::Rect::from(map)
+                .positions()
                 .any(|pos| !matches!(buffer[pos].symbol(), " " | "▀"))
         );
     }
@@ -667,20 +716,24 @@ mod tests {
         );
         Block::bordered()
             .border_style(Color::Gray)
-            .render(frame, &mut baseline);
+            .render(frame.into(), &mut baseline);
         let mut current = Buffer::empty(area);
         for (x, y) in [(0, 0), (60, 60), (1, 1), (120, 120), (0, 0), (1, 0), (1, 1)] {
             viewport.x = x;
             viewport.y = y;
-            let viewport_rect =
-                viewport.viewport_rect(w, h, viewport.visible(w, h, area, CELL_ASPECT), map);
+            let viewport_rect = viewport.viewport_rect(
+                w,
+                h,
+                viewport.visible(w, h, area.into(), crate::ui::terminal_units(CELL_ASPECT)),
+                map,
+            );
             render_with_new_caches(
                 indexed(&indices, &palette),
                 Glyphs::default(),
                 &crate::viewport::geometry(&viewport, (w, h), area, CELL_ASPECT),
                 &mut current,
             );
-            for pos in frame.positions() {
+            for pos in Rect::from(frame).positions() {
                 let original = &baseline[pos];
                 let cell = &current[pos];
                 assert_eq!(
@@ -689,7 +742,7 @@ mod tests {
                     "symbol at {pos:?}, pan {x},{y}"
                 );
                 let mut expected = original.clone();
-                if map.contains(pos) && !viewport_rect.contains(pos) {
+                if map.contains(pos.into()) && !viewport_rect.contains(pos.into()) {
                     let dim = |color| match color {
                         Color::Rgb(17, 34, 51) => Color::Rgb(8, 17, 25),
                         Color::Rgb(170, 187, 204) => Color::Rgb(85, 93, 102),
@@ -975,7 +1028,7 @@ mod tests {
                 &crate::viewport::geometry(&Viewport::default(), (4, 4), area, CELL_ASPECT),
                 &mut buffer,
             ));
-            let (cw, ch) = fit_aspect(4, 4, area, CELL_ASPECT);
+            let (cw, ch) = fit_aspect(4, 4, area.into(), CELL_ASPECT);
             let target = area.centered(Constraint::Length(cw), Constraint::Length(ch));
             assert_eq!((cw, ch), (width, 1));
             for (x, value) in expected.into_iter().enumerate() {
@@ -1027,7 +1080,7 @@ mod tests {
             &crate::viewport::geometry(&Viewport::default(), (1, 2), area, CELL_ASPECT),
             &mut buffer,
         ));
-        let (cw, ch) = fit_aspect(1, 2, area, CELL_ASPECT);
+        let (cw, ch) = fit_aspect(1, 2, area.into(), CELL_ASPECT);
         let target = area.centered(Constraint::Length(cw), Constraint::Length(ch));
         assert_eq!((cw, ch), (3, 2));
         for y in 0..ch {
@@ -1098,18 +1151,17 @@ mod tests {
             &mut OverviewCaches::default(),
         );
         let map = geometry.minimap.unwrap();
-        for pos in map.map.positions() {
-            let expected = if map.viewport.contains(pos) {
+        for pos in Rect::from(map.map).positions() {
+            let expected = if map.viewport.contains(pos.into()) {
                 Color::Rgb(40, 80, 120)
             } else {
                 Color::Rgb(20, 40, 60)
             };
             assert_eq!(buffer[pos].bg, expected);
         }
-        for pos in geometry
-            .target
+        for pos in Rect::from(geometry.target)
             .positions()
-            .filter(|&pos| !map.frame.contains(pos))
+            .filter(|&pos| !map.frame.contains(pos.into()))
         {
             assert_eq!(buffer[pos].bg, Color::Rgb(200, 100, 50));
         }
@@ -1150,7 +1202,7 @@ mod tests {
             &mut buffer,
             &mut Memo::default(),
         );
-        for pos in geometry.minimap.unwrap().map.positions() {
+        for pos in Rect::from(geometry.minimap.unwrap().map).positions() {
             assert_eq!(buffer[pos].bg, Color::Rgb(0, 0, 0));
         }
     }

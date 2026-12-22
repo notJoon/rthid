@@ -347,8 +347,7 @@ fn run() -> io::Result<()> {
     let loaded = store::load_or_builtin(config_path.as_deref());
     let mut app = App::with_exports(png, mass_svg, loaded);
     let term_program = std::env::var("TERM_PROGRAM").ok();
-    app.preview.minimap_inner = minimap_size;
-    app.preview.glyphs = glyphs.unwrap_or_else(|| Glyphs::for_terminal(term_program.as_deref()));
+    let glyphs = glyphs.unwrap_or_else(|| Glyphs::for_terminal(term_program.as_deref()));
     if let Some((path, (image, original))) = source {
         app.open_image(path, image, original);
     }
@@ -387,7 +386,8 @@ fn run() -> io::Result<()> {
                 .then(rthid_graphics::detect)
                 .flatten(),
         );
-        renderer.attach(&mut app);
+        renderer.minimap_inner = minimap_size;
+        renderer.glyphs = glyphs;
         event_loop(
             terminal,
             &mut app,
@@ -470,7 +470,7 @@ fn event_loop(
         if redraw || ticked {
             layout = ui::layout(layout.screen, app.document.layers().len());
             let started = Instant::now();
-            let rebuilt = app.sync(layout.preview);
+            let rebuilt = app.sync(renderer.preview_surface(app, layout.preview));
             if rebuilt {
                 log_timing(&mut debug_log, "sync", started.elapsed(), None)?;
             }
@@ -479,7 +479,13 @@ fn event_loop(
                     ui::draw(frame, app, &layout, renderer);
                 })?;
                 if redraw && let Some(log) = &mut debug_log {
-                    ui::log_minimap(app, log, &frame, &app.geometry(layout.preview))?;
+                    ui::log_minimap(
+                        renderer.glyphs,
+                        app,
+                        log,
+                        &frame,
+                        &app.geometry(renderer.preview_surface(app, layout.preview)),
+                    )?;
                 }
                 Ok(())
             })?;
@@ -514,11 +520,11 @@ fn event_loop(
                 redraw |= !matches!(event, Some(input::Input::Pointer(_)));
                 match event {
                     Some(input::Input::Key(key)) => {
-                        let geometry = app.geometry(layout.preview);
+                        let geometry = app.geometry(renderer.preview_surface(app, layout.preview));
                         renderer.handle_key(app, key, &geometry);
                     }
                     Some(input::Input::Pointer(mouse)) => {
-                        let geometry = app.geometry(layout.preview);
+                        let geometry = app.geometry(renderer.preview_surface(app, layout.preview));
                         redraw |= renderer.pointer(app, mouse, &geometry, &layout);
                     }
                     Some(input::Input::Paste(text)) => renderer.paste(app, &text),
@@ -526,7 +532,7 @@ fn event_loop(
                         app.end_layer_drag();
                         app.end_stroke();
                         layout = ui::layout(Size::new(width, height), app.document.layers().len());
-                        app.clamp_viewport(layout.preview);
+                        app.clamp_viewport(renderer.preview_surface(app, layout.preview));
                     }
                     None => {}
                 }

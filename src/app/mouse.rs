@@ -438,10 +438,9 @@ impl App {
             }
             return was_dragging;
         }
-        let (dx, dy) =
-            geometry
-                .zoom
-                .dots_per_cell(geometry.grid, geometry.area, geometry.cell_aspect);
+        let (dx, dy) = geometry
+            .zoom
+            .dots_per_unit(geometry.grid, geometry.area, geometry.units);
         let (sx, sy) = ((dx * 6.0).round() as i64, (dy * 6.0).round() as i64);
         match mouse.kind {
             PointerKind::Down(PointerButton::Left) | PointerKind::Drag(PointerButton::Left) => {
