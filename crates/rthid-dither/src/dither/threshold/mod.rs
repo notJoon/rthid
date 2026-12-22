@@ -12,9 +12,9 @@ use super::{QuantizeInput, nearest, tone_level};
 /// Quantizes prepared channels in rows from left to right.
 ///
 /// With N output levels, Tone picks `floor(v * (N - 1) + t)` clamped to
-/// 0..=N - 1. Color adds the offset `(t - 0.5) * 1.6 / max(1, N - 1)` equally to
-/// R, G and B, then picks the nearest palette color. This is not an
-/// optimized ordered quantizer that mixes the two closest colors.
+/// 0..=N - 1. Color adds the offset `(t - 0.5) * 1.6 / (N - 1)` equally to
+/// R, G and B, then picks the nearest palette color. N is at least 2. This is
+/// not an optimized ordered quantizer that mixes the two closest colors.
 pub(super) fn threshold(
     input: QuantizeInput,
     w: usize,
@@ -35,6 +35,7 @@ pub(super) fn threshold(
     }
 }
 
+// Calls `quantize` with each pixel and its threshold. Channels are only read.
 fn run<const N: usize>(
     channels: [Vec<f32>; N],
     w: usize,

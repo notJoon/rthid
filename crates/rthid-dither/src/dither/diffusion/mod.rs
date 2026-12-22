@@ -1,8 +1,14 @@
 //! Error diffusion with selectable neighbor weights and scan direction.
 //!
-//! Each kernel names the next pixel weight separately from its remaining taps.
-//! Both quantization modes use the same scan loop. Each row selects prepared
-//! offsets for its direction and carries the next pixel in scan order.
+//! Each kernel is a table in its own file with a next pixel weight, the other
+//! `(dx, dy, weight)` taps and an explicit divisor. Every kernel and both
+//! quantization modes run through the one loop in `run`, so traversal and
+//! numeric behavior stay identical across them.
+//!
+//! Adding a kernel means adding a table file with its `is_valid` assert, a
+//! `Kernel` variant with its entry in `Kernel::with_weights`, and contract and
+//! golden tests. There is no public kernel trait on purpose. The supported set
+//! is a closed enum.
 
 mod atkinson;
 mod floyd_steinberg;
@@ -66,7 +72,8 @@ pub enum Kernel {
 }
 
 impl Kernel {
-    // Dispatch outside the pixel loop so each instantiation sees constant taps and divisor.
+    // Hands the kernel's static table to `apply`. `diffuse` turns it into
+    // `ScanTaps` once per call, outside the pixel loop.
     fn with_weights<T>(self, apply: impl FnOnce(&'static Weights) -> T) -> T {
         match self {
             Self::Atkinson => apply(&ATKINSON),
@@ -78,15 +85,38 @@ impl Kernel {
     }
 }
 
+// A kernel table written for left to right rows. Right to left serpentine rows
+// use it mirrored through `ScanTaps`. The assert next to each table checks it
+// with `is_valid` at compile time.
+//
+// (next_pixel + tap weights) / divisor is the fraction of error spread. The
+// divisor is explicit rather than the weight sum because Atkinson spreads 6/8
+// on purpose. Taps outside the image are dropped, so the fraction holds for
+// interior pixels only.
 struct Weights {
-    // Weight for the next pixel in scan order, carried in a register by `run`.
+    // Weight for the pixel right after the current one in scan order. `run`
+    // carries that pixel's value outside `work`, so it is kept out of `taps`.
     next_pixel: u8,
-    // Every other neighbor as (dx, dy, weight), excluding the next pixel.
+    // Every other neighbor as (dx, dy, weight). dx is measured for a left to
+    // right row and dy counts rows down.
     taps: &'static [(isize, usize, u8)],
+    // Shared denominator for `next_pixel` and every tap weight.
     divisor: u8,
 }
 
 impl Weights {
+    // Checked at compile time by the assert next to each table. Every tap must
+    // - land on a later pixel than the next one in scan order, so dy > 0, or
+    //   dy == 0 and dx >= 2. Earlier pixels are already quantized, so error
+    //   sent there is lost. The next pixel (1, 0) is read into `run`'s carried
+    //   value before taps are spread, so a tap there is lost as well.
+    // - use a position no other tap uses. A repeat adds error there twice and
+    //   hides a table typo that the weight sum test still passes.
+    // - stay within two columns and two rows, because `run` skips bounds checks
+    //   for pixels two or more away from the left, right and bottom edges. A
+    //   wider tap there would write into the wrong row or panic past the end of
+    //   the buffer.
+    // Weight sums and the divisor are not checked here. A test covers the sums.
     const fn is_valid(&self) -> bool {
         let mut i = 0;
         while i < self.taps.len() {
@@ -107,22 +137,33 @@ impl Weights {
     }
 }
 
-// A kernel tap mirrored for one scan direction, with its index offset for the
-// image width. `dy` stays unsigned because error never goes to earlier rows.
+// A table tap prepared for one scan direction, with dx negated on right to
+// left rows. `dy` stays unsigned because error never goes to earlier rows.
 struct DirectedTap {
     dx: isize,
     dy: usize,
+    // dy * w + dx. Only valid where the target cannot cross a row edge, which
+    // is why `run` uses it for interior pixels only.
     index_offset: isize,
+    // Weight in the form `share` expects, the raw weight for Tone or
+    // weight / divisor for Color.
     factor: f64,
 }
 
+// Kernel taps prepared once per call for each scan direction. Offsets depend
+// on the image width, so a value is valid for one width only.
 struct ScanTaps {
+    // Factor for the next pixel, which `run` carries instead of tapping.
     next_pixel: f64,
+    // Taps for left to right rows.
     forward: Vec<DirectedTap>,
+    // Taps for right to left rows, present only for serpentine scans.
     mirrored: Option<Vec<DirectedTap>>,
 }
 
 impl ScanTaps {
+    // `factor` maps a raw table weight to the value stored in each tap, which
+    // is where Tone and Color choose their rounding.
     fn new(weights: &Weights, w: usize, serpentine: bool, factor: impl Fn(u8) -> f64) -> Self {
         let prepare = |step| {
             weights
@@ -159,7 +200,7 @@ pub(super) fn diffuse(input: QuantizeInput, w: usize, h: usize, settings: &Diffu
         let divisor = f64::from(weights.divisor);
         match input {
             QuantizeInput::Tone { luma, levels } => {
-                // Each level has one reconstruction value for the entire scan.
+                // Value of each tone level, q / levels, computed once instead of per pixel.
                 let targets: Vec<_> = (0..=levels as usize).map(|q| q as f64 / levels).collect();
                 run(
                     [luma],
@@ -192,12 +233,15 @@ pub(super) fn diffuse(input: QuantizeInput, w: usize, h: usize, settings: &Diffu
     })
 }
 
+// Target index for edge pixels, or None when the tap falls outside the image.
 fn checked_neighbor(x: usize, y: usize, w: usize, h: usize, tap: &DirectedTap) -> Option<usize> {
     let xx = x.wrapping_add_signed(tap.dx);
     let yy = y + tap.dy;
     (xx < w && yy < h).then(|| yy * w + xx)
 }
 
+// Adds error to every tap target `index` resolves. The index rule is a
+// parameter so interior and edge pixels share one loop.
 fn spread(
     taps: &[DirectedTap],
     index: impl Fn(&DirectedTap) -> Option<usize>,
@@ -210,6 +254,13 @@ fn spread(
     }
 }
 
+// Quantizes `work` in scan order and spreads each pixel's error to later
+// pixels. `quantize` returns the palette index and the value it stands for.
+// `share` scales one channel's error by a tap factor.
+//
+// The next pixel's updated value is never written back to `work`. It is
+// carried in `pending`, saving a store and reload per pixel, and is rounded to
+// f32 like a store so the output is unchanged.
 #[inline(always)]
 fn run<const N: usize>(
     mut work: [Vec<f32>; N],
@@ -220,7 +271,8 @@ fn run<const N: usize>(
     quantize: impl Fn([f64; N]) -> (usize, [f64; N]),
     share: impl Fn(f64, f64) -> f64,
 ) -> Vec<u8> {
-    // Table validation bounds every displacement to two pixels.
+    // `Weights::is_valid` caps taps at two columns and two rows, so pixels in
+    // these ranges can use index offsets without bounds checks.
     let interior_x = 2..w.saturating_sub(2);
     let interior_y = 0..h.saturating_sub(2);
     let mut out = vec![0; w * h];
@@ -237,7 +289,8 @@ fn run<const N: usize>(
             out[i] = q as u8;
             let errors: [f64; N] = std::array::from_fn(|c| (pixel[c] - target[c]) * strength);
 
-            // Carry the rounded next value directly into the next iteration.
+            // Read the next pixel before taps are spread. `is_valid` keeps
+            // taps off it, so no share written below is missed.
             if k + 1 < w {
                 let next = i.wrapping_add_signed(step);
                 pending = std::array::from_fn(|c| {

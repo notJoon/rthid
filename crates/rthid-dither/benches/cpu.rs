@@ -50,6 +50,7 @@ fn dither_diffusion(bencher: Bencher, kernel: Kernel) {
     );
 }
 
+/// Four colors so the nearest color search costs what a real palette does.
 #[divan::bench(args = KERNELS)]
 fn dither_diffusion_color(bencher: Bencher, kernel: Kernel) {
     let algorithm = Algorithm::Diffusion(Diffusion {

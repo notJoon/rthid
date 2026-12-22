@@ -1,6 +1,6 @@
 //! Jarvis Judice Ninke kernel, divisor 48.
 
-/// Taps whose weights sum to the divisor, so all of the error is spread.
+/// Next pixel and tap weights sum to the divisor, so all of the error is spread.
 pub(super) const JARVIS_JUDICE_NINKE: super::Weights = super::Weights {
     next_pixel: 7,
     taps: &[

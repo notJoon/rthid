@@ -22,12 +22,12 @@
 //!
 //! # Data flow
 //!
-//! A [`dither`] call validates the input and numeric options, returns all zeros
-//! for a single color palette, then converts RGB to `f32` channels with [`Tone`]
-//! applied. Tone mode collapses the channels to luma. Color mode keeps all three
-//! and normalizes the palette. The result is one
-//! palette index per pixel in row major order. Two-level Bayer with default tone
-//! compares byte luma directly against equivalent cutoffs.
+//! A [`dither`] call validates the input and numeric options and returns all
+//! zeros for a single color palette. Bayer in Tone mode with two colors and
+//! default tone then compares byte luma directly against equivalent cutoffs.
+//! Otherwise RGB becomes `f32` channels with [`Tone`] applied. Tone mode
+//! collapses them to luma. Color mode keeps all three and normalizes the
+//! palette. The result is one palette index per pixel in row major order.
 //!
 //! Inputs are borrowed and never mutated. Diffusion only changes buffers owned by
 //! the call, so comparing algorithms on the same input leaves no error behind.
@@ -113,13 +113,19 @@ pub enum Mode {
     Color,
 }
 
+// Prepared channels for one quantization mode. Owned so diffusion can update
+// them in place.
 enum QuantizeInput {
     Tone {
+        // Rec. 601 luma per pixel in 0..=1 after tone adjustment.
         luma: Vec<f32>,
+        // Palette length minus 1, at least 1 because one color returns early.
         levels: f64,
     },
     Color {
+        // Tone adjusted R, G and B in 0..=1.
         rgb: [Vec<f32>; 3],
+        // Palette colors scaled to 0..=1, in palette order so a match is the output index.
         colors: Vec<[f64; 3]>,
     },
 }
@@ -432,6 +438,7 @@ pub fn dither(rgba: &[u8], w: usize, h: usize, options: &Options) -> Vec<u8> {
     let input = match options.mode {
         Mode::Tone => {
             let [mut red, green, blue] = rgb;
+            // Luma reuses the red buffer and is rounded to f32 like every stored value.
             for ((r, &g), &b) in red.iter_mut().zip(&green).zip(&blue) {
                 *r = luma([*r, g, b].map(f64::from)) as f32;
             }
