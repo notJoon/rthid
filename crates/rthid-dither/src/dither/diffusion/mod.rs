@@ -298,13 +298,15 @@ fn run<const N: usize>(
     let interior_y = 0..h.saturating_sub(reach_y);
     let mut out = vec![0; w * h];
     for y in 0..h {
+        let row = y * w;
+        let row_is_interior = interior_y.contains(&y);
         let (mut x, step, taps) = match &scan.mirrored {
             Some(taps) if y % 2 == 1 => (w - 1, -1, taps),
             _ => (0, 1, &scan.forward),
         };
-        let mut pending: [f32; N] = std::array::from_fn(|c| work[c][y * w + x]);
+        let mut pending: [f32; N] = std::array::from_fn(|c| work[c][row + x]);
         for k in 0..w {
-            let i = y * w + x;
+            let i = row + x;
             let pixel = pending.map(f64::from);
             let (q, target) = quantize(pixel);
             out[i] = q as u8;
@@ -317,13 +319,13 @@ fn run<const N: usize>(
                     (f64::from(work[c][next]) + share(errors[c], scan.next_pixel)) as f32
                 });
             }
-            let add = |j: usize, weight| {
+            let add = |j: usize, factor| {
                 for c in 0..N {
                     let v = &mut work[c][j];
-                    *v = (f64::from(*v) + share(errors[c], weight)) as f32;
+                    *v = (f64::from(*v) + share(errors[c], factor)) as f32;
                 }
             };
-            if interior_y.contains(&y) && interior_x.contains(&x) {
+            if row_is_interior && interior_x.contains(&x) {
                 spread(
                     taps,
                     |tap| Some(i.wrapping_add_signed(tap.index_offset)),

@@ -286,22 +286,24 @@ fn tone_table(adjust: impl Fn(f32) -> f32) -> [f32; 256] {
 }
 
 fn to_channels(rgba: &[u8], w: usize, h: usize, tone: &Tone) -> [Vec<f32>; 3] {
-    let n = rgba.len() / 4;
-    let mut channels = [vec![0.0; n], vec![0.0; n], vec![0.0; n]];
+    let pixels = rgba.as_chunks::<4>().0;
     let adjust = tone_adjustment(tone);
-    if tone.sharpen <= 0.0 && n >= 256 {
+    if tone.sharpen <= 0.0 && pixels.len() >= 256 {
         let table = tone_table(adjust);
-        for (c, channel) in channels.iter_mut().enumerate() {
-            for (value, pixel) in channel.iter_mut().zip(rgba.as_chunks::<4>().0) {
-                *value = table[usize::from(pixel[c])];
-            }
-        }
-        return channels;
+        return std::array::from_fn(|c| {
+            pixels
+                .iter()
+                .map(|pixel| table[usize::from(pixel[c])])
+                .collect()
+        });
     }
-    for (c, channel) in channels.iter_mut().enumerate() {
-        for (value, pixel) in channel.iter_mut().zip(rgba.as_chunks::<4>().0) {
-            *value = normalized_byte(pixel[c]);
-        }
+    let mut channels: [Vec<f32>; 3] = std::array::from_fn(|c| {
+        pixels
+            .iter()
+            .map(|pixel| normalized_byte(pixel[c]))
+            .collect()
+    });
+    for channel in &mut channels {
         if tone.sharpen > 0.0 {
             let blurred = box_blur3(channel, w, h);
             for (value, blur) in channel.iter_mut().zip(blurred) {
@@ -335,11 +337,10 @@ fn to_luma(rgba: &[u8], w: usize, h: usize, tone: &Tone) -> Vec<f32> {
 }
 
 fn adjusted_luma(pixels: &[[u8; 4]], adjust: impl Fn(u8) -> f32) -> Vec<f32> {
-    let mut values = vec![0.0; pixels.len()];
-    for (value, &[r, g, b, _]) in values.iter_mut().zip(pixels) {
-        *value = luma([r, g, b].map(&adjust).map(f64::from)) as f32;
-    }
-    values
+    pixels
+        .iter()
+        .map(|&[r, g, b, _]| luma([r, g, b].map(&adjust).map(f64::from)) as f32)
+        .collect()
 }
 
 fn box_blur3(channel: &[f32], w: usize, h: usize) -> Vec<f32> {

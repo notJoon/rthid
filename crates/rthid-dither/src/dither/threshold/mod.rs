@@ -23,11 +23,11 @@ pub(super) fn threshold(
 ) -> Vec<u8> {
     match input {
         QuantizeInput::Tone { luma, levels } => {
-            run([luma], w, h, threshold, |[v], t| tone_level(v, levels, t))
+            run(&[luma], w, h, threshold, |[v], t| tone_level(v, levels, t))
         }
         QuantizeInput::Color { rgb, colors } => {
             let spread = 1.6 / (colors.len() - 1) as f64;
-            run(rgb, w, h, threshold, |px, t| {
+            run(&rgb, w, h, threshold, |px, t| {
                 let d = (t - 0.5) * spread;
                 nearest(px.map(|v| v + d), &colors)
             })
@@ -35,21 +35,22 @@ pub(super) fn threshold(
     }
 }
 
-// Calls `quantize` with each pixel and its threshold. Channels are only read.
+// Calls `quantize` with each pixel and its threshold.
 fn run<const N: usize>(
-    channels: [Vec<f32>; N],
+    channels: &[Vec<f32>; N],
     w: usize,
     h: usize,
     threshold: impl Fn(usize, usize) -> f64,
     quantize: impl Fn([f64; N], f64) -> usize,
 ) -> Vec<u8> {
-    let mut out = vec![0; w * h];
+    let mut out = Vec::with_capacity(w * h);
     for y in 0..h {
-        for x in 0..w {
-            let i = y * w + x;
+        let row = y * w;
+        out.extend((0..w).map(|x| {
+            let i = row + x;
             let pixel = std::array::from_fn(|c| f64::from(channels[c][i]));
-            out[i] = quantize(pixel, threshold(x, y)) as u8;
-        }
+            quantize(pixel, threshold(x, y)) as u8
+        }));
     }
     out
 }
