@@ -1,13 +1,9 @@
 //! Shared test input and layout helpers.
 
-use crate::input::{Key, KeyCode, Modifiers, PointerButton, PointerKind};
+use crate::input::{PointerButton, PointerKind};
+pub(crate) use crate::test_util::key;
 
 use crate::{app::App, viewport::PreviewGeometry};
-
-/// Creates an unmodified press.
-pub(crate) fn key(code: KeyCode) -> Key {
-    Key::new(code, Modifiers::NONE)
-}
 
 /// Presses the primary button on the measured preview.
 pub(crate) fn click(app: &mut App, x: u16, y: u16, geometry: &PreviewGeometry) -> bool {

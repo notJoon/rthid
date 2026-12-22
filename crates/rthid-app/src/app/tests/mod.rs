@@ -1,9 +1,10 @@
 use super::{
     input::pan_delta,
-    mouse::{Drag, LayerDrag, mouse_event},
+    mouse::{Drag, LayerDrag},
     *,
 };
 use crate::input::{Key, KeyCode, KeyKind, Modifiers, PointerButton, PointerKind};
+use crate::test_util::{app_at, jobs, select};
 use crate::viewport::Area;
 use crate::{
     Format,
@@ -34,7 +35,9 @@ mod viewport;
 
 impl App {
     fn handle_paste(&mut self, text: &str) {
-        self.paste(text, self.text_field().map(|_| text.to_owned()));
+        if self.paste(text) == Paste::Insert {
+            self.set_pasted_text(text.to_owned());
+        }
     }
 
     /// Sends pointer input with a preview or minimap target.
@@ -47,7 +50,7 @@ impl App {
     ) -> bool {
         let pos = (x, y);
         self.handle_mouse(
-            mouse_event(kind, x, y),
+            crate::input::Pointer::new(kind, x, y),
             geometry,
             geometry.region_at(pos),
             None,
@@ -94,10 +97,6 @@ fn take_changes(app: &mut App) -> Vec<Change> {
     changes
 }
 
-fn jobs(app: &mut App) -> Vec<Job> {
-    app.take_jobs().into_iter().map(|(job, _)| job).collect()
-}
-
 fn ctrl(app: &mut App, c: char) {
     app.handle_key(
         Key::new(KeyCode::Char(c), Modifiers::CONTROL),
@@ -139,19 +138,6 @@ fn press_at(app: &mut App, code: KeyCode, area: Area) -> bool {
     app.handle_key(key(code), &app.geometry(area.into()));
     app.sync(area.into());
     before != versions(app)
-}
-
-fn select(app: &mut App, setting: Setting) {
-    app.panel.select(
-        Row::Item(Setting::ALL.iter().position(|&row| row == setting).unwrap()),
-        &GROUP_LENS,
-    );
-}
-
-fn app_at(setting: Setting) -> App {
-    let mut app = App::builtin(RgbaImage::new(4, 4), None);
-    select(&mut app, setting);
-    app
 }
 
 fn grid_resize_fixture() -> App {

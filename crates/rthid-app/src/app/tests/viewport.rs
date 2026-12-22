@@ -470,3 +470,31 @@ fn surface_supplies_keyboard_and_wheel_pan_distances() {
     );
     assert_eq!(app.view.viewport.y, geometry.origin.1 + 16);
 }
+
+#[test]
+fn sync_clamps_after_layout_and_grid_changes() {
+    let mut app = App::builtin(RgbaImage::new(120, 80), None);
+    app.view.viewport.zoom = Zoom::In(1);
+    for (screen, dot, rotation, expected) in [
+        (Area::new(1, 1, 10, 5), 100, Rotation::R0, (110, 70)),
+        (Area::new(1, 1, 69, 36), 100, Rotation::R0, (51, 8)),
+        (Area::new(1, 1, 69, 36), 200, Rotation::R0, (0, 0)),
+        (Area::new(1, 1, 69, 36), 100, Rotation::R90, (0, 8)),
+    ] {
+        app.settings.card = Settings::for_pixels(120, 80).card;
+        app.settings.dot = dot;
+        app.settings.rotation = rotation;
+        app.view.viewport.x = 999;
+        app.view.viewport.y = 999;
+        app.sync(screen.into());
+        assert_eq!(
+            (app.view.viewport.x, app.view.viewport.y),
+            expected,
+            "screen={screen:?}, dot={dot}, rotation={rotation:?}"
+        );
+        assert_eq!(
+            app.grid_cache.grid().unwrap().dimensions(),
+            app.geometry(screen.into()).grid
+        );
+    }
+}

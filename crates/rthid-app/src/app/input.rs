@@ -7,7 +7,7 @@ use crate::selection::{Outcome, Row, Selection};
 use crate::{
     brush::{Brush, BrushRow},
     modal::{Effect, Modal, Next, Step},
-    settings::{GROUP_LENS, Setting, Settings, Template},
+    settings::{Setting, Settings, Template},
     store::Change,
     view::View,
     viewport::{PreviewGeometry, Zoom},
@@ -24,7 +24,7 @@ pub struct KeyOverlay {
 impl KeyOverlay {
     /// Handles overlay navigation and toggle keys and returns `false` when Esc closes it.
     fn handle_key(&mut self, key: Key) -> bool {
-        if key.modifiers.control || key.modifiers.alt {
+        if key.modifiers.command() {
             return true;
         }
         match key.code {
@@ -99,6 +99,17 @@ enum PreviewKey {
     Pan(i64, i64),
 }
 
+/// How a frontend finishes dispatching pasted text.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Paste {
+    /// Insert at the active cursor and submit the complete value.
+    Insert,
+    /// Reset the cursor to the end of the replacement path.
+    Replaced,
+    /// Redraw when the paste changed application state.
+    Handled(bool),
+}
+
 impl App {
     /// Fields a frontend displays together, including those behind a confirmation.
     pub fn text_fields(&self) -> [Option<crate::modal::TextField<'_>>; 2] {
@@ -112,7 +123,7 @@ impl App {
 
     /// Replaces the active field, ends any gesture and clears the notice.
     pub fn set_text(&mut self, text: String) -> bool {
-        if !self.replace_text(text) {
+        if !self.set_pasted_text(text) {
             return false;
         }
         self.pointer
@@ -121,30 +132,43 @@ impl App {
         true
     }
 
-    fn replace_text(&mut self, text: String) -> bool {
+    /// Replaces a pasted field value while preserving its notice.
+    pub fn set_pasted_text(&mut self, text: String) -> bool {
         self.modal
             .as_mut()
             .is_some_and(|modal| modal.set_text(text))
     }
 
-    /// Applies the edited field value or opens a dropped image outside dialogs.
-    /// Pasting ends gestures and preserves validation notices.
-    pub fn paste(&mut self, text: &str, edited: Option<String>) -> bool {
-        if let Some(value) = edited {
-            self.replace_text(value);
-        }
+    fn end_gestures(&mut self) -> bool {
         let stroke = self.pointer.has_stroke();
-        let reordered = self
-            .pointer
-            .end_active(&mut self.document, &mut self.layers);
+        self.pointer
+            .end_active(&mut self.document, &mut self.layers)
+            || stroke
+    }
+
+    /// Routes a drop to the path field or image loader and leaves ordinary insertion to the editor.
+    pub fn paste(&mut self, text: &str) -> Paste {
+        let changed = self.end_gestures();
         let closed = self.keys.take().is_some();
+        if let Some(field) = self.text_field() {
+            if matches!(field.id, crate::modal::FieldId::Path(_))
+                && let Some(path) = rthid_io::paste::dropped_path(text)
+            {
+                self.set_pasted_text(crate::modal::initial_text(
+                    &path.to_string_lossy(),
+                    field.max,
+                ));
+                return Paste::Replaced;
+            }
+            return Paste::Insert;
+        }
         if self.modal.is_none()
             && let Some(path) = rthid_io::paste::dropped_path(text)
         {
             self.request_open(path, None);
-            return true;
+            return Paste::Handled(true);
         }
-        stroke || reordered || closed || self.modal.is_some()
+        Paste::Handled(changed || closed || self.modal.is_some())
     }
 
     pub(super) fn apply_step(&mut self, mut step: Step) {
@@ -171,19 +195,16 @@ impl App {
 
     /// Handles global zoom and focus keys, then preview panning or parameter edits.
     pub fn handle_key(&mut self, key: Key, geometry: &PreviewGeometry) -> bool {
-        let stroke = self.pointer.has_stroke();
-        let reordered = self
-            .pointer
-            .end_active(&mut self.document, &mut self.layers);
+        let gestures = self.end_gestures();
         if key.kind == KeyKind::Release {
-            return stroke || reordered;
+            return gestures;
         }
         if key.modifiers.control && key.code == KeyCode::Char('c') {
             self.quit = true;
             return true;
         }
         let cleared = self.notice.take().is_some();
-        let changed = cleared || stroke || reordered;
+        let changed = cleared || gestures;
         if let Some(keys) = &mut self.keys {
             if !keys.handle_key(key) {
                 self.keys = None;
@@ -202,7 +223,7 @@ impl App {
             }
             return true;
         }
-        if key.modifiers.control || key.modifiers.alt {
+        if key.modifiers.command() {
             return changed;
         }
         if let Some(mut modal) = self.modal.take() {
@@ -361,22 +382,21 @@ impl App {
     }
 
     fn handle_panel_key(&mut self, key: Key) -> Outcome<usize> {
-        let lens = GROUP_LENS;
         if !matches!(
             key.code,
             KeyCode::Up | KeyCode::Down | KeyCode::Char('k' | 'j')
         ) {
-            return self.panel.handle_key(key, &lens);
+            return self.panel.handle_key(key);
         }
         // Inactive rows are skipped here, not in Outline. Move this into the widget if another list needs disabled rows.
-        let start = self.panel.selected(&lens);
+        let start = self.panel.selected();
         loop {
-            let before = self.panel.selected(&lens);
-            let outcome = self.panel.handle_key(key, &lens);
-            let after = self.panel.selected(&lens);
+            let before = self.panel.selected();
+            let outcome = self.panel.handle_key(key);
+            let after = self.panel.selected();
             if after == before {
                 if let Some(row) = start {
-                    self.panel.select(row, &lens);
+                    self.panel.select(row);
                 }
                 return outcome;
             }

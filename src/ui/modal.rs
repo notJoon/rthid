@@ -1,10 +1,5 @@
 //! Dialog layout, row styles and key hints for the terminal.
 
-use crate::{
-    Format,
-    modal::Confirm,
-    modal::{Ctx, Editor, Modal},
-};
 use ratatui::{
     layout::{Constraint, Layout, Rect},
     text::Line,
@@ -14,10 +9,19 @@ use ratatui::{
     style::{Color, Modifier, Style},
     text::Span,
 };
+use rthid_app::{
+    Format,
+    modal::Confirm,
+    modal::{Ctx, Editor, Modal},
+};
 use rthid_widgets::{Dialog, Hint, ListView, TextInput};
 
 /// Dialog and content rectangles used by the terminal.
-pub struct ModalLayout {
+pub struct ModalLayout<'a> {
+    /// Heading shared by layout and painting.
+    pub(super) title: &'a str,
+    /// Styled content used to measure and paint the dialog.
+    pub(super) rows: Vec<Line<'static>>,
     /// Border and title rectangle.
     pub dialog: Rect,
     /// Active text field, when present.
@@ -27,134 +31,71 @@ pub struct ModalLayout {
 }
 
 /// Computes dialog and content rectangles without changing selection or scroll.
-pub(super) fn modal_layout(
-    modal: &Modal,
+pub(super) fn modal_layout<'a>(
+    modal: &'a Modal,
     preview: Rect,
     screen: Rect,
     ctx: &Ctx<'_>,
     view: &ListView,
-) -> ModalLayout {
-    if let Modal::Dropdown(dropdown) = modal {
-        let entries = dropdown.entries();
-        let width = entries
-            .iter()
-            .map(|(_, line)| Line::raw(*line).width())
-            .max()
-            .unwrap_or(0) as u16;
+) -> ModalLayout<'a> {
+    let title = modal.title();
+    let rows = if let Some(question) = modal.question() {
+        confirm_lines(question)
+    } else {
+        match modal {
+            Modal::Dropdown(d) => dropdown_rows(d),
+            Modal::Editor(e) => editor_rows(e),
+            Modal::Presets { .. } => ctx
+                .palettes
+                .iter()
+                .map(|p| Line::raw(p.label(ctx.settings)))
+                .collect(),
+            Modal::Templates {
+                prompt: Some(input),
+                ..
+            } => vec![Line::raw(format!("Name: {input}"))],
+            Modal::Templates { .. } if ctx.templates.is_empty() => {
+                vec![Line::raw("n: save current settings")]
+            }
+            Modal::Templates { .. } => ctx.templates.iter().map(|t| Line::raw(t.label())).collect(),
+            Modal::OpenFile(p) => p.labels().map(Line::raw).collect(),
+            Modal::Confirm { .. } => unreachable!(),
+        }
+    };
+    let mut width = rows.iter().map(Line::width).max().unwrap_or(0);
+    let mut height = rows.len();
+    if matches!(modal, Modal::Dropdown(_)) {
         let visible = screen.height.saturating_sub(2);
-        let scrollbar = entries.len() > usize::from(visible) && visible > 2;
+        let scrollbar = height > usize::from(visible) && visible > 2;
         let dialog = Dialog {
-            title: dropdown.setting.list_title().unwrap(),
+            title,
             min_width: 0,
         }
         .anchored_area(
             preview,
             screen,
             (
-                width.saturating_add(u16::from(scrollbar)),
-                entries.len() as u16,
+                (width as u16).saturating_add(u16::from(scrollbar)),
+                height as u16,
             ),
         );
         return ModalLayout {
+            title,
+            rows,
             dialog,
             field: None,
             list: Some(Block::bordered().inner(dialog)),
         };
     }
-    let (title, width, height) = match modal {
-        Modal::Dropdown(_) => unreachable!(),
-        Modal::Confirm { question, .. }
-        | Modal::Presets {
-            confirm: Some((question, _)),
-            ..
-        }
-        | Modal::Templates {
-            confirm: Some((question, _)),
-            ..
-        } => {
-            let lines = confirm_lines(question);
-            (
-                question.message(),
-                lines.iter().map(Line::width).max().unwrap_or(0),
-                lines.len(),
-            )
-        }
-        Modal::OpenFile(picker) => (
-            if picker.export.is_some() {
-                "Export"
-            } else {
-                "Open image"
-            },
-            picker
-                .entries
-                .iter()
-                .enumerate()
-                .map(|(index, entry)| {
-                    Line::raw(&entry.name).width()
-                        + if picker.sessions[index] {
-                            " [session]".len()
-                        } else {
-                            usize::from(entry.dir)
-                        }
-                })
-                .chain([Line::raw(picker.input.as_str()).width()])
-                .chain(
-                    picker
-                        .export
-                        .as_ref()
-                        .and_then(|export| picker.export_placeholder(export))
-                        .map(|path| Line::raw(path.to_string_lossy()).width()),
-                )
-                .max()
-                .unwrap_or(0),
-            picker
-                .entries
-                .len()
-                .saturating_add(if picker.export.is_some() { 2 } else { 1 }),
-        ),
-        Modal::Presets { confirm, .. } => (
-            confirm
-                .as_ref()
-                .map_or("Presets", |(question, _)| question.message()),
-            preset_rows(ctx).iter().map(Line::width).max().unwrap_or(0),
-            ctx.palettes.iter().len(),
-        ),
-        Modal::Templates {
-            prompt, confirm, ..
-        } => (
-            confirm.as_ref().map_or(
-                if prompt.is_some() {
-                    "Save template"
-                } else {
-                    "Templates"
-                },
-                |(question, _)| question.message(),
-            ),
-            prompt.as_ref().map_or_else(
-                || {
-                    template_rows(ctx)
-                        .iter()
-                        .map(Line::width)
-                        .max()
-                        .unwrap_or(0)
-                },
-                |input| Line::raw(format!("Name: {}", input.as_str())).width(),
-            ),
-            if prompt.is_some() {
-                1
-            } else {
-                ctx.templates.len().max(1)
-            },
-        ),
-        Modal::Editor(editor) => {
-            let width = editor_rows(editor)
-                .iter()
-                .map(Line::width)
-                .max()
-                .unwrap_or(0);
-            ("Preset editor", width, editor.row_count())
-        }
-    };
+    if let Modal::OpenFile(picker) = modal {
+        let [Some(path), _] = modal.fields() else {
+            unreachable!()
+        };
+        width = width
+            .max(Line::raw(path.value).width())
+            .max(Line::raw(path.placeholder.unwrap_or_default()).width());
+        height = height.saturating_add(if picker.export.is_some() { 2 } else { 1 });
+    }
     let lay_out = |width: usize| {
         let dialog = Dialog {
             title,
@@ -170,13 +111,7 @@ pub(super) fn modal_layout(
         );
         let inner = Block::bordered().inner(dialog);
         let (field, list) = match modal {
-            Modal::Confirm { .. }
-            | Modal::Presets {
-                confirm: Some(_), ..
-            }
-            | Modal::Templates {
-                confirm: Some(_), ..
-            } => (None, None),
+            _ if modal.question().is_some() => (None, None),
             Modal::OpenFile(picker) => {
                 let [field, list] = Layout::vertical([
                     Constraint::Length(if picker.export.is_some() { 2 } else { 1 }),
@@ -193,79 +128,32 @@ pub(super) fn modal_layout(
                 None,
             ),
             Modal::Editor(editor) => {
-                let field = editor.input.as_ref().and_then(|_| {
-                    let row =
-                        view.selected_row(editor.selected_row(), inner, None, editor.row_count())?;
-                    (row.width > 2).then(|| Rect::new(row.x + 2, row.y, row.width - 2, 1))
-                });
+                let field = editor_field(editor, inner, view);
                 (field, Some(inner))
             }
             _ => (None, Some(inner)),
         };
-        ModalLayout {
-            dialog,
-            field,
-            list,
-        }
+        (dialog, field, list)
     };
-    let layout = lay_out(width);
-    // Reserve the scrollbar width so the scrollbar column does not clip text.
-    if layout
-        .list
-        .is_some_and(|list| modal.row_count(ctx) > usize::from(list.height) && list.height > 2)
-    {
-        lay_out(width.saturating_add(1))
-    } else {
-        layout
+    let (mut dialog, mut field, mut list) = lay_out(width);
+    if list.is_some_and(|area| modal.row_count(ctx) > usize::from(area.height) && area.height > 2) {
+        (dialog, field, list) = lay_out(width.saturating_add(1));
+    }
+    ModalLayout {
+        title,
+        rows,
+        dialog,
+        field,
+        list,
     }
 }
 
-/// Preset labels shared by dialog measurement and drawing.
-pub(crate) fn preset_rows(ctx: &Ctx<'_>) -> Vec<Line<'static>> {
-    ctx.palettes
-        .iter()
-        .map(|preset| {
-            Line::raw(format!(
-                "{}{}{}",
-                if ctx.settings.uses(preset) {
-                    "* "
-                } else {
-                    "  "
-                },
-                preset.name,
-                if preset.builtin { " (built-in)" } else { "" }
-            ))
-        })
-        .collect()
-}
-
-/// Template labels or the empty hint shared by dialog measurement and drawing.
-pub(crate) fn template_rows(ctx: &Ctx<'_>) -> Vec<Line<'static>> {
-    if ctx.templates.is_empty() {
-        vec![Line::raw("n: save current settings")]
-    } else {
-        ctx.templates
-            .iter()
-            .map(|template| {
-                let mut row = format!(
-                    "{} | {} | {} | {} | {} {:.2} mm",
-                    template.name,
-                    template.palette_name,
-                    crate::settings::mode_label(template.mode),
-                    template.dither.label(),
-                    template.card.label,
-                    f64::from(template.dot) / 100.0
-                );
-                if template.margin != 0 {
-                    row += &format!(" +{:.1} mm margin", f64::from(template.margin) / 10.0);
-                }
-                if template.bleed != 0 {
-                    row += &format!(" +{} mm bleed", template.bleed);
-                }
-                Line::raw(row)
-            })
-            .collect()
-    }
+/// Field on the selected editor row at the current scroll offset.
+pub(super) fn editor_field(editor: &Editor, inner: Rect, view: &ListView) -> Option<Rect> {
+    editor.input.as_ref().and_then(|_| {
+        let row = view.selected_row(editor.selected_row(), inner, None, editor.row_count())?;
+        (row.width > 2).then(|| Rect::new(row.x + 2, row.y, row.width - 2, 1))
+    })
 }
 
 /// Label before a preset editor row: the name row first, then numbered colors.
@@ -300,16 +188,19 @@ pub(crate) fn editor_rows(editor: &Editor) -> Vec<Line<'static>> {
         editor
             .draft
             .mode
-            .map_or("keep", crate::settings::mode_label)
+            .map_or("keep", rthid_app::settings::mode_label)
     )));
     rows
 }
 
 /// Key descriptions for the component currently receiving input.
 pub(super) fn modal_hints(modal: &Modal, ctx: &Ctx<'_>) -> Vec<Hint> {
+    if let Some(question) = modal.question() {
+        return confirm_hints(question).to_vec();
+    }
     match modal {
         Modal::Dropdown(_) => vec![ListView::MOVE, ListView::SUBMIT, ListView::CANCEL],
-        Modal::Confirm { question, .. } => confirm_hints(question).to_vec(),
+        Modal::Confirm { .. } => unreachable!(),
         Modal::OpenFile(picker) => {
             if let Some(export) = &picker.export {
                 let mut hints = vec![
@@ -320,14 +211,16 @@ pub(super) fn modal_hints(modal: &Modal, ctx: &Ctx<'_>) -> Vec<Hint> {
                 if export.format != Format::Svg {
                     hints.push(Hint::new("F2", "path/DPI"));
                 }
-                if !export.editing_dpi && !picker.entries.is_empty() {
+                if modal.fields()[0].as_ref().is_some_and(|path| path.active)
+                    && !picker.entries.is_empty()
+                {
                     hints.push(Hint::new("Up/Down", "select"));
                 }
                 return hints;
             }
             let listed = !picker.entries.is_empty();
             [
-                (picker.typed || listed).then_some(Hint::new("Enter", "open")),
+                picker.can_open().then_some(Hint::new("Enter", "open")),
                 Some(ListView::CANCEL),
                 listed.then_some(Hint::new("Up/Down", "select")),
                 Some(TextInput::CURSOR),
@@ -336,14 +229,6 @@ pub(super) fn modal_hints(modal: &Modal, ctx: &Ctx<'_>) -> Vec<Hint> {
             .flatten()
             .collect()
         }
-        Modal::Presets {
-            confirm: Some((question, _)),
-            ..
-        }
-        | Modal::Templates {
-            confirm: Some((question, _)),
-            ..
-        } => confirm_hints(question).to_vec(),
         Modal::Presets { .. } => vec![
             Hint {
                 label: "apply",
@@ -431,7 +316,7 @@ pub(super) fn confirm_lines(question: &Confirm) -> Vec<Line<'static>> {
 }
 
 /// Styles dropdown section headers separately from choices.
-pub(super) fn dropdown_rows(dropdown: &crate::modal::Dropdown) -> Vec<Line<'static>> {
+pub(super) fn dropdown_rows(dropdown: &rthid_app::modal::Dropdown) -> Vec<Line<'static>> {
     dropdown
         .entries()
         .into_iter()

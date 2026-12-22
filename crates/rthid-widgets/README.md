@@ -80,8 +80,7 @@ remaining rows. Call `reset_scroll` when replacing a list to discard hits until 
 
 For grouped lists, pass the selected **visible** index to `render_outline`.
 Each group supplies a title, an exact size iterator of item lines, and a collapse
-flag. Collapsed items are never formatted. Check `matches_groups` before
-resolving hits when group sizes can change between frames.
+flag. Collapsed items are never formatted. Callers track row revisions when rows change meaning between draws.
 
 `Confirm::body(action, detail)` formats the choice labels and optional context.
 The caller keeps the question, its pending action and the approval rule.

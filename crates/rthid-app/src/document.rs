@@ -326,7 +326,7 @@ impl Document {
     }
 
     /// Saved layer content in composition order, excluding selection and history.
-    pub(crate) fn revision(&self) -> Revision {
+    pub fn revision(&self) -> Revision {
         Revision {
             document: self.id,
             layers: self

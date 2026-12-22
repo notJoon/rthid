@@ -1,17 +1,4 @@
-//! Keys, pointer input and pasted text delivered by a frontend.
-
-/// Input dispatched by the frontend event loop.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Input {
-    /// Keyboard transition with its modifiers.
-    Key(Key),
-    /// Pointer motion or button transition.
-    Pointer(Pointer),
-    /// Text supplied in one paste.
-    Paste(String),
-    /// New display width and height.
-    Resize(u16, u16),
-}
+//! Keys and pointer input delivered by a frontend.
 
 /// A key and the modifiers held when its state changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,10 +51,6 @@ pub enum KeyCode {
     Home,
     /// Jump to the end.
     End,
-    /// Navigate one page up.
-    PageUp,
-    /// Navigate one page down.
-    PageDown,
     /// Function key number.
     F(u8),
     /// An unbound key can still dismiss a confirmation.
@@ -103,6 +86,11 @@ pub struct Modifiers {
 }
 
 impl Modifiers {
+    /// Control or Alt reserves the key for command handling.
+    pub fn command(self) -> bool {
+        self.control || self.alt
+    }
+
     /// A key or pointer action without modifiers.
     pub const NONE: Self = Self {
         shift: false,
@@ -131,6 +119,18 @@ pub struct Pointer {
     pub y: u16,
     /// Keyboard modifiers held during this action.
     pub modifiers: Modifiers,
+}
+
+impl Pointer {
+    /// Creates a pointer event without keyboard modifiers.
+    pub fn new(kind: PointerKind, x: u16, y: u16) -> Self {
+        Self {
+            kind,
+            x,
+            y,
+            modifiers: Modifiers::NONE,
+        }
+    }
 }
 
 /// Button transitions, motion and scroll direction.

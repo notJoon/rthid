@@ -101,17 +101,17 @@
 //! With Original at Fit, a graphics backend and the brush off, the preview is drawn
 //! as a real image and none of these cells are painted.
 
-use crate::{
-    memo::Memo,
-    view::{Pixels, View},
-    viewport::{Minimap, PreviewGeometry, Zoom, overview_dot},
-};
 use image::RgbaImage;
 use ratatui::{
     buffer::{Buffer, Cell},
     layout::Position,
     style::Color,
     widgets::{Block, Clear, Widget},
+};
+use rthid_app::{
+    memo::Memo,
+    view::{Pixels, View},
+    viewport::{Minimap, PreviewGeometry, Zoom, overview_dot},
 };
 use rthid_dither::dither::PaletteColor;
 
@@ -549,10 +549,10 @@ mod tests {
     use super::*;
     use crate::test_support::geometry;
     use crate::ui::CELL_ASPECT;
-    use crate::viewport::Viewport;
     use image::Rgba;
     use ratatui::layout::Constraint;
     use ratatui::{buffer::Buffer, layout::Rect, style::Color};
+    use rthid_app::viewport::Viewport;
     use rthid_dither::dither::make_palette;
 
     fn render_with_new_caches(
@@ -654,7 +654,7 @@ mod tests {
         render_with_new_caches(
             indexed(&indices, &palette),
             Glyphs::Quadrant,
-            &crate::test_support::geometry(&viewport, (w, h), area, CELL_ASPECT),
+            &crate::test_support::geometry(&viewport, (w, h), area),
             &mut buffer,
         );
         let is_block = |cell: &ratatui::buffer::Cell| {
@@ -666,7 +666,7 @@ mod tests {
         assert!(buffer.content.iter().any(|cell| cell.symbol() != " "));
         viewport.zoom = Zoom::In(1);
         viewport.hide_minimap = false;
-        let geometry = geometry(&viewport, (w, h), area, CELL_ASPECT);
+        let geometry = geometry(&viewport, (w, h), area);
         let Minimap { map, .. } = geometry.minimap.unwrap();
         let mut buffer = Buffer::empty(area);
         render_with_new_caches(
@@ -702,7 +702,7 @@ mod tests {
         let area = Rect::new(2, 3, 60, 30);
         let (w, h, palette, indices, mut viewport) = minimap_fixture();
         let mut baseline = Buffer::empty(area);
-        let geometry = geometry(&viewport, (w, h), area, CELL_ASPECT);
+        let geometry = geometry(&viewport, (w, h), area);
         let Minimap { frame, map, .. } = geometry.minimap.unwrap();
         render_minimap(
             indexed(&indices, &palette),
@@ -718,7 +718,7 @@ mod tests {
         for (x, y) in [(0, 0), (60, 60), (1, 1), (120, 120), (0, 0), (1, 0), (1, 1)] {
             viewport.x = x;
             viewport.y = y;
-            let geometry = crate::test_support::geometry(&viewport, (w, h), area, CELL_ASPECT);
+            let geometry = crate::test_support::geometry(&viewport, (w, h), area);
             let viewport_rect = geometry.minimap.unwrap().viewport;
             render_with_new_caches(
                 indexed(&indices, &palette),
@@ -810,7 +810,7 @@ mod tests {
                 render_with_new_caches(
                     indexed(&indices, &palette),
                     glyphs,
-                    &geometry(&Viewport::default(), size, area, CELL_ASPECT),
+                    &geometry(&Viewport::default(), size, area),
                     &mut buffer,
                 ),
                 approximate,
@@ -842,7 +842,7 @@ mod tests {
                     view: View::Original,
                 },
                 Glyphs::default(),
-                &crate::test_support::geometry(&Viewport::default(), (1, 2), area, CELL_ASPECT),
+                &crate::test_support::geometry(&Viewport::default(), (1, 2), area),
                 &mut buffer,
                 &mut cache,
             );
@@ -861,7 +861,7 @@ mod tests {
                 view: View::Original,
             },
             Glyphs::default(),
-            &crate::test_support::geometry(&Viewport::default(), (1, 2), area, CELL_ASPECT),
+            &crate::test_support::geometry(&Viewport::default(), (1, 2), area),
             &mut Buffer::empty(area),
             &mut cache,
         );
@@ -880,7 +880,7 @@ mod tests {
                 view: View::Original,
             },
             Glyphs::default(),
-            &crate::test_support::geometry(&Viewport::default(), (1, 2), area, CELL_ASPECT),
+            &crate::test_support::geometry(&Viewport::default(), (1, 2), area),
             &mut Buffer::empty(area),
             &mut cache,
         );
@@ -896,7 +896,7 @@ mod tests {
         let original = rgb(8, 8, &[[0; 3]; 64]);
         let mass = rgb(8, 8, &[[255; 3]; 64]);
         let area = Rect::new(0, 0, 2, 2);
-        let geometry = geometry(&Viewport::default(), (8, 8), area, CELL_ASPECT);
+        let geometry = geometry(&Viewport::default(), (8, 8), area);
         let mut caches = OverviewCaches::default();
         let mut buffer = Buffer::empty(area);
         for cache in [&mut caches.full, &mut caches.inset] {
@@ -951,9 +951,9 @@ mod tests {
             let mut viewport = crate::test_support::at_zoom(zoom);
             viewport.hide_minimap = true;
             let mut buffer = Buffer::empty(area);
-            let before = geometry(&viewport, (16, 16), area, CELL_ASPECT);
-            viewport.test_pan(i64::MAX, i64::MAX, &before);
-            let after = geometry(&viewport, (16, 16), area, CELL_ASPECT);
+            let before = geometry(&viewport, (16, 16), area);
+            viewport.pan(i64::MAX, i64::MAX, &before);
+            let after = geometry(&viewport, (16, 16), area);
             for source in [
                 indexed(&indices, &palette),
                 Pixels::Rgb {
@@ -987,8 +987,7 @@ mod tests {
             &crate::test_support::geometry(
                 &crate::test_support::at_zoom(Zoom::In(1)),
                 (1, 2),
-                area,
-                CELL_ASPECT,
+                area
             ),
             &mut buffer,
         ));
@@ -1012,11 +1011,11 @@ mod tests {
                     view: View::Original
                 },
                 Glyphs::default(),
-                &crate::test_support::geometry(&Viewport::default(), (4, 4), area, CELL_ASPECT),
+                &crate::test_support::geometry(&Viewport::default(), (4, 4), area),
                 &mut buffer,
             ));
             let (cw, ch) =
-                rthid_app::test_util::test_fit_aspect(4, 4, crate::ui::area(area), CELL_ASPECT);
+                rthid_app::viewport::fit_aspect(4, 4, crate::ui::area(area), CELL_ASPECT);
             let target = area.centered(Constraint::Length(cw), Constraint::Length(ch));
             assert_eq!((cw, ch), (width, 1));
             for (x, value) in expected.into_iter().enumerate() {
@@ -1045,7 +1044,7 @@ mod tests {
                 view: View::Original
             },
             Glyphs::default(),
-            &crate::test_support::geometry(&Viewport::default(), (1, 4), area, CELL_ASPECT),
+            &crate::test_support::geometry(&Viewport::default(), (1, 4), area),
             &mut buffer,
         ));
         assert_eq!(buffer[(0, 0)].symbol(), "▀");
@@ -1065,11 +1064,10 @@ mod tests {
                 view: View::Original
             },
             Glyphs::default(),
-            &crate::test_support::geometry(&Viewport::default(), (1, 2), area, CELL_ASPECT),
+            &crate::test_support::geometry(&Viewport::default(), (1, 2), area),
             &mut buffer,
         ));
-        let (cw, ch) =
-            rthid_app::test_util::test_fit_aspect(1, 2, crate::ui::area(area), CELL_ASPECT);
+        let (cw, ch) = rthid_app::viewport::fit_aspect(1, 2, crate::ui::area(area), CELL_ASPECT);
         let target = area.centered(Constraint::Length(cw), Constraint::Length(ch));
         assert_eq!((cw, ch), (3, 2));
         for y in 0..ch {
@@ -1094,8 +1092,7 @@ mod tests {
             &crate::test_support::geometry(
                 &crate::test_support::at_zoom(Zoom::In(1)),
                 (1, 3),
-                area,
-                CELL_ASPECT,
+                area
             ),
             &mut buffer,
         ));
@@ -1114,7 +1111,6 @@ mod tests {
             &crate::test_support::at_zoom(Zoom::In(2)),
             original.dimensions(),
             area,
-            CELL_ASPECT,
         );
         let mut buffer = Buffer::empty(area);
         render(
@@ -1156,7 +1152,7 @@ mod tests {
         let mut buffer = Buffer::empty(area);
         let palette = make_palette(&["#000", "#fff"]).unwrap();
         let viewport = crate::test_support::at_zoom(Zoom::In(1));
-        let geometry = crate::test_support::geometry(&viewport, (120, 120), area, CELL_ASPECT);
+        let geometry = crate::test_support::geometry(&viewport, (120, 120), area);
         render_with_new_caches(
             indexed(&vec![0; 120 * 120], &palette),
             Glyphs::default(),
@@ -1173,7 +1169,7 @@ mod tests {
         assert_eq!(buffer[(33, 2)].bg, Color::Rgb(0, 0, 0));
         assert_eq!(buffer[(minimap.map.x, minimap.map.y)].fg, Color::Reset);
 
-        let geometry = crate::test_support::geometry(&viewport, (480, 120), area, CELL_ASPECT);
+        let geometry = crate::test_support::geometry(&viewport, (480, 120), area);
         let mut buffer = Buffer::empty(area);
         render_minimap(
             indexed(&vec![0; 480 * 120], &palette),
@@ -1207,7 +1203,7 @@ mod tests {
                         view: View::Original,
                     },
                     Glyphs::default(),
-                    &geometry(&viewport, pixels.dimensions(), area, CELL_ASPECT),
+                    &geometry(&viewport, pixels.dimensions(), area),
                     &mut Buffer::empty(area),
                     &mut caches,
                 );
@@ -1238,7 +1234,7 @@ mod tests {
             assert!(!render_with_new_caches(
                 pixels,
                 Glyphs::default(),
-                &geometry(&viewport, (2, 2), area, CELL_ASPECT),
+                &geometry(&viewport, (2, 2), area),
                 &mut buffer,
             ));
             for (x, y, rgb) in [
@@ -1270,7 +1266,7 @@ mod tests {
         for (origin, expected) in [(0, 0), (4, 255), (0, 0)] {
             viewport.x = origin;
             viewport.y = 5;
-            let g = geometry(&viewport, (12, 20), area, CELL_ASPECT);
+            let g = geometry(&viewport, (12, 20), area);
             assert_eq!(g.visible, (4, 9));
             for pixels in [
                 Pixels::Rgb {
@@ -1303,7 +1299,7 @@ mod tests {
         let palette = make_palette(&["#000", "#fff"]).unwrap();
         let indices: Vec<_> = (0..20 * 20).map(|i| u8::from(i / 20 >= 12)).collect();
         let viewport = crate::test_support::at_zoom(Zoom::Out(2));
-        let g = geometry(&viewport, (20, 20), area, CELL_ASPECT);
+        let g = geometry(&viewport, (20, 20), area);
         assert_eq!(g.visible, (4, 13));
         let mut buffer = Buffer::empty(area);
         assert!(!render_with_new_caches(

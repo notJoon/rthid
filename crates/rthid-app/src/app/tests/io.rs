@@ -154,14 +154,15 @@ fn open_dialog_requests_listing_and_retains_failed_open() {
         ));
         assert!(matches!(app.modal, Some(Modal::OpenFile(_))));
         assert!(app.notice().unwrap().starts_with("open:"));
-        app.handle_paste("/tmp/My Photo.png");
+        assert_eq!(app.paste("'/tmp/My Photo.png'"), Paste::Replaced);
         assert!(jobs(&mut app).is_empty());
         let Some(Modal::OpenFile(picker)) = &app.modal else {
             panic!("open dialog expected")
         };
         assert_eq!(picker.input.as_str(), "/tmp/My Photo.png");
         assert!(picker.typed);
-        app.handle_paste("/tmp/My Photo.png suffix");
+        assert_eq!(app.paste(" suffix"), Paste::Insert);
+        app.set_pasted_text("/tmp/My Photo.png suffix".into());
         assert_eq!(app.text_field().unwrap().value, "/tmp/My Photo.png suffix");
         for path in ["/typed.png", "relative.png"] {
             app.handle_paste(path);
@@ -196,4 +197,39 @@ fn directory_completion_opens_modal_and_ends_drag() {
     assert!(app.complete(done(&app, outcome)));
     assert!(matches!(app.modal, Some(Modal::OpenFile(_))));
     assert!(!app.dragging());
+}
+
+#[test]
+fn open_file_routes_typed_text_then_returns_to_selection() {
+    let mut app = App::empty();
+    app.modal = Some(crate::test_util::listed_open_file());
+    app.set_text("~/raw path.png".into());
+    let mut release = key(KeyCode::Down);
+    release.kind = KeyKind::Release;
+    app.handle_key(release, &app.geometry(preview_area().into()));
+    assert!(matches!(app.modal.as_ref().unwrap(),Modal::OpenFile(p) if p.typed));
+    press(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(app.take_jobs().as_slice(),[(rthid_io::io::Job::Open{path,dir:Some(dir),..},_)] if path == std::path::Path::new("~/raw path.png") && dir == std::path::Path::new("/images"))
+    );
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(app.take_jobs().as_slice(),[(rthid_io::io::Job::Open{path,..},_)] if path == std::path::Path::new("photo.png"))
+    );
+}
+
+#[test]
+fn open_file_routes_selected_directories_and_files() {
+    let mut app = App::empty();
+    app.modal = Some(crate::test_util::listed_open_file());
+    press(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(app.take_jobs().as_slice(),[(rthid_io::io::Job::List(path),_)] if path == std::path::Path::new("/images/album"))
+    );
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(app.take_jobs().as_slice(),[(rthid_io::io::Job::Open{path,dir:Some(dir),..},_)] if path == std::path::Path::new("photo.png") && dir == std::path::Path::new("/images"))
+    );
 }

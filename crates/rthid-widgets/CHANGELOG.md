@@ -11,8 +11,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   resolve terminal hits with `row_at` or `contains`. The caller handles list
   keys and clicks.
 - Replace `Outline` and `Row` with `render_outline`. Supply collapse flags
-  and the cursor in visible row order. Check `ListView::matches_groups` before
-  interpreting a hit if group sizes can change.
+  and the cursor in visible row order. Callers track row revisions between draws.
+- Removed `ListView::matches_groups` and `row_at_in`. Use `row_at` for drawn rows.
 - Use `ListRender` for the destination, style, and optional block of both
   flat and grouped lists.
 - Supply the affirmative action label and optional detail to `Confirm::body`.

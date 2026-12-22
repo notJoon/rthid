@@ -228,7 +228,7 @@ impl GridCache {
     }
 
     /// Shared analysis for SVG export and mass previews.
-    pub(crate) fn mass_geometry(&self) -> Option<&Arc<MassGeometry>> {
+    pub fn mass_geometry(&self) -> Option<&Arc<MassGeometry>> {
         self.analysis.get()?.as_ref().ok()
     }
 
@@ -242,7 +242,7 @@ impl GridCache {
     }
 
     /// Number of mass builds for preview cache invalidation.
-    pub(crate) fn mass_version(&self) -> u64 {
+    pub fn mass_version(&self) -> u64 {
         self.mass.version()
     }
 

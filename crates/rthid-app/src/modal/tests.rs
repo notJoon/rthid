@@ -211,38 +211,10 @@ fn preset_mouse_click_again_applies_selection() {
     ));
 }
 
-fn listed_open_file() -> (Harness, Modal) {
-    let harness = Harness::default();
-    let mut modal = Modal::open_file(PathBuf::from("/images"), 1);
-    let Modal::OpenFile(picker) = &mut modal else {
-        unreachable!()
-    };
-    picker.set_listing(
-        PathBuf::from("/images"),
-        vec![
-            Entry {
-                file_name: "..".into(),
-                name: "..".into(),
-                dir: true,
-            },
-            Entry {
-                file_name: "album".into(),
-                name: "album".into(),
-                dir: true,
-            },
-            Entry {
-                file_name: "photo.png".into(),
-                name: "photo.png".into(),
-                dir: false,
-            },
-        ],
-    );
-    (harness, modal)
-}
-
 #[test]
 fn open_file_ignores_key_releases() {
-    let (harness, mut modal) = listed_open_file();
+    let harness = Harness::default();
+    let mut modal = crate::test_util::listed_open_file();
     let Modal::OpenFile(picker) = &modal else {
         unreachable!()
     };
@@ -256,7 +228,8 @@ fn open_file_ignores_key_releases() {
 
 #[test]
 fn open_file_handles_parent_only_and_empty_listings() {
-    let (harness, mut modal) = listed_open_file();
+    let harness = Harness::default();
+    let mut modal = crate::test_util::listed_open_file();
     let Modal::OpenFile(picker) = &mut modal else {
         unreachable!()
     };

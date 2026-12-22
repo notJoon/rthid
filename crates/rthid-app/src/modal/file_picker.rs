@@ -96,6 +96,28 @@ pub struct FilePicker {
 }
 
 impl FilePicker {
+    /// Enter can submit typed input or a listed entry in the open dialog.
+    pub fn can_open(&self) -> bool {
+        self.typed || !self.entries.is_empty()
+    }
+
+    /// File names with directory and session markers in listing order.
+    pub fn labels(&self) -> impl Iterator<Item = String> + '_ {
+        self.entries
+            .iter()
+            .zip(&self.sessions)
+            .map(|(entry, session)| {
+                let suffix = if *session {
+                    " [session]"
+                } else if entry.dir {
+                    "/"
+                } else {
+                    ""
+                };
+                format!("{}{suffix}", entry.name)
+            })
+    }
+
     /// Initial editable path, limited to the printable characters in the field.
     pub(super) fn directory_text(dir: &Path) -> String {
         super::initial_text(&dir.join("").to_string_lossy(), super::PATH_MAX_CHARS)

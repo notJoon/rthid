@@ -9,9 +9,9 @@ fn ignored_input_only_redraws_when_it_clears_visible_state() {
     app.set_notice("notice".into());
     assert!(app.handle_key(ignored, &geometry));
     assert!(app.notice().is_none());
-    assert!(!app.paste("plain text", None));
+    assert_eq!(app.paste("plain text"), Paste::Handled(false));
     assert!(app.handle_key(key(KeyCode::Char('?')), &geometry));
-    assert!(app.paste("plain text", None));
+    assert_eq!(app.paste("plain text"), Paste::Handled(true));
 }
 
 #[test]
@@ -88,7 +88,7 @@ fn local_keys_only_change_the_focused_block() {
         app.focus = focus;
         let settings = app.settings.clone();
         let brush = app.brush.controls;
-        let settings_row = app.panel.selected(&GROUP_LENS);
+        let settings_row = app.panel.selected();
         press(&mut app, KeyCode::Right);
         assert_eq!(
             app.settings != settings,
@@ -101,7 +101,7 @@ fn local_keys_only_change_the_focused_block() {
             "{focus:?}"
         );
         if focus != Focus::Parameters {
-            assert_eq!(app.panel.selected(&GROUP_LENS), settings_row);
+            assert_eq!(app.panel.selected(), settings_row);
         }
     }
     let mut app = app_at(Setting::Brightness);

@@ -11,12 +11,13 @@ mod document;
 mod export;
 mod input;
 mod mouse;
+mod shutdown;
 #[cfg(test)]
 mod tests;
 mod view;
 
 pub(crate) use complete::LoadedDocument;
-pub use input::KeyOverlay;
+pub use input::{KeyOverlay, Paste};
 pub use mouse::Region;
 
 use crate::modal::Confirm;
@@ -185,7 +186,7 @@ impl App {
 
     /// Returns the setting under the Parameters cursor.
     pub fn selected_setting(&self) -> Option<Setting> {
-        match self.panel.selected(&GROUP_LENS) {
+        match self.panel.selected() {
             Some(Row::Item(i)) => Setting::ALL.get(i).copied(),
             _ => None,
         }
@@ -264,7 +265,7 @@ impl App {
     }
 
     /// Reports a notice and returns whether the display changed.
-    pub(crate) fn set_notice(&mut self, notice: String) -> bool {
+    pub fn set_notice(&mut self, notice: String) -> bool {
         self.report_notice(Notice {
             source: Source::Other,
             text: notice,

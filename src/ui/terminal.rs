@@ -1,7 +1,20 @@
 //! Terminal event translation at the frontend boundary.
 
-use crate::input::{Input, Key, KeyCode, KeyKind, Modifiers, Pointer, PointerButton, PointerKind};
 use ratatui::crossterm::event as term;
+use rthid_app::input::{Key, KeyCode, KeyKind, Modifiers, Pointer, PointerButton, PointerKind};
+
+/// Input dispatched by the frontend event loop.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Input {
+    /// Keyboard transition with its modifiers.
+    Key(Key),
+    /// Pointer motion or button transition.
+    Pointer(Pointer),
+    /// Text supplied in one paste.
+    Paste(String),
+    /// New display width and height.
+    Resize(u16, u16),
+}
 
 /// Focus events only request a redraw in the terminal loop.
 pub(crate) fn from_event(event: term::Event) -> Option<Input> {
@@ -22,8 +35,6 @@ pub(crate) fn from_event(event: term::Event) -> Option<Input> {
                 term::KeyCode::Right => KeyCode::Right,
                 term::KeyCode::Home => KeyCode::Home,
                 term::KeyCode::End => KeyCode::End,
-                term::KeyCode::PageUp => KeyCode::PageUp,
-                term::KeyCode::PageDown => KeyCode::PageDown,
                 _ => KeyCode::Other,
             },
             modifiers: modifiers(key.modifiers),

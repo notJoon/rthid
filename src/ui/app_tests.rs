@@ -1,21 +1,20 @@
 //! Terminal interaction and preview rendering scenarios.
 use crate::test_support::TestApp;
 use crate::test_support::test_layout as standard_layout;
-use crate::{
-    app::Focus,
-    cells,
-    input::{KeyCode, PointerButton, PointerKind},
-    modal::{Modal, PATH_MAX_CHARS},
-    selection::Row,
-    settings::{Dither, GROUP_LENS, Rotation, Setting, Settings},
-    test_support::*,
-    ui::Renderer,
-    view::{Pixels, View},
-    viewport::Zoom,
-};
+use crate::{cells, test_support::*, ui::Renderer};
 use image::RgbaImage;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Rect, Size};
+use rthid_app::test_util::{app_at, jobs, select};
+use rthid_app::{
+    app::Focus,
+    input::{KeyCode, PointerButton, PointerKind},
+    modal::{Modal, PATH_MAX_CHARS},
+    selection::Row,
+    settings::{Dither, GROUP_LENS, Setting},
+    view::{Pixels, View},
+    viewport::Zoom,
+};
 use rthid_dither::mass;
 use rthid_io::io::Job;
 use std::path::PathBuf;
@@ -25,9 +24,9 @@ use std::sync::Arc;
 fn layer_click_after_document_change_without_redraw_ignores_stale_layout() {
     for case in ["add", "reorder"] {
         let mut app = TestApp::builtin(RgbaImage::new(4, 4), None);
-        press(&mut app, KeyCode::Char('n'));
+        app.press(KeyCode::Char('n'));
         if case == "reorder" {
-            press(&mut app, KeyCode::Char('n'));
+            app.press(KeyCode::Char('n'));
         }
         let layout = standard_layout(100, 40, app.document.layers().len());
         let screen = layout.screen;
@@ -36,14 +35,14 @@ fn layer_click_after_document_change_without_redraw_ignores_stale_layout() {
         let mut top = layout.layers.y + 1;
         let mark_x = layout.layers.x + 3;
         if case == "add" {
-            press(&mut app, KeyCode::Char('n'));
+            app.press(KeyCode::Char('n'));
         } else {
             app.focus = Focus::Layers;
-            press(&mut app, KeyCode::Char('['));
+            app.press(KeyCode::Char('['));
         }
-        let revision = app.document.test_revision();
+        let revision = app.document.revision();
         click(&mut app, mark_x, top, &geometry, screen);
-        assert_eq!(app.document.test_revision(), revision, "{case}");
+        assert_eq!(app.document.revision(), revision, "{case}");
         if case == "add" {
             assert!(app.document.layers().iter().all(|layer| layer.visible));
         }
@@ -64,7 +63,7 @@ fn layer_click_after_document_change_without_redraw_ignores_stale_layout() {
 fn layer_mouse_selects_marks_and_drag_does_not_undo() {
     let mut app = TestApp::builtin(RgbaImage::new(4, 4), None);
     for _ in 0..3 {
-        press(&mut app, KeyCode::Char('n'));
+        app.press(KeyCode::Char('n'));
     }
     let layout = standard_layout(100, 40, app.document.layers().len());
     let screen = layout.screen;
@@ -88,28 +87,28 @@ fn layer_mouse_selects_marks_and_drag_does_not_undo() {
         .unwrap();
     let mark_x = layout.layers.x + 3;
     assert_eq!(terminal.backend().buffer()[(mark_x, top + 1)].symbol(), "●");
-    let revision = app.document.test_revision();
+    let revision = app.document.revision();
     app.mouse_at(click, mark_x, top + 1, &geometry, screen);
     assert!(!app.document.layers()[1].visible);
     assert_eq!(app.document.selected(), None);
-    assert_ne!(app.document.test_revision(), revision);
-    let toggled = app.document.test_revision();
+    assert_ne!(app.document.revision(), revision);
+    let toggled = app.document.revision();
     assert!(!app.has_layer_drag());
     drag(&mut app, x, top + 2, &geometry, screen);
     assert_eq!(app.document.layers()[1].name, "Layer 2");
-    assert_eq!(app.document.test_revision(), toggled);
+    assert_eq!(app.document.revision(), toggled);
     app.mouse_at(click, x, top, &geometry, screen);
     release(&mut app, x, top, &geometry, screen);
     app.mouse_at(click, x, top, &geometry, screen);
     assert_eq!(app.document.selected(), Some(2));
-    let revision = app.document.test_revision();
+    let revision = app.document.revision();
     let drag = PointerKind::Drag(PointerButton::Left);
     app.mouse_at(drag, x, top + 1, &geometry, screen);
     app.mouse_at(drag, x, top + 2, &geometry, screen);
     // The release after a moved drag redraws so the panel accepts clicks again.
     assert!(release(&mut app, x, top + 2, &geometry, screen));
     assert!(!app.has_layer_drag());
-    assert_ne!(app.document.test_revision(), revision);
+    assert_ne!(app.document.revision(), revision);
     assert_eq!(
         app.document
             .layers()
@@ -124,7 +123,7 @@ fn layer_mouse_selects_marks_and_drag_does_not_undo() {
         app.layers.selected(app.document.layers().len()),
         Some(app.document.layers().len() - 1)
     );
-    press(&mut app, KeyCode::Char('u'));
+    app.press(KeyCode::Char('u'));
     assert_eq!(
         app.document
             .layers()
@@ -133,7 +132,7 @@ fn layer_mouse_selects_marks_and_drag_does_not_undo() {
             .collect::<Vec<_>>(),
         ["Layer 3", "Layer 1", "Layer 2"]
     );
-    press(&mut app, KeyCode::Char('u'));
+    app.press(KeyCode::Char('u'));
     assert!(!app.document.layers()[2].visible);
 }
 
@@ -141,11 +140,11 @@ fn layer_mouse_selects_marks_and_drag_does_not_undo() {
 fn layer_drag_back_to_start_keeps_visibility() {
     let mut app = TestApp::builtin(RgbaImage::new(4, 4), None);
     for _ in 0..2 {
-        press(&mut app, KeyCode::Char('n'));
+        app.press(KeyCode::Char('n'));
     }
     app.focus = Focus::Layers;
-    press(&mut app, KeyCode::Char('v'));
-    press(&mut app, KeyCode::Char('u'));
+    app.press(KeyCode::Char('v'));
+    app.press(KeyCode::Char('u'));
     let before = app.document.clone();
     let layout = standard_layout(100, 40, app.document.layers().len());
     let screen = layout.screen;
@@ -158,9 +157,9 @@ fn layer_drag_back_to_start_keeps_visibility() {
     drag(&mut app, x, top, &geometry, screen);
     release(&mut app, x, top, &geometry, screen);
     rthid_app::document::assert_same_content(&app.document, &before);
-    press(&mut app, KeyCode::Char('U'));
+    app.press(KeyCode::Char('U'));
     assert!(!app.document.layers()[1].visible);
-    press(&mut app, KeyCode::Char('u'));
+    app.press(KeyCode::Char('u'));
     assert!(!app.document.layers()[1].visible);
 }
 
@@ -172,7 +171,7 @@ fn mass_minimap_builds_at_fit_in_glyph_mode() {
     let [graphics, ..] = rthid_graphics::Graphics::fakes();
     let image = Renderer::new(Some(graphics)).preview_surface(&app, area);
     assert!(!app.core.sync(image));
-    assert_eq!(app.grid_cache.test_mass_version(), 0);
+    assert_eq!(app.grid_cache.mass_version(), 0);
     assert!(app.core.geometry(image).minimap.is_none());
     let renderer = Renderer {
         minimap_inner: Some(Size::new(24, 12)),
@@ -244,17 +243,18 @@ fn bench_rgb_blur_preview() {
 fn paste_edits_active_fields_or_requests_an_image() {
     let mut app = TestApp::empty();
     for code in [KeyCode::Char('P'), KeyCode::Char('n'), KeyCode::Enter] {
-        press(&mut app, code);
+        app.press(code);
     }
     app.handle_paste("My\n Pa\tlette猫\u{1b}");
     assert_eq!(app.text_field().unwrap().value, "My Palette猫");
     assert!(jobs(&mut app).is_empty());
-    press(&mut app, KeyCode::Esc);
+    app.press(KeyCode::Esc);
     app.handle_paste("'/tmp/ignored.jpg'");
     assert!(jobs(&mut app).is_empty());
 
-    app.modal = Some(Modal::test_templates());
-    press(&mut app, KeyCode::Char('n'));
+    app.modal = None;
+    app.press(KeyCode::Char('T'));
+    app.press(KeyCode::Char('n'));
     app.handle_paste("Template");
     assert_eq!(app.text_field().unwrap().value, "Template");
     app.modal = None;
@@ -263,7 +263,7 @@ fn paste_edits_active_fields_or_requests_an_image() {
     assert!(jobs(&mut app).is_empty());
     app.handle_paste("'/tmp/My Photo.jpg'");
     assert_eq!(app.notice(), Some("Loading My Photo.jpg"));
-    press(&mut app, KeyCode::Char('o'));
+    app.press(KeyCode::Char('o'));
     app.test_set_listing(
         "/".into(),
         vec![rthid_io::dir::Entry {
@@ -272,7 +272,7 @@ fn paste_edits_active_fields_or_requests_an_image() {
             dir: true,
         }],
     );
-    press(&mut app, KeyCode::Enter);
+    app.press(KeyCode::Enter);
 
     assert!(matches!(jobs(&mut app).as_slice(), [
             Job::Open { path, dir: None, protect }, Job::List(_), Job::List(listed)
@@ -282,7 +282,11 @@ fn paste_edits_active_fields_or_requests_an_image() {
     let mut app = TestApp::empty();
     app.modal = Some(Modal::test_open_file("/images".into(), 1));
     app.handle_paste("'file:///tmp/My%20Photo.png'");
+    app.press(KeyCode::Home);
+    app.set_notice("existing notice".into());
+    app.handle_paste("'/tmp/My Photo.png'");
     app.handle_paste(" suffix");
+    assert_eq!(app.notice(), Some("existing notice"));
     assert_eq!(app.text_field().unwrap().value, "/tmp/My Photo.png suffix");
     app.handle_paste(&"猫\n".repeat(100_000));
     let Some(Modal::OpenFile(picker)) = &app.modal else {
@@ -326,7 +330,7 @@ fn mass_raster_and_svg_contours_are_built_by_their_consumers() {
         &app.geometry(layout.preview),
     )
     .unwrap();
-    let geometry = Arc::clone(app.grid_cache.test_mass_geometry().unwrap());
+    let geometry = Arc::clone(app.grid_cache.mass_geometry().unwrap());
     assert!(geometry.cached_rings().is_none());
     assert!(app.grid_cache.cached_mass().is_none());
 
@@ -342,7 +346,7 @@ fn mass_raster_and_svg_contours_are_built_by_their_consumers() {
     app.sync(layout.preview);
     assert!(Arc::ptr_eq(
         &geometry,
-        app.grid_cache.test_mass_geometry().unwrap()
+        app.grid_cache.mass_geometry().unwrap()
     ));
     assert!(app.grid_cache.cached_mass().is_none());
     terminal
@@ -397,7 +401,7 @@ fn previews_only_allocate_the_representation_they_consume() {
         &png,
         &app.grid_cache.test_blurred_png().unwrap()
     ));
-    app.settings.palette = crate::settings::Palette::custom(&["#030", "#f48", "#fed"]);
+    app.settings.palette = rthid_app::settings::Palette::custom(&["#030", "#f48", "#fed"]);
     app.sync(area);
     let preview = app.grid_cache.test_blurred().unwrap();
     assert!(preview.cached_sums().is_none() && !preview.has_cached_image());
@@ -405,7 +409,7 @@ fn previews_only_allocate_the_representation_they_consume() {
 
 #[test]
 fn focus_click_does_not_submit_selected_dither_or_toggle_selected_layer() {
-    let mut app = app_at(Setting::Dither);
+    let mut app = TestApp::from(app_at(Setting::Dither));
     let layout = standard_layout(100, 40, 0);
     let screen = layout.screen;
     let geometry = app.geometry(layout.preview);
@@ -425,7 +429,7 @@ fn focus_click_does_not_submit_selected_dither_or_toggle_selected_layer() {
     assert!(matches!(app.modal, Some(Modal::Dropdown(_))));
     app.modal = None;
 
-    press(&mut app, KeyCode::Char('n'));
+    app.press(KeyCode::Char('n'));
     render_panels(&mut app, screen);
     let layout = crate::ui::layout(screen, app.document.layers().len());
     let target = app.document.selected();
@@ -465,7 +469,7 @@ fn focus_click_does_not_submit_selected_dither_or_toggle_selected_layer() {
 fn mouse_click_and_wheel_focus_each_block_and_keep_other_cursors() {
     let mut app = TestApp::builtin(RgbaImage::new(4, 4), None);
     for _ in 0..12 {
-        press(&mut app, KeyCode::Char('n'));
+        app.press(KeyCode::Char('n'));
     }
     let layout = standard_layout(100, 40, 12);
     let screen = layout.screen;
@@ -486,11 +490,11 @@ fn mouse_click_and_wheel_focus_each_block_and_keep_other_cursors() {
         assert!(app.mouse_at(PointerKind::ScrollDown, area.x + 5, y, &geometry, screen));
         assert_eq!(app.focus, focus);
     }
-    assert_eq!(app.panel.selected(&GROUP_LENS), Some(Row::Item(1)));
+    assert_eq!(app.panel.selected(), Some(Row::Item(1)));
     assert_eq!(app.brush.cursor.selected(3), Some(1));
     app.focus = Focus::Layers;
     for _ in 0..11 {
-        press(&mut app, KeyCode::Down);
+        app.press(KeyCode::Down);
     }
     render_panels(&mut app, screen);
     assert!(app.renderer.layer_offset() > 0);
@@ -509,7 +513,7 @@ fn mouse_click_and_wheel_focus_each_block_and_keep_other_cursors() {
 #[test]
 fn second_click_opens_each_parameter_list() {
     for setting in [Setting::Dither, Setting::Card, Setting::Mode] {
-        let mut app = app_at(setting);
+        let mut app = TestApp::from(app_at(setting));
         select(&mut app, Setting::Brightness);
         let screen = Rect::new(0, 0, 100, 60);
         let layout = crate::ui::layout(screen, 0);
@@ -586,7 +590,7 @@ fn panel_mouse_toggles_headers_and_leaves_seed_and_numeric_rows_unchanged() {
         screen
     ));
     assert!(app.focus != Focus::Preview);
-    assert!(press(&mut app, KeyCode::Right));
+    assert!(app.press(KeyCode::Right));
     assert_eq!((app.view.viewport.x, app.view.viewport.y), viewport);
     assert_eq!(app.settings.tone.brightness, 0.05);
 }
@@ -603,54 +607,6 @@ fn render_panels(app: &mut TestApp, screen: Rect) {
         .draw(|frame| crate::ui::draw(frame, app, &layout, &mut renderer))
         .unwrap();
     app.renderer = renderer;
-}
-
-fn jobs(app: &mut TestApp) -> Vec<Job> {
-    app.take_jobs().into_iter().map(|(job, _)| job).collect()
-}
-fn press(app: &mut TestApp, code: KeyCode) -> bool {
-    let area = test_layout(41, 9, 0).preview;
-    app.handle_key(key(code), &app.geometry(area));
-    app.sync(area)
-}
-fn select(app: &mut TestApp, setting: Setting) {
-    app.panel.test_select(
-        Row::Item(Setting::ALL.iter().position(|&s| s == setting).unwrap()),
-        &GROUP_LENS,
-    );
-}
-fn app_at(setting: Setting) -> TestApp {
-    let mut app = TestApp::builtin(RgbaImage::new(4, 4), None);
-    select(&mut app, setting);
-    app
-}
-
-#[test]
-fn sync_clamps_after_layout_and_grid_changes() {
-    let mut app = TestApp::builtin(RgbaImage::new(120, 80), None);
-    app.view.viewport.zoom = Zoom::In(1);
-    for (screen, dot, rotation, expected) in [
-        (Rect::new(0, 0, 41, 9), 100, Rotation::R0, (110, 70)),
-        (Rect::new(0, 0, 100, 40), 100, Rotation::R0, (51, 8)),
-        (Rect::new(0, 0, 100, 40), 200, Rotation::R0, (0, 0)),
-        (Rect::new(0, 0, 100, 40), 100, Rotation::R90, (0, 8)),
-    ] {
-        app.settings.card = Settings::for_pixels(120, 80).card;
-        app.settings.dot = dot;
-        app.settings.rotation = rotation;
-        app.view.viewport.x = 999;
-        app.view.viewport.y = 999;
-        app.sync(crate::ui::layout(screen, 0).preview);
-        assert_eq!(
-            (app.view.viewport.x, app.view.viewport.y),
-            expected,
-            "screen={screen:?}, dot={dot}, rotation={rotation:?}"
-        );
-        assert_eq!(
-            app.grid_cache.grid().unwrap().dimensions(),
-            app.geometry(Default::default()).grid
-        );
-    }
 }
 
 #[test]

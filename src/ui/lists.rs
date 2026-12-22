@@ -1,14 +1,14 @@
 //! Retained terminal list views and row hit resolution.
 
-use super::{App, BrushRow, GROUP_LENS, Layout, Region};
-use crate::{
-    input::{Pointer, PointerButton, PointerKind},
-    selection::{ListHit, Selection},
-    viewport::PreviewGeometry,
-};
+use super::{App, BrushRow, Layout, Region};
 use ratatui::{
     layout::{Position, Rect},
     widgets::Block,
+};
+use rthid_app::{
+    input::{Pointer, PointerButton, PointerKind},
+    selection::{ListHit, Selection},
+    viewport::PreviewGeometry,
 };
 use rthid_widgets::ListView;
 
@@ -61,7 +61,7 @@ pub(super) struct Lists {
 impl Lists {
     /// Selected parameter row used to position a dropdown.
     pub(super) fn panel_anchor(&self, app: &App, area: Rect) -> Option<Rect> {
-        let len = app.panel.rows(&GROUP_LENS).count();
+        let len = app.panel.rows().count();
         self.panel.view.selected_row(
             app.panel.cursor.selected(len),
             area,
@@ -69,8 +69,11 @@ impl Lists {
             len,
         )
     }
+}
+
+impl super::Renderer {
     /// Resolves the terminal cell before dispatching the gesture.
-    pub(super) fn pointer(
+    pub(crate) fn pointer(
         &self,
         app: &mut App,
         mouse: Pointer,
@@ -80,24 +83,25 @@ impl Lists {
         let region = layout.region_at((mouse.x, mouse.y).into(), geometry);
         let action = if let Some(modal) = &app.modal {
             modal.cursor().and_then(|list| {
-                self.modal
+                self.lists
+                    .modal
                     .hit(list, modal.row_count(&app.modal_ctx()), mouse)
             })
         } else {
             match region {
-                Some(Region::Parameters) if self.panel.view.matches_groups(&GROUP_LENS) => {
-                    self.panel.hit(
-                        &app.panel.cursor,
-                        app.panel.rows(&GROUP_LENS).count(),
-                        mouse,
-                    )
+                Some(Region::Parameters) => {
+                    self.lists
+                        .panel
+                        .hit(&app.panel.cursor, app.panel.rows().count(), mouse)
                 }
                 Some(Region::Brush) => {
-                    self.brush
+                    self.lists
+                        .brush
                         .hit(&app.brush.cursor, BrushRow::ALL.len(), mouse)
                 }
                 Some(Region::Layers | Region::LayerVisibility) => {
-                    self.layers
+                    self.lists
+                        .layers
                         .hit(&app.layers, app.document.layers().len(), mouse)
                 }
                 _ => None,

@@ -82,6 +82,12 @@ pub enum FieldId {
 
 /// Current value and editing constraints for a frontend field.
 pub struct TextField<'a> {
+    /// Accepts text edits while focused.
+    pub active: bool,
+    /// Shows the field cursor even when a suggested value is displayed.
+    pub show_cursor: bool,
+    /// Suggested value drawn over the editable text.
+    pub placeholder: Option<String>,
     /// Identity across draws.
     pub id: FieldId,
     /// Complete editable value.
@@ -94,7 +100,7 @@ pub struct TextField<'a> {
 pub const PATH_MAX_CHARS: usize = 4096;
 
 /// Printable initial value when opening a field on stored or filesystem text.
-fn initial_text(text: &str, max: usize) -> String {
+pub(crate) fn initial_text(text: &str, max: usize) -> String {
     text.chars().filter(|c| !c.is_control()).take(max).collect()
 }
 
@@ -259,6 +265,41 @@ pub enum Modal {
 }
 
 impl Modal {
+    /// Pending confirmation displayed over the dialog.
+    pub fn question(&self) -> Option<&Confirm> {
+        match self {
+            Self::Confirm { question, .. }
+            | Self::Presets {
+                confirm: Some((question, _)),
+                ..
+            }
+            | Self::Templates {
+                confirm: Some((question, _)),
+                ..
+            } => Some(question),
+            _ => None,
+        }
+    }
+
+    /// Heading for the visible dialog or its pending question.
+    pub fn title(&self) -> &str {
+        if let Some(question) = self.question() {
+            return question.message();
+        }
+        match self {
+            Self::Dropdown(d) => d.setting.list_title().unwrap(),
+            Self::OpenFile(p) if p.export.is_some() => "Export",
+            Self::OpenFile(_) => "Open image",
+            Self::Presets { .. } => "Presets",
+            Self::Templates {
+                prompt: Some(_), ..
+            } => "Save template",
+            Self::Templates { .. } => "Templates",
+            Self::Editor(_) => "Preset editor",
+            Self::Confirm { .. } => unreachable!(),
+        }
+    }
+
     /// Settings the palette editor restores when its draft is abandoned, looking under confirmations.
     pub(crate) fn editor_original(&self) -> Option<&Settings> {
         match self {
@@ -401,11 +442,19 @@ impl Modal {
     }
 
     /// Main and optional resolution fields displayed by this dialog.
-    pub(crate) fn fields(&self) -> [Option<TextField<'_>>; 2] {
+    pub fn fields(&self) -> [Option<TextField<'_>>; 2] {
         let (id, value, max) = match self {
             Self::Confirm {
                 back: Some(back), ..
-            } => return back.fields(),
+            } => {
+                return back.fields().map(|field| {
+                    field.map(|mut field| {
+                        field.active = false;
+                        field.show_cursor = false;
+                        field
+                    })
+                });
+            }
             Self::OpenFile(p) => {
                 let id = if p.export.is_some() {
                     p.generation
@@ -414,11 +463,21 @@ impl Modal {
                 };
                 return [
                     Some(TextField {
+                        active: !p.export.as_ref().is_some_and(|e| e.editing_dpi),
+                        show_cursor: p.export.as_ref().is_none_or(|e| !e.editing_dpi && p.typed),
+                        placeholder: p.export.as_ref().and_then(|e| {
+                            p.export_placeholder(e)
+                                .map(|path| path.display().to_string())
+                                .or_else(|| (!p.typed).then(String::new))
+                        }),
                         id: FieldId::Path(id),
                         value: &p.input,
                         max: PATH_MAX_CHARS,
                     }),
                     p.export.as_ref().map(|e| TextField {
+                        active: e.editing_dpi,
+                        show_cursor: e.editing_dpi,
+                        placeholder: (!e.editing_dpi && e.dpi.is_empty()).then(|| "preview".into()),
                         id: FieldId::Dpi(p.generation),
                         value: &e.dpi,
                         max: 32,
@@ -441,20 +500,25 @@ impl Modal {
             ),
             _ => return [None, None],
         };
-        [Some(TextField { id, value, max }), None]
+        [
+            Some(TextField {
+                id,
+                value,
+                max,
+                active: self.question().is_none(),
+                show_cursor: self.question().is_none(),
+                placeholder: None,
+            }),
+            None,
+        ]
     }
 
     /// Field that accepts edits in this dialog.
     pub(crate) fn text_field(&self) -> Option<TextField<'_>> {
-        let [primary, dpi] = self.fields();
-        match self {
-            Self::Confirm { .. }
-            | Self::Templates {
-                confirm: Some(_), ..
-            } => None,
-            Self::OpenFile(p) if p.export.as_ref().is_some_and(|e| e.editing_dpi) => dpi,
-            _ => primary,
-        }
+        self.fields()
+            .into_iter()
+            .flatten()
+            .find(|field| field.active)
     }
 
     /// Borrows the active field for an edit and marks a path as typed.

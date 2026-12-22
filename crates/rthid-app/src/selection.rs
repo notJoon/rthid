@@ -40,7 +40,7 @@ pub struct Selection {
 }
 impl Selection {
     /// Starts a fresh list at the preferred index.
-    pub(crate) fn new(selected: usize) -> Self {
+    pub fn new(selected: usize) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
             selected,
@@ -49,7 +49,7 @@ impl Selection {
         }
     }
     /// Marks rows that changed order.
-    pub(crate) fn invalidate(&mut self) {
+    pub fn invalidate(&mut self) {
         self.revision += 1;
     }
     /// Preferred row before clamping to available items.
@@ -63,16 +63,16 @@ impl Selection {
     }
 
     /// Sets the preferred row.
-    pub(crate) fn select(&mut self, index: usize) {
+    pub fn select(&mut self, index: usize) {
         self.selected = index;
     }
 
     /// Navigates, submits or cancels using the current row count.
-    pub(crate) fn handle_key(&mut self, key: Key, len: usize) -> Outcome<usize> {
+    pub fn handle_key(&mut self, key: Key, len: usize) -> Outcome<usize> {
         if key.kind == KeyKind::Release {
             return Outcome::Consumed;
         }
-        if key.modifiers.control || key.modifiers.alt {
+        if key.modifiers.command() {
             return Outcome::Ignored;
         }
         let last = len.saturating_sub(1);
@@ -91,7 +91,7 @@ impl Selection {
     }
 
     /// A second click on the selected row activates it.
-    pub(crate) fn act(&mut self, action: Option<ListHit>, len: usize) -> Outcome<usize> {
+    pub fn act(&mut self, action: Option<ListHit>, len: usize) -> Outcome<usize> {
         match action {
             Some(ListHit::Click(i)) if i < len => {
                 let selected = self.selected(len);
@@ -121,6 +121,7 @@ pub enum Row {
 pub struct Outline {
     /// Cursor in flattened display order.
     pub cursor: Selection,
+    lens: &'static [usize],
     collapsed: Vec<bool>,
 }
 impl Outline {
@@ -128,64 +129,56 @@ impl Outline {
     ///
     /// The cursor starts on the first item when group zero has items, or the
     /// first header otherwise.
-    pub(crate) fn new(lens: &[usize]) -> Self {
+    pub fn new(lens: &'static [usize]) -> Self {
         Self {
             cursor: Selection::new(usize::from(lens.first().is_some_and(|&len| len > 0))),
-            collapsed: Vec::new(),
+            lens,
+            collapsed: vec![false; lens.len()],
         }
     }
 
-    /// Returns the selected visible row, clamped to the rows described by `lens`.
-    ///
-    /// `lens[g]` is group `g`'s item count. Items are numbered flat across
-    /// groups. Returns `None` only when there are no groups. The cursor keeps its visible position when group sizes change.
-    pub fn selected(&self, lens: &[usize]) -> Option<Row> {
-        let count = self.rows(lens).count();
+    /// Selected row in visible display order.
+    pub fn selected(&self) -> Option<Row> {
+        let count = self.rows().count();
         self.cursor
             .selected(count)
-            .and_then(|index| self.rows(lens).nth(index))
+            .and_then(|index| self.rows().nth(index))
     }
 
     /// Selects `row`, clamping a missing row to the last visible row.
     ///
     /// Selecting an item inside a collapsed group expands that group first.
-    pub(crate) fn select(&mut self, row: Row, lens: &[usize]) {
-        self.resize(lens);
+    pub fn select(&mut self, row: Row) {
         if let Row::Item(item) = row
-            && let Some(group) = item_group(item, lens)
+            && let Some(group) = item_group(item, self.lens)
         {
             self.set_collapsed(group, false);
         }
         let index = self
-            .rows(lens)
+            .rows()
             .position(|candidate| candidate == row)
-            .unwrap_or_else(|| self.rows(lens).count().saturating_sub(1));
+            .unwrap_or_else(|| self.rows().count().saturating_sub(1));
         self.cursor.select(index);
     }
 
     /// Returns whether `group` is collapsed.
-    ///
-    /// Groups not yet observed in an input length slice are expanded.
     pub fn is_collapsed(&self, group: usize) -> bool {
-        self.collapsed.get(group).copied().unwrap_or(false)
+        self.collapsed[group]
     }
 
-    /// Handles keyboard input for the rows described by `lens`.
+    /// Handles keyboard input for visible rows.
     ///
     /// Navigation, cancellation, releases, and modifier handling match
     /// [`Selection::handle_key`]. Enter submits a selected item by its flat
     /// index, while Enter, Left/h, and Right/l toggle, collapse, and expand a
     /// selected header. Enter on an outline with no groups is consumed.
-    pub(crate) fn handle_key(&mut self, key: Key, lens: &[usize]) -> Outcome<usize> {
-        self.resize(lens);
-        let count = self.rows(lens).count();
+    pub fn handle_key(&mut self, key: Key) -> Outcome<usize> {
+        let count = self.rows().count();
         match self.cursor.handle_key(key, count) {
-            Outcome::Submit(index) => self.activate_index(index, lens),
-            Outcome::Ignored if !(key.modifiers.control || key.modifiers.alt) => {
-                let Some(Row::Header(group)) = self
-                    .cursor
-                    .selected(count)
-                    .and_then(|i| self.rows(lens).nth(i))
+            Outcome::Submit(index) => self.activate_index(index),
+            Outcome::Ignored if !key.modifiers.command() => {
+                let Some(Row::Header(group)) =
+                    self.cursor.selected(count).and_then(|i| self.rows().nth(i))
                 else {
                     return Outcome::Ignored;
                 };
@@ -201,24 +194,23 @@ impl Outline {
     }
 
     /// Headers toggle on the first click.
-    pub(crate) fn act(&mut self, action: Option<ListHit>, lens: &[usize]) -> Outcome<usize> {
-        self.resize(lens);
-        let count = self.rows(lens).count();
+    pub fn act(&mut self, action: Option<ListHit>) -> Outcome<usize> {
+        let count = self.rows().count();
         let outcome = self.cursor.act(action, count);
         if let Some(ListHit::Click(index)) = action
             && outcome != Outcome::Ignored
-            && matches!(self.rows(lens).nth(index), Some(Row::Header(_)))
+            && matches!(self.rows().nth(index), Some(Row::Header(_)))
         {
-            return self.activate_index(index, lens);
+            return self.activate_index(index);
         }
         match outcome {
-            Outcome::Submit(i) => self.activate_index(i, lens),
+            Outcome::Submit(i) => self.activate_index(i),
             other => other,
         }
     }
     /// Toggles a header or submits an item.
-    fn activate_index(&mut self, index: usize, lens: &[usize]) -> Outcome<usize> {
-        let row = self.rows(lens).nth(index).expect("selected visible row");
+    fn activate_index(&mut self, index: usize) -> Outcome<usize> {
+        let row = self.rows().nth(index).expect("selected visible row");
         match row {
             Row::Header(group) => {
                 self.set_collapsed(group, !self.collapsed[group]);
@@ -235,16 +227,10 @@ impl Outline {
         }
     }
 
-    fn resize(&mut self, lens: &[usize]) {
-        if lens.len() > self.collapsed.len() {
-            self.collapsed.resize(lens.len(), false);
-        }
-    }
-
     /// Headers and expanded items in display order.
-    pub fn rows<'a>(&'a self, lens: &'a [usize]) -> impl Iterator<Item = Row> + 'a {
+    pub fn rows(&self) -> impl Iterator<Item = Row> + '_ {
         let mut first = 0usize;
-        lens.iter().enumerate().flat_map(move |(group, &len)| {
+        self.lens.iter().enumerate().flat_map(move |(group, &len)| {
             let start = first;
             first = first.saturating_add(len);
             let end = if self.is_collapsed(group) {

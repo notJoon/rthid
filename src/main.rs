@@ -30,10 +30,7 @@ mod test_support;
 mod ui;
 
 use rthid_app::export::{check_export_source, same_path};
-use rthid_app::{
-    Format, app, brush, export, input, memo, modal, print, render, selection, session, settings,
-    store, view, viewport,
-};
+use rthid_app::{Format, export, render, session, settings, store};
 
 use std::{
     fmt::Display,
@@ -48,11 +45,12 @@ use clap::{Parser, ValueEnum};
 use ratatui::{crossterm::event, layout::Size};
 use rthid_io::{
     image::load_with_original,
-    io::{Done, IO, Outcome},
+    io::{Done, IO},
 };
 use rthid_term::{BufferedTerminal, SessionOptions, run_terminal_with_options, synchronized_draw};
 
-use crate::{app::App, cells::Glyphs, ui::Renderer};
+use crate::{cells::Glyphs, ui::Renderer};
+use rthid_app::app::App;
 
 #[derive(Parser)]
 #[command(
@@ -330,7 +328,7 @@ fn run() -> io::Result<()> {
         bracketed_paste: true,
         ..SessionOptions::default()
     };
-    let mut terminal_result = run_terminal_with_options(options, |terminal| {
+    let terminal_result = run_terminal_with_options(options, |terminal| {
         let panic_log = debug_log.as_ref().map(File::try_clone).transpose()?;
         let worker_panic = Arc::clone(&worker_panic);
         let previous = std::panic::take_hook();
@@ -364,55 +362,17 @@ fn run() -> io::Result<()> {
             (inbox, terminal_input(events, read_input)?),
         )
     });
-    app.finish();
-    for (job, tag) in app.take_jobs() {
-        io.submit(job, tag);
-    }
-    for done in io.finish() {
-        terminal_result = terminal_result.and(log_done(&done, &mut debug_log.as_mut()));
-        terminal_result = terminal_result.and(complete_on_quit(&mut app, done));
-    }
-    // Edits whose background save did not finish are saved here.
-    terminal_result = terminal_result.and(save_on_quit(
+    let result = terminal_result.and(app.shutdown(
+        io,
         config_path.as_deref(),
-        &app.library.unsaved(),
-        &mut debug_log.as_mut(),
+        |op, elapsed, path| log_timing(&mut debug_log.as_mut(), op, elapsed, Some(path)),
     ));
     if debug_log.is_none()
         && let Some(message) = worker_panic.lock().unwrap().as_ref()
     {
         eprintln!("IO worker panicked: {message}");
     }
-    terminal_result.and(app.export_result())
-}
-
-fn complete_on_quit(app: &mut App, done: Done) -> io::Result<()> {
-    let result = match &done.outcome {
-        Outcome::Saved(Err(error)) => Err(io::Error::other(error.to_string())),
-        Outcome::Exported(Err(error)) if done.tag != export::COMPANION_TAG => Err(
-            io::Error::other(format!("export: {}: {}", error.cause, error.path.display())),
-        ),
-        Outcome::Exported(_) | Outcome::Updated(_) | Outcome::Saved(_) => Ok(()),
-        _ => return Ok(()),
-    };
-    app.complete(done);
     result
-}
-
-fn save_on_quit(
-    path: Option<&Path>,
-    pending: &[store::Change],
-    debug_log: &mut Option<&mut File>,
-) -> io::Result<()> {
-    if !pending.is_empty()
-        && let Some(path) = path
-    {
-        let started = Instant::now();
-        let result = store::save(path, Duration::from_secs(1), pending);
-        log_timing(debug_log, "save", started.elapsed(), Some(path))?;
-        result?;
-    }
-    Ok(())
 }
 
 enum Wake {
@@ -476,18 +436,13 @@ fn event_loop(
             if rebuilt {
                 log_timing(&mut debug_log, "sync", started.elapsed(), None)?;
             }
+            let geometry = renderer.geometry(app, layout.preview);
             synchronized_draw(terminal, |terminal| {
                 let frame = terminal.draw(|frame| {
-                    ui::draw(frame, app, &layout, renderer);
+                    ui::draw_frame(frame, app, &layout, renderer, geometry);
                 })?;
                 if redraw && let Some(log) = &mut debug_log {
-                    ui::log_minimap(
-                        renderer.glyphs,
-                        app,
-                        log,
-                        &frame,
-                        &app.geometry(renderer.preview_surface(app, layout.preview)),
-                    )?;
+                    ui::log_minimap(renderer.glyphs, app, log, &frame, &geometry)?;
                 }
                 Ok(())
             })?;
@@ -517,16 +472,16 @@ fn event_loop(
                     writeln!(log, "event {event:?}")?;
                 }
                 redraw |= match ui::terminal::from_event(event) {
-                    Some(input::Input::Key(key)) => {
-                        let geometry = app.geometry(renderer.preview_surface(app, layout.preview));
+                    Some(ui::terminal::Input::Key(key)) => {
+                        let geometry = renderer.geometry(app, layout.preview);
                         renderer.handle_key(app, key, &geometry)
                     }
-                    Some(input::Input::Pointer(mouse)) => {
-                        let geometry = app.geometry(renderer.preview_surface(app, layout.preview));
+                    Some(ui::terminal::Input::Pointer(mouse)) => {
+                        let geometry = renderer.geometry(app, layout.preview);
                         renderer.pointer(app, mouse, &geometry, &layout)
                     }
-                    Some(input::Input::Paste(text)) => renderer.paste(app, &text),
-                    Some(input::Input::Resize(width, height)) => {
+                    Some(ui::terminal::Input::Paste(text)) => renderer.paste(app, &text),
+                    Some(ui::terminal::Input::Resize(width, height)) => {
                         layout = ui::layout(Size::new(width, height), app.document.layers().len());
                         app.surface_changed(renderer.preview_surface(app, layout.preview))
                     }
@@ -555,23 +510,6 @@ mod tests {
     use crate::test_support::TestApp;
 
     #[test]
-    fn quit_reports_an_unfinished_interactive_export() {
-        use rthid_io::io::{Cause, IoError, Op};
-        let mut app = TestApp::builtin(image::RgbaImage::new(1, 1), None);
-        let error = IoError {
-            op: Op::Encode,
-            path: "plates.zip".into(),
-            cause: Cause::TimedOut,
-        };
-        let done = Done::new(1, Duration::ZERO, Outcome::Exported(Err(error)));
-        let error = complete_on_quit(&mut app, done).unwrap_err().to_string();
-        assert!(
-            error.contains("plates.zip") && error.contains("did not finish"),
-            "{error}"
-        );
-    }
-
-    #[test]
     fn explicit_mass_flags_override_restored_state() {
         let mut app = TestApp::builtin(image::RgbaImage::new(2, 3), None);
         app.view.mass_tones = Some(rthid_dither::mass::WARM);
@@ -590,30 +528,10 @@ mod tests {
     }
 
     #[test]
-    fn quit_retries_pending_changes_and_returns_save_errors() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        let changes = vec![store::Change::UpsertTemplate(
-            settings::Template::test_capture("Pending".into(), &settings::Settings::default()),
-        )];
-        std::fs::write(&path, "version = [").unwrap();
-        assert!(store::save(&path, Duration::from_millis(50), &changes).is_err());
-        assert!(save_on_quit(Some(&path), &changes, &mut None).is_err());
-        std::fs::write(&path, "version = 1").unwrap();
-        save_on_quit(Some(&path), &changes, &mut None).unwrap();
-        assert!(
-            store::load(&path)
-                .templates
-                .iter()
-                .any(|t| t.name == "Pending")
-        );
-    }
-
-    #[test]
     fn completion_timings_include_operation_duration_and_path() {
         use rthid_io::{
             dir::Listing,
-            io::{Opened, Updated},
+            io::{Opened, Outcome, Updated},
         };
         let dir = tempfile::tempdir().unwrap();
         let log_path = dir.path().join("debug.log");
@@ -763,7 +681,7 @@ mod tests {
 
     #[test]
     fn pointer_motion_after_drag_requests_redraw() {
-        use crate::input::{PointerButton, PointerKind};
+        use rthid_app::input::{PointerButton, PointerKind};
         let mut app = TestApp::drag_fixture();
         let layout = ui::layout(Size::new(100, 24), 0);
         for (kind, column, dragging, redraw) in [

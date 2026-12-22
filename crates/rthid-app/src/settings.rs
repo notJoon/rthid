@@ -440,9 +440,41 @@ pub struct Template {
     pub tone: Tone,
 }
 
+impl Preset {
+    /// List label with current selection and builtin status.
+    pub fn label(&self, settings: &Settings) -> String {
+        format!(
+            "{}{}{}",
+            if settings.uses(self) { "* " } else { "  " },
+            self.name,
+            if self.builtin { " (built-in)" } else { "" }
+        )
+    }
+}
+
 impl Template {
+    /// List label with palette, print dimensions and optional margins.
+    pub fn label(&self) -> String {
+        let mut row = format!(
+            "{} | {} | {} | {} | {} {:.2} mm",
+            self.name,
+            self.palette_name,
+            mode_label(self.mode),
+            self.dither.label(),
+            self.card.label,
+            f64::from(self.dot) / 100.0
+        );
+        if self.margin != 0 {
+            row += &format!(" +{:.1} mm margin", f64::from(self.margin) / 10.0);
+        }
+        if self.bleed != 0 {
+            row += &format!(" +{} mm bleed", self.bleed);
+        }
+        row
+    }
+
     /// Copies settings so later preset edits cannot alter this template.
-    pub(crate) fn capture(name: String, settings: &Settings) -> Self {
+    pub fn capture(name: String, settings: &Settings) -> Self {
         Self {
             name,
             palette_name: settings.palette.name().into(),
@@ -516,7 +548,7 @@ impl Templates {
     }
 
     /// Validates and replaces a template by name, or appends it.
-    pub(crate) fn upsert(&mut self, mut template: Template) -> Result<usize, String> {
+    pub fn upsert(&mut self, mut template: Template) -> Result<usize, String> {
         validate_name(&template.name, "template")?;
         // TODO: Templates and presets are separate lists, so decide whether this clash rule is
         // needed at all.

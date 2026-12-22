@@ -12,31 +12,33 @@ mod modal;
 #[cfg(test)]
 mod modal_tests;
 pub(crate) mod terminal;
-use crate::selection::{Row, Selection};
-use crate::{
-    brush::BrushRow,
-    cells,
-    modal::Modal,
-    print,
-    view::{Pixels, View},
-    viewport,
-};
-pub(crate) use fields::TextFields;
+use crate::cells;
+use fields::TextFields;
 use lists::Lists;
-use modal::{confirm_lines, modal_hints, modal_layout};
-use modal::{dropdown_rows, editor_prefix, editor_rows, preset_rows, swatch_span, template_rows};
+#[cfg(test)]
+use modal::confirm_lines;
+use modal::{editor_prefix, swatch_span};
+use modal::{modal_hints, modal_layout};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout as Split, Margin, Position, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
+use rthid_app::selection::Row;
+use rthid_app::{
+    brush::BrushRow,
+    modal::Modal,
+    print,
+    view::{Pixels, View},
+    viewport,
+};
 use rthid_graphics::Graphics;
 use rthid_widgets::{Dialog, Hint, KeyHelp, ListRender, ListView, TextInput, hint_line};
 
-use crate::{
+use rthid_app::{
     app::{App, Focus, Region},
-    settings::{GROUP_LENS, GROUPS, Setting},
+    settings::{GROUPS, Setting},
 };
 
 type KeySection = (&'static str, &'static [Hint]);
@@ -346,8 +348,8 @@ fn focus_hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hint> {
         vec![ListView::MOVE]
     };
     match app.focus {
-        Focus::Parameters => match app.panel.selected(&GROUP_LENS) {
-            Some(Row::Header(_)) => result.extend_from_slice(header_hints(&app.panel, &GROUP_LENS)),
+        Focus::Parameters => match app.panel.selected() {
+            Some(Row::Header(_)) => result.extend_from_slice(header_hints(&app.panel)),
             Some(Row::Item(i)) => {
                 let setting = Setting::ALL[i];
                 if setting.is_active(&app.settings) {
@@ -379,8 +381,8 @@ fn focus_hints(app: &App, geometry: &viewport::PreviewGeometry) -> Vec<Hint> {
     result
 }
 
-fn header_hints(outline: &crate::selection::Outline, lens: &[usize]) -> &'static [Hint] {
-    match outline.selected(lens) {
+fn header_hints(outline: &rthid_app::selection::Outline) -> &'static [Hint] {
+    match outline.selected() {
         Some(Row::Header(group)) if outline.is_collapsed(group) => {
             &[ListView::EXPAND, ListView::TOGGLE]
         }
@@ -559,6 +561,10 @@ impl Renderer {
         }
     }
 
+    /// Projects the current viewport onto a terminal preview area.
+    pub(crate) fn geometry(&self, app: &App, area: Rect) -> viewport::PreviewGeometry {
+        app.geometry(self.preview_surface(app, area))
+    }
     /// Measures the available preview and inset in terminal cells.
     pub(crate) fn preview_surface(&self, app: &App, area: Rect) -> viewport::PreviewSurface {
         self.surface(area, self.image_mode(app))
@@ -740,9 +746,27 @@ fn layer_group(app: &App) -> (Line<'_>, Vec<Line<'_>>) {
     (title, items)
 }
 
+/// Draws a fixture with its renderer's preview measurements.
+#[cfg(test)]
+pub fn draw(frame: &mut Frame, app: &App, layout: &Layout, renderer: &mut Renderer) {
+    draw_frame(
+        frame,
+        app,
+        layout,
+        renderer,
+        renderer.geometry(app, layout.preview),
+    );
+}
+
 /// Draws using a shared App borrow and retains the panel scroll offset.
 /// Expects App::sync to have run for this layout.
-pub fn draw(frame: &mut Frame, app: &App, layout: &Layout, renderer: &mut Renderer) {
+pub fn draw_frame(
+    frame: &mut Frame,
+    app: &App,
+    layout: &Layout,
+    renderer: &mut Renderer,
+    geometry: viewport::PreviewGeometry,
+) {
     let focus_style =
         |focused| Style::default().fg(if focused { Color::Cyan } else { Color::Reset });
     let block = Block::bordered()
@@ -752,7 +776,6 @@ pub fn draw(frame: &mut Frame, app: &App, layout: &Layout, renderer: &mut Render
             "rthid".into()
         })
         .border_style(focus_style(app.focus == Focus::Preview));
-    let geometry = app.geometry(renderer.preview_surface(app, layout.preview));
     let report = draw_preview(frame, app, &geometry, renderer);
     frame.render_widget(block, layout.preview_block);
     let mut first = 0;
@@ -898,43 +921,27 @@ fn key_help_area(app: &App, layout: &Layout) -> Rect {
 }
 
 impl Renderer {
-    /// Dispatches a cell hit using the last displayed list positions.
-    pub(crate) fn pointer(
-        &self,
-        app: &mut App,
-        mouse: crate::input::Pointer,
-        geometry: &viewport::PreviewGeometry,
-        layout: &Layout,
-    ) -> bool {
-        self.lists.pointer(app, mouse, geometry, layout)
-    }
-
     /// Applies a paste to the current editor before handling a dropped image.
     pub(crate) fn paste(&mut self, app: &mut App, text: &str) -> bool {
-        let edited = app
-            .text_field()
-            .map(|field| self.fields.pasted(field, text));
-        app.paste(text, edited)
+        self.fields.paste(app, text)
     }
     /// Dispatches a key to the active field and its enclosing dialog.
     pub(crate) fn handle_key(
         &mut self,
         app: &mut App,
-        key: crate::input::Key,
+        key: rthid_app::input::Key,
         geometry: &viewport::PreviewGeometry,
     ) -> bool {
-        use crate::input::KeyCode;
+        use rthid_app::input::KeyCode;
         if app.keys.is_none() && self.fields.key(app, key) {
             return true;
         }
-        if app.keys.is_none() {
-            self.help_scroll = 0;
-        } else if key.kind != crate::input::KeyKind::Release {
+        let mode = app.keys.as_ref().map(|keys| keys.all);
+        if mode.is_some() && key.kind != rthid_app::input::KeyKind::Release {
             let max = key_help_scroll_max(app, geometry.area.height);
             self.help_scroll = self.help_scroll.min(max);
-            if !(key.modifiers.control || key.modifiers.alt) {
+            if !key.modifiers.command() {
                 self.help_scroll = match key.code {
-                    KeyCode::Char('?') => 0,
                     KeyCode::Up | KeyCode::Char('k') => self.help_scroll.saturating_sub(1),
                     KeyCode::Down | KeyCode::Char('j') => {
                         self.help_scroll.saturating_add(1).min(max)
@@ -944,6 +951,9 @@ impl Renderer {
             }
         }
         let redraw = app.handle_key(key, geometry);
+        if mode != app.keys.as_ref().map(|keys| keys.all) {
+            self.help_scroll = 0;
+        }
         self.fields.sync(app);
         redraw
     }
@@ -992,12 +1002,6 @@ fn draw_key_help(frame: &mut Frame, app: &App, layout: &Layout, scroll: u16) {
     }
 }
 
-struct ModalContent<'a> {
-    title: &'a str,
-    rows: Vec<Line<'static>>,
-    picker: Option<&'a Selection>,
-}
-
 struct Editing<'a> {
     input: &'a TextInput,
     prefix: String,
@@ -1022,182 +1026,91 @@ fn draw_modal(frame: &mut Frame, app: &App, screen_layout: &Layout, renderer: &m
         &app.modal_ctx(),
         &renderer.lists.modal.view,
     );
-    let mut editing = None;
-    let ModalContent {
-        title,
-        rows,
-        picker,
-    } = match modal {
-        Modal::Dropdown(dropdown) => ModalContent {
-            title: dropdown.setting.list_title().unwrap(),
-            rows: dropdown_rows(dropdown),
-            picker: Some(&dropdown.cursor),
-        },
-        Modal::Confirm { question, .. }
-        | Modal::Presets {
-            confirm: Some((question, _)),
-            ..
-        }
-        | Modal::Templates {
-            confirm: Some((question, _)),
-            ..
-        } => ModalContent {
-            title: question.message(),
-            rows: confirm_lines(question),
-            picker: None,
-        },
-        Modal::OpenFile(picker) => {
-            let rows: Vec<_> = picker
-                .entries
-                .iter()
-                .enumerate()
-                .map(|(index, entry)| {
-                    Line::raw(format!(
-                        "{}{}",
-                        entry.name,
-                        if picker.sessions[index] {
-                            " [session]"
-                        } else if entry.dir {
-                            "/"
-                        } else {
-                            ""
-                        }
-                    ))
-                })
-                .collect();
-            Dialog {
-                title: if picker.export.is_some() {
-                    "Export"
-                } else {
-                    "Open image"
-                },
-                min_width: 28,
-            }
-            .render(layout.dialog, frame.buffer_mut());
-            let field = layout.field.unwrap();
-            let entries = layout.list.unwrap();
-            let mut cursor = if picker.export.is_none() || picker.typed {
-                renderer
-                    .fields
-                    .primary()
-                    .render("", Style::default(), field, frame.buffer_mut())
-            } else {
-                None
-            };
-            if let Some(export) = &picker.export {
-                if let Some(path) = picker.export_placeholder(export) {
-                    frame.render_widget(Paragraph::new(path.display().to_string()), field);
-                }
-                let options = Rect {
-                    y: field.y.saturating_add(1),
-                    height: field.height.saturating_sub(1),
-                    ..field
-                };
-                let label = match export.format {
-                    crate::Format::Png => "PNG composite",
-                    crate::Format::Zip => "ZIP separations",
-                    crate::Format::Svg => "SVG mass study",
-                };
-                if export.format == crate::Format::Svg {
-                    frame.render_widget(Paragraph::new(label), options);
-                } else {
-                    let prefix = format!("{label}   DPI: ");
-                    let dpi_cursor = renderer.fields.dpi().render(
-                        &prefix,
-                        Style::default(),
-                        options,
-                        frame.buffer_mut(),
-                    );
-                    if export.editing_dpi {
-                        cursor = dpi_cursor;
-                    } else if export.dpi.is_empty() {
-                        frame.render_widget(Paragraph::new(format!("{prefix}preview")), options);
-                    }
-                }
-            }
-            if let Some(cursor) = cursor {
-                frame.set_cursor_position(cursor);
-            }
-            renderer.lists.modal.prepare(&picker.cursor).render(
-                picker.cursor.index(),
-                rows,
-                ListRender {
-                    highlight: Style::default().bg(Color::DarkGray),
-                    ..ListRender::new(entries, frame.buffer_mut())
-                },
-            );
-            return;
-        }
-        Modal::Templates {
-            cursor: list,
-            prompt,
-            confirm,
-        } => {
-            let title = confirm
-                .as_ref()
-                .map(|(question, _)| question.message())
-                .unwrap_or(if prompt.is_some() {
-                    "Save template"
-                } else {
-                    "Templates"
-                });
-            if let Some(input) = prompt {
-                editing = Some(Editing {
-                    input: renderer.fields.primary(),
-                    prefix: "Name: ".to_owned(),
-                    invalid: false,
-                    swatch: None,
-                });
-                ModalContent {
-                    title,
-                    rows: vec![Line::raw(format!("Name: {input}"))],
-                    picker: None,
-                }
-            } else {
-                let rows = template_rows(&app.modal_ctx());
-                ModalContent {
-                    title,
-                    rows,
-                    picker: Some(list),
-                }
-            }
-        }
-        Modal::Presets {
-            cursor: list,
-            confirm,
-        } => {
-            let rows = preset_rows(&app.modal_ctx());
-            ModalContent {
-                title: confirm
-                    .as_ref()
-                    .map_or("Presets", |(question, _)| question.message()),
-                rows,
-                picker: Some(list),
-            }
-        }
-        Modal::Editor(editor) => {
-            if editor.input.is_some()
-                && let Some(row) = editor.selected_row()
-            {
-                editing = Some(Editing {
-                    input: renderer.fields.primary(),
-                    prefix: editor_prefix(row),
-                    invalid: editor.invalid_hex(),
-                    swatch: editor.swatch_rgb(row),
-                });
-            }
-            ModalContent {
-                title: "Preset editor",
-                rows: editor_rows(editor),
-                picker: Some(&editor.cursor),
-            }
-        }
-    };
-    let dialog = Dialog {
+    let rows = layout.rows;
+    let title = layout.title;
+    Dialog {
         title,
         min_width: 28,
+    }
+    .render(layout.dialog, frame.buffer_mut());
+    if let Modal::OpenFile(picker) = modal {
+        let [Some(path), dpi] = app.text_fields() else {
+            unreachable!()
+        };
+        let field = layout.field.unwrap();
+        let entries = layout.list.unwrap();
+        let mut cursor = if path.placeholder.is_none() || path.show_cursor {
+            renderer
+                .fields
+                .primary()
+                .render("", Style::default(), field, frame.buffer_mut())
+        } else {
+            None
+        };
+        cursor = cursor.filter(|_| path.show_cursor);
+        if let Some(placeholder) = path.placeholder {
+            frame.render_widget(Paragraph::new(placeholder), field);
+        }
+        if let Some(export) = &picker.export {
+            let options = Rect {
+                y: field.y.saturating_add(1),
+                height: field.height.saturating_sub(1),
+                ..field
+            };
+            let label = match export.format {
+                rthid_app::Format::Png => "PNG composite",
+                rthid_app::Format::Zip => "ZIP separations",
+                rthid_app::Format::Svg => "SVG mass study",
+            };
+            if export.format == rthid_app::Format::Svg {
+                frame.render_widget(Paragraph::new(label), options);
+            } else {
+                let prefix = format!("{label}   DPI: ");
+                let dpi_cursor = renderer.fields.dpi().render(
+                    &prefix,
+                    Style::default(),
+                    options,
+                    frame.buffer_mut(),
+                );
+                let dpi = dpi.unwrap();
+                if dpi.active {
+                    cursor = dpi_cursor;
+                } else if let Some(placeholder) = dpi.placeholder {
+                    frame.render_widget(Paragraph::new(format!("{prefix}{placeholder}")), options);
+                }
+            }
+        }
+        if let Some(cursor) = cursor {
+            frame.set_cursor_position(cursor);
+        }
+        renderer.lists.modal.prepare(&picker.cursor).render(
+            picker.cursor.index(),
+            rows,
+            ListRender {
+                highlight: Style::default().bg(Color::DarkGray),
+                ..ListRender::new(entries, frame.buffer_mut())
+            },
+        );
+        return;
+    }
+    let editing = match modal {
+        Modal::Templates {
+            prompt: Some(_), ..
+        } if modal.question().is_none() => Some(Editing {
+            input: renderer.fields.primary(),
+            prefix: "Name: ".into(),
+            invalid: false,
+            swatch: None,
+        }),
+        Modal::Editor(e) if e.input.is_some() => e.selected_row().map(|row| Editing {
+            input: renderer.fields.primary(),
+            prefix: editor_prefix(row),
+            invalid: e.invalid_hex(),
+            swatch: e.swatch_rgb(row),
+        }),
+        _ => None,
     };
-    dialog.render(layout.dialog, frame.buffer_mut());
+    let picker = layout.list.and_then(|_| modal.cursor());
     let highlight = Style::default().bg(Color::DarkGray);
     if let Some(picker) = picker {
         renderer.lists.modal.prepare(picker).render(
@@ -1217,14 +1130,12 @@ fn draw_modal(frame: &mut Frame, app: &App, screen_layout: &Layout, renderer: &m
         invalid,
         swatch,
     }) = editing
-        && let Some(text_area) = modal_layout(
-            modal,
-            screen_layout.preview,
-            screen_layout.screen,
-            &app.modal_ctx(),
-            &renderer.lists.modal.view,
-        )
-        .field
+        && let Some(text_area) = match modal {
+            Modal::Editor(editor) => {
+                modal::editor_field(editor, layout.list.unwrap(), &renderer.lists.modal.view)
+            }
+            _ => layout.field,
+        }
     {
         frame.render_widget(Paragraph::new("").style(highlight), text_area);
         let style = highlight.fg(if invalid { Color::Red } else { Color::Reset });
@@ -1502,16 +1413,17 @@ fn brush_field(app: &App) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::{Key, KeyCode, Modifiers, PointerButton, PointerKind};
     use crate::test_support::TestApp;
-    use crate::{
-        app::KeyOverlay,
-        settings::{BUSINESS_CARD, Dither, Preset, Template},
-        test_support::{click, drag, key, test_layout},
-    };
+    use crate::test_support::{click, drag, key, test_layout};
     use image::RgbaImage;
     use ratatui::{
         Terminal, TerminalOptions, Viewport, backend::TestBackend, crossterm::style::Colored,
+    };
+    use rthid_app::input::{Key, KeyCode, Modifiers, PointerButton, PointerKind};
+    use rthid_app::selection::Selection;
+    use rthid_app::{
+        app::KeyOverlay,
+        settings::{BUSINESS_CARD, Dither, Preset, Template},
     };
     use std::io::{self, BufWriter, Write};
 
@@ -1529,12 +1441,8 @@ mod tests {
             for height in 0..9 {
                 let area = Rect::new(3, 5, width, height);
                 for grid in [(0, 0), (1, 1), (12, 7), (3, 20)] {
-                    let g = crate::test_support::geometry(
-                        &viewport::Viewport::default(),
-                        grid,
-                        area,
-                        CELL_ASPECT,
-                    );
+                    let g =
+                        crate::test_support::geometry(&viewport::Viewport::default(), grid, area);
                     let target = crate::ui::rect(g.target);
                     assert_eq!(
                         target,
@@ -1555,7 +1463,7 @@ mod tests {
         let layer = app.document.test_add_layer("Burn".into());
         app.document
             .test_stroke(layer, 1, 1, -8 * rthid_app::document::STOP);
-        app.settings.palette = crate::settings::Palette::custom(&["#000", "#fff"]);
+        app.settings.palette = rthid_app::settings::Palette::custom(&["#000", "#fff"]);
         app.view.mode = View::Dithered;
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         let mut renderer = Renderer::default();
@@ -1590,7 +1498,7 @@ mod tests {
                 .iter()
                 .position(|item| *item == setting)
                 .unwrap();
-            app.panel.test_select(Row::Item(index), &GROUP_LENS);
+            app.panel.select(Row::Item(index));
             let mut terminal = Terminal::new(TestBackend::new(100, 45)).unwrap();
             let mut renderer = Renderer::default();
             let screen = layout(Rect::new(0, 0, 100, 45), 0);
@@ -1733,7 +1641,7 @@ mod tests {
                 );
             }
         }
-        app.layers.test_select(11);
+        app.layers.select(11);
         draw_text(&mut terminal, &app, &mut renderer);
         assert!(renderer.lists.layers.view.offset() > 0);
         let buffer = terminal.backend().buffer();
@@ -1804,7 +1712,7 @@ mod tests {
         assert!(position(BRUSH_TOGGLE) < position(BRUSH_MODE));
         assert!(position(BRUSH_MODE) < position(PAINT_DRAG));
         assert!(position(PAINT_DRAG) < position(Hint::new("n", "new layer")));
-        app.brush.cursor.test_select(1);
+        app.brush.cursor.select(1);
         assert!(hints(0, &app, &geometry).contains(&Hint::new("d", "reset")));
         app.brush.active = false;
         assert!(!hints(0, &app, &geometry).contains(&PAINT_DRAG));
@@ -1853,7 +1761,7 @@ mod tests {
                 assert_eq!(hints.contains(&expected), focus == Focus::Layers);
             }
         }
-        app.modal = Some(Modal::test_templates());
+        app.press(KeyCode::Char('T'));
         assert!(!hints(0, &app, &geometry).contains(&Hint::new("n", "new layer")));
         let app = TestApp::empty();
         assert!(!hints(0, &app, &geometry).contains(&Hint::new("n", "new layer")));
@@ -1994,8 +1902,8 @@ mod tests {
     }
 
     fn hint_fixture(state: HintState) -> TestApp {
-        use crate::modal::Confirm;
-        use crate::modal::{Editor, OnYes};
+        use rthid_app::modal::Confirm;
+        use rthid_app::modal::{Editor, OnYes};
 
         let mut app = match state {
             HintState::EmptyPanel | HintState::EmptyPreview | HintState::OpenFile => {
@@ -2010,15 +1918,13 @@ mod tests {
                 settings.seed = seed;
                 app.library
                     .templates
-                    .test_upsert(Template::test_capture(name.into(), &settings))
+                    .upsert(Template::capture(name.into(), &settings))
                     .unwrap();
             }
         };
         let row = |setting| Setting::ALL.iter().position(|s| *s == setting).unwrap();
         match state {
-            HintState::EmptyPanel => app
-                .panel
-                .test_select(Row::Item(row(Setting::Zoom)), &GROUP_LENS),
+            HintState::EmptyPanel => app.panel.select(Row::Item(row(Setting::Zoom))),
             HintState::EmptyPreview | HintState::FitPreview | HintState::SmallFitPreview => {
                 app.focus = Focus::Preview
             }
@@ -2042,7 +1948,7 @@ mod tests {
                     app.document.test_undo(1);
                 }
                 app.focus = if matches!(state, HintState::Brush | HintState::BrushOn) {
-                    app.brush.cursor.test_select(1);
+                    app.brush.cursor.select(1);
                     Focus::Brush
                 } else {
                     Focus::Layers
@@ -2051,17 +1957,16 @@ mod tests {
                 if matches!(state, HintState::HiddenTarget) {
                     app.document.test_set_visible(1, false);
                 }
-                app.layers.test_select(1);
+                app.layers.select(1);
             }
             HintState::LayersEmpty => app.focus = Focus::Layers,
             HintState::LayerOne => {
                 app.document.test_add_layer("Layer 1".into());
                 app.focus = Focus::Layers;
-                app.layers.test_select(0);
+                app.layers.select(0);
             }
             HintState::FitPanel => {
-                app.panel
-                    .test_select(Row::Item(row(Setting::Brightness)), &GROUP_LENS);
+                app.panel.select(Row::Item(row(Setting::Brightness)));
                 app.settings.tone.brightness = 0.1;
             }
             HintState::OverflowPreview => {
@@ -2069,8 +1974,7 @@ mod tests {
                 app.view.viewport.zoom = viewport::Zoom::In(1);
             }
             HintState::Seed | HintState::SeedPreview => {
-                app.panel
-                    .test_select(Row::Item(row(Setting::Seed)), &GROUP_LENS);
+                app.panel.select(Row::Item(row(Setting::Seed)));
                 app.settings.dither = Dither::Noise;
                 app.settings.seed = 7;
                 app.focus = if matches!(state, HintState::SeedPreview) {
@@ -2080,18 +1984,15 @@ mod tests {
                 };
             }
             HintState::Header | HintState::CollapsedHeader => {
-                app.panel.test_select(Row::Header(1), &GROUP_LENS);
+                app.panel.select(Row::Header(1));
                 if matches!(state, HintState::CollapsedHeader) {
-                    let _ = app.panel.test_handle_key(key(KeyCode::Enter), &GROUP_LENS);
+                    let _ = app.panel.handle_key(key(KeyCode::Enter));
                 }
             }
             HintState::DiffusionSkip => {
-                app.panel
-                    .test_select(Row::Item(row(Setting::Serpentine)), &GROUP_LENS);
+                app.panel.select(Row::Item(row(Setting::Serpentine)));
             }
-            HintState::InactiveRow => app
-                .panel
-                .test_select(Row::Item(row(Setting::Seed)), &GROUP_LENS),
+            HintState::InactiveRow => app.panel.select(Row::Item(row(Setting::Seed))),
             HintState::Keys => app.keys = Some(KeyOverlay::default()),
             HintState::OpenFile => {
                 app.modal = Some(Modal::test_open_file("/images".into(), 1));
@@ -2106,37 +2007,39 @@ mod tests {
                         .collect(),
                 );
                 if let Some(Modal::OpenFile(picker)) = &mut app.modal {
-                    picker.cursor.test_select(1);
+                    picker.cursor.select(1);
                     picker.input = "/images/abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz.png".into();
                 }
             }
             HintState::Presets => {
-                app.modal = Some(Modal::test_presets(&app.settings, &app.library.palettes));
+                app.press(KeyCode::Char('P'));
                 if let Some(Modal::Presets { cursor: list, .. }) = &mut app.modal {
-                    list.test_select(2);
+                    list.select(2);
                 }
             }
             HintState::PresetsConfirm => {
                 app.modal = Some(Modal::Presets {
-                    cursor: Selection::test_new(2),
+                    cursor: Selection::new(2),
                     confirm: Some((
                         Confirm::test_question("Delete preset?", "delete", None),
                         OnYes::RemovePreset("Warm".into()),
                     )),
                 });
             }
-            HintState::TemplatesEmpty => app.modal = Some(Modal::test_templates()),
+            HintState::TemplatesEmpty => {
+                app.press(KeyCode::Char('T'));
+            }
             HintState::Templates => {
                 add_templates(&mut app);
                 app.modal = Some(Modal::Templates {
-                    cursor: Selection::test_new(1),
+                    cursor: Selection::new(1),
                     prompt: None,
                     confirm: None,
                 });
             }
             HintState::TemplatesPrompt => {
                 app.modal = Some(Modal::Templates {
-                    cursor: Selection::test_new(0),
+                    cursor: Selection::new(0),
                     prompt: Some("abcdefghijklmnopqrstuvwxyzabcdef".into()),
                     confirm: None,
                 });
@@ -2144,7 +2047,7 @@ mod tests {
             HintState::TemplatesConfirm => {
                 add_templates(&mut app);
                 app.modal = Some(Modal::Templates {
-                    cursor: Selection::test_new(1),
+                    cursor: Selection::new(1),
                     prompt: Some("Two".into()),
                     confirm: Some((
                         Confirm::test_question("Overwrite template?", "overwrite", None),
@@ -2162,7 +2065,7 @@ mod tests {
                         builtin: false,
                     },
                 );
-                editor.cursor.test_select(match state {
+                editor.cursor.select(match state {
                     HintState::EditorMode => 4,
                     HintState::EditorInput => 0,
                     _ => 2,
@@ -2423,7 +2326,7 @@ mod tests {
         let screen = screen_layout.screen;
         let geometry = app.geometry(screen_layout.preview);
         app.focus = Focus::Preview;
-        let selected = app.panel.selected(&GROUP_LENS);
+        let selected = app.panel.selected();
         assert!(!click(
             &mut app,
             screen_layout.parameters.x + 2,
@@ -2432,9 +2335,9 @@ mod tests {
             screen
         ));
         assert_eq!(app.focus, Focus::Preview);
-        assert_eq!(app.panel.selected(&GROUP_LENS), selected);
+        assert_eq!(app.panel.selected(), selected);
         assert!(app.keys.is_some());
-        app.test_set_notice("notice".into());
+        app.set_notice("notice".into());
         app.handle_key(key(KeyCode::Esc), &geometry);
         assert!(app.keys.is_none());
         assert!(app.notice().is_none());
@@ -2759,7 +2662,7 @@ mod tests {
             .unwrap();
             let layout = layout(AREA, 0);
             let geometry = app.geometry(layout.preview);
-            app.view.viewport.test_set_zoom(zoom, &geometry);
+            app.view.viewport.set_zoom(zoom, &geometry);
             app.view.mode = view;
             app.sync(layout.preview);
 
@@ -2955,7 +2858,7 @@ mod tests {
         let log = String::from_utf8(log).unwrap();
         assert!(log.starts_with("[minimap]"));
         assert_eq!(log.lines().count(), 1);
-        app.test_set_notice("Config notice".into());
+        app.set_notice("Config notice".into());
         assert_eq!(
             status(&app, &geometry, PreviewReport::default()),
             "Config notice"
@@ -2970,7 +2873,7 @@ mod tests {
 
         let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
         draw_text(&mut terminal, &app, &mut renderer);
-        app.modal = Some(Modal::test_presets(&app.settings, &app.library.palettes));
+        app.press(KeyCode::Char('P'));
         let text = draw_text(&mut terminal, &app, &mut renderer);
         assert!(text.contains("(built-in)") && text.contains("Presets"));
         assert!(!text.contains(&format!(
@@ -2981,7 +2884,7 @@ mod tests {
 
     #[test]
     fn editor_modal_draws_swatches_errors_cursor_and_tiny_layouts() {
-        use crate::{modal::Editor, settings::Preset};
+        use rthid_app::{modal::Editor, settings::Preset};
         let mut renderer = Renderer::default();
         let mut app = TestApp::builtin(RgbaImage::new(12, 12), None);
         let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
@@ -3005,7 +2908,7 @@ mod tests {
                 .any(|cell| cell.symbol() == "█" && cell.fg == Color::Rgb(0, 0, 0))
         );
         if let Some(Modal::Editor(editor)) = &mut app.modal {
-            editor.cursor = Selection::test_new(1);
+            editor.cursor = Selection::new(1);
             editor.input = Some("oops".into());
         }
         draw_text(&mut terminal, &app, &mut renderer);
@@ -3039,13 +2942,13 @@ mod tests {
 
     #[test]
     fn template_modal_draws_prompt_rows_and_cursor() {
-        use crate::settings::Settings;
+        use rthid_app::settings::Settings;
         let mut renderer = Renderer::default();
         let mut app = TestApp::builtin(RgbaImage::new(12, 12), None);
         let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
         let layout = layout(terminal.size().unwrap(), 0);
         app.modal = Some(Modal::Templates {
-            cursor: Selection::test_new(0),
+            cursor: Selection::new(0),
             prompt: Some("Z".into()),
             confirm: None,
         });
@@ -3057,10 +2960,10 @@ mod tests {
                 .area
                 .contains(terminal.get_cursor_position().unwrap())
         );
-        app.modal = Some(Modal::test_templates());
+        app.press(KeyCode::Esc);
         app.library
             .templates
-            .test_upsert(crate::settings::Template::test_capture(
+            .upsert(rthid_app::settings::Template::capture(
                 "Z".into(),
                 &Settings::default(),
             ))
@@ -3069,20 +2972,20 @@ mod tests {
             draw_text(&mut terminal, &app, &mut renderer)
                 .contains("Z | Black/white | tone | Atkinson | Image 0.20 mm")
         );
-        let mut print = crate::settings::Template::test_capture("P".into(), &Settings::default());
+        let mut print = rthid_app::settings::Template::capture("P".into(), &Settings::default());
         (print.card, print.dot, print.margin, print.bleed) =
             (rthid_app::test_util::POSTCARD, 12, 15, 3);
-        app.library.templates.test_upsert(print).unwrap();
+        app.library.templates.upsert(print).unwrap();
         assert!(
-            template_rows(&app.modal_ctx()).iter().any(|row| row.to_string()
+            modal_layout(app.modal.as_ref().unwrap(), layout.preview, layout.screen, &app.modal_ctx(), &renderer.lists.modal.view).rows.iter().any(|row| row.to_string()
                 == "P | Black/white | tone | Atkinson | Postcard 100x148 0.12 mm +1.5 mm margin +3 mm bleed")
         );
-        let mut template = crate::settings::Template::test_capture(
+        let mut template = rthid_app::settings::Template::capture(
             "A template with a long name".into(),
             &Settings::default(),
         );
         template.palette_name = "A palette with a long name".into();
-        app.library.templates.test_upsert(template).unwrap();
+        app.library.templates.upsert(template).unwrap();
         assert!(
             usize::from(
                 modal_layout(
@@ -3102,7 +3005,7 @@ mod tests {
 
     #[test]
     fn editor_field_tracks_selected_row_after_resize() {
-        use crate::{modal::Editor, settings::Preset};
+        use rthid_app::{modal::Editor, settings::Preset};
 
         let mut app = TestApp::builtin(RgbaImage::new(12, 12), None);
         let mut editor = Editor::test_new(
@@ -3114,7 +3017,7 @@ mod tests {
                 builtin: false,
             },
         );
-        editor.cursor.test_select(8);
+        editor.cursor.select(8);
         editor.input = Some("oops".into());
         app.modal = Some(Modal::Editor(Box::new(editor)));
         let mut renderer = Renderer::new(None);
@@ -3163,12 +3066,10 @@ mod tests {
             ),
         ] {
             app.view.viewport = crate::test_support::at_zoom(zoom);
-            let before =
-                crate::test_support::geometry(&app.view.viewport, (16, 16), area, CELL_ASPECT);
+            let before = crate::test_support::geometry(&app.view.viewport, (16, 16), area);
             assert!(status(&app, &before, PreviewReport::default()).contains(initial));
-            app.view.viewport.test_pan(i64::MAX, i64::MAX, &before);
-            let after =
-                crate::test_support::geometry(&app.view.viewport, (16, 16), area, CELL_ASPECT);
+            app.view.viewport.pan(i64::MAX, i64::MAX, &before);
+            let after = crate::test_support::geometry(&app.view.viewport, (16, 16), area);
             assert!(status(&app, &after, PreviewReport::default()).contains(panned));
         }
     }
@@ -3219,7 +3120,7 @@ mod tests {
                 ));
                 assert!(app.export_result().is_err());
             }
-            app.test_set_notice("Config notice".into());
+            app.set_notice("Config notice".into());
             assert_eq!(
                 status(
                     &app,
@@ -3235,7 +3136,7 @@ mod tests {
 
         let mut renderer = Renderer::default();
         let mut app = TestApp::builtin(RgbaImage::new(8, 12), None);
-        app.settings = crate::settings::Settings::for_pixels(8, 12);
+        app.settings = rthid_app::settings::Settings::for_pixels(8, 12);
         app.view.mode = View::Dithered;
         app.sync(layout(Rect::new(0, 0, 100, 24), 0).preview);
         let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
@@ -3291,7 +3192,7 @@ mod tests {
         let renderer = Renderer::default();
         let mut app =
             TestApp::builtin(RgbaImage::from_pixel(180, 180, image::Rgba([255; 4])), None);
-        app.settings = crate::settings::Settings::for_pixels(180, 180);
+        app.settings = rthid_app::settings::Settings::for_pixels(180, 180);
         app.view.mass_tones = Some(
             [rthid_dither::dither::PaletteColor {
                 rgb: [80, 120, 160],
@@ -3461,9 +3362,9 @@ mod tests {
         let mut app = TestApp::empty();
         app.settings.tone.brightness = 0.1;
         app.settings.tone.contrast = 0.1;
-        app.panel.test_select(Row::Header(2), &GROUP_LENS);
-        let _ = app.panel.test_handle_key(key(KeyCode::Enter), &GROUP_LENS);
-        app.panel.test_select(Row::Item(0), &GROUP_LENS);
+        app.panel.select(Row::Header(2));
+        let _ = app.panel.handle_key(key(KeyCode::Enter));
+        app.panel.select(Row::Item(0));
         let mut terminal = Terminal::new(TestBackend::new(80, 32)).unwrap();
         let text = draw_text(&mut terminal, &app, &mut renderer);
         assert!(text.contains("▸ Tone  2 changed"), "{text}");
@@ -3474,7 +3375,7 @@ mod tests {
     #[test]
     fn modal_clicks_resolve_against_the_displayed_list() {
         let mut app = TestApp::empty();
-        app.modal = Some(Modal::test_presets(&app.settings, &app.library.palettes));
+        app.press(KeyCode::Char('P'));
         let mut renderer = Renderer::default();
         let screen = test_layout(80, 24, 0);
         let geometry = app.geometry(screen.preview);
@@ -3489,12 +3390,11 @@ mod tests {
         )
         .list
         .unwrap();
-        let click = crate::input::Pointer {
-            kind: PointerKind::Down(PointerButton::Left),
-            x: area.x,
-            y: area.y + 1,
-            modifiers: Modifiers::NONE,
-        };
+        let click = rthid_app::input::Pointer::new(
+            PointerKind::Down(PointerButton::Left),
+            area.x,
+            area.y + 1,
+        );
         assert!(renderer.pointer(&mut app, click, &geometry, &screen));
         assert_eq!(
             app.modal
@@ -3507,7 +3407,7 @@ mod tests {
         );
         assert!(renderer.pointer(&mut app, click, &geometry, &screen));
         assert!(app.modal.is_none());
-        app.modal = Some(Modal::test_presets(&app.settings, &app.library.palettes));
+        app.press(KeyCode::Char('P'));
         assert!(!renderer.pointer(&mut app, click, &geometry, &screen));
         assert!(app.modal.is_some());
     }
@@ -3517,8 +3417,8 @@ mod tests {
         let mut renderer = Renderer::default();
         let mut app = TestApp::empty();
         for group in [1, 0] {
-            app.panel.test_select(Row::Header(group), &GROUP_LENS);
-            let _ = app.panel.test_handle_key(key(KeyCode::Enter), &GROUP_LENS);
+            app.panel.select(Row::Header(group));
+            let _ = app.panel.handle_key(key(KeyCode::Enter));
             assert!(app.panel.is_collapsed(group));
         }
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
@@ -3528,12 +3428,11 @@ mod tests {
         let geometry = app.geometry(layout.preview);
         renderer.pointer(
             &mut app,
-            crate::input::Pointer {
-                kind: PointerKind::Down(PointerButton::Left),
-                x: layout.parameters.x + 2,
-                y: layout.parameters.y + 1,
-                modifiers: Modifiers::NONE,
-            },
+            rthid_app::input::Pointer::new(
+                PointerKind::Down(PointerButton::Left),
+                layout.parameters.x + 2,
+                layout.parameters.y + 1,
+            ),
             &geometry,
             &layout,
         );
@@ -3543,12 +3442,8 @@ mod tests {
     fn export_picker_shows_and_submits_the_selected_file_after_pasting_dpi() {
         use rthid_io::dir::Entry;
         let mut app = TestApp::builtin(RgbaImage::new(4, 4), None);
-        app.modal = Some(Modal::test_export_file(
-            "/images".into(),
-            1,
-            "source.jpg".into(),
-            app.settings.card,
-        ));
+        app.press(KeyCode::Char('E'));
+        app.take_jobs();
         app.test_set_listing(
             "/images".into(),
             vec![Entry {
@@ -3632,7 +3527,7 @@ mod tests {
                 })
                 .unwrap();
         }
-        assert_eq!(app.panel.selected(&GROUP_LENS), Some(Row::Item(15)));
+        assert_eq!(app.panel.selected(), Some(Row::Item(15)));
         let panel = layout(terminal.size().unwrap(), 0).parameters;
         let first_panel_row = |terminal: &Terminal<TestBackend>| {
             (panel.x + 1..panel.right() - 1)
@@ -3647,7 +3542,7 @@ mod tests {
             &app.geometry(layout(terminal.size().unwrap(), 0).preview),
         );
         let text = draw_text(&mut terminal, &app, &mut renderer);
-        assert_eq!(app.panel.selected(&GROUP_LENS), Some(Row::Item(14)));
+        assert_eq!(app.panel.selected(), Some(Row::Item(14)));
         assert_eq!(first_panel_row(&terminal), "▾ Tone");
         for label in ["Tone", "Brightness", "Contrast"] {
             assert!(text.contains(label), "missing {label}: {text}");
@@ -3757,7 +3652,7 @@ mod tests {
                     terminal
                         .draw(|frame| {
                             let area = layout(frame.area(), app.document.layers().len()).preview;
-                            let g = app.core.geometry(renderer.preview_surface(&app, area));
+                            let g = renderer.geometry(&app, area);
                             let report = draw_preview(frame, &app, &g, &mut renderer);
                             let image =
                                 !brush_on && view == View::Original && zoom == viewport::Zoom::Fit;
@@ -3782,7 +3677,7 @@ mod tests {
         };
         assert!(text(&app).starts_with("Card 6x4mm | Dots 30x20 @0.20mm"));
         app.settings.dot = 40;
-        app.settings.rotation = crate::settings::Rotation::R90;
+        app.settings.rotation = rthid_app::settings::Rotation::R90;
         assert!(text(&app).starts_with("modified | Card 8x12mm | Dots 20x30 @0.40mm"));
         app.settings.margin = 20;
         app.settings.bleed = 3;
@@ -3803,7 +3698,7 @@ mod tests {
         app.settings.card = BUSINESS_CARD;
         app.sync(Rect::new(0, 0, 180, 30));
         app.settings.bleed = 3;
-        app.settings.rotation = crate::settings::Rotation::R90;
+        app.settings.rotation = rthid_app::settings::Rotation::R90;
         app.settings.flip = true;
         let geometry = app.geometry(Rect::new(0, 0, 100, 20));
         let text = status(&app, &geometry, PreviewReport::default());
@@ -3817,7 +3712,7 @@ mod tests {
                 Some("p.png".into()),
                 None,
                 Some(dpi),
-                crate::store::Loaded::default(),
+                rthid_app::store::Loaded::default(),
             );
             exporting.settings = app.settings.clone();
             exporting
@@ -3832,9 +3727,9 @@ mod tests {
         let print =
             "Card 50x90+3mm | Dots 280x480 @0.20mm | Rot 90° Flip | PNG 10583x18142 @4800dpi";
         assert!(text.starts_with(&format!("modified | {print}")), "{text}");
-        app.settings = crate::settings::Settings {
+        app.settings = rthid_app::settings::Settings {
             margin: 100,
-            ..crate::settings::Settings::for_pixels(8, 8)
+            ..rthid_app::settings::Settings::for_pixels(8, 8)
         };
         app.sync(Rect::new(0, 0, 100, 20));
         let geometry = app.geometry(Rect::new(0, 0, 100, 20));

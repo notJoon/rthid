@@ -1,13 +1,13 @@
 //! Pointer routing against the rows painted by the terminal frontend.
 
 use super::*;
-use crate::{
-    input::{KeyCode, Modifiers, Pointer, PointerButton, PointerKind},
-    settings::Template,
-    test_support::{TestApp, click, drag, key, test_layout},
-};
+use crate::test_support::{TestApp, click, drag, key, test_layout};
 use image::RgbaImage;
 use ratatui::{Terminal, backend::TestBackend};
+use rthid_app::{
+    input::{KeyCode, Pointer, PointerButton, PointerKind},
+    settings::Template,
+};
 
 fn pointer_on_text(
     app: &mut TestApp,
@@ -35,17 +35,8 @@ fn pointer_on_text(
         })
         .unwrap_or_else(|| panic!("missing drawn text {text}"));
     let geometry = app.geometry(screen.preview);
-    app.renderer.pointer(
-        &mut app.core,
-        Pointer {
-            x,
-            y,
-            kind,
-            modifiers: Modifiers::NONE,
-        },
-        &geometry,
-        &screen,
-    );
+    app.renderer
+        .pointer(&mut app.core, Pointer::new(kind, x, y), &geometry, &screen);
 }
 
 fn index(app: &TestApp) -> usize {
@@ -60,7 +51,7 @@ fn dropdown_click_ignores_headers_and_wheel_skips_them() {
         .iter()
         .position(|s| *s == Setting::Dither)
         .unwrap();
-    app.panel.test_select(Row::Item(row), &GROUP_LENS);
+    app.panel.select(Row::Item(row));
     let geometry = app.geometry(test_layout(100, 45, 0).preview);
     app.handle_key(key(KeyCode::Enter), &geometry);
     let before = index(&app);
@@ -95,10 +86,10 @@ fn template_and_editor_clicks_and_wheels_follow_drawn_rows() {
         templates
             .library
             .templates
-            .test_upsert(Template::test_capture(name.into(), &settings))
+            .upsert(Template::capture(name.into(), &settings))
             .unwrap();
     }
-    templates.modal = Some(Modal::test_templates());
+    templates.press(KeyCode::Char('T'));
     let mut editor = TestApp::empty();
     let geometry = editor.geometry(test_layout(100, 32, 0).preview);
     for code in [KeyCode::Char('P'), KeyCode::Char('n')] {

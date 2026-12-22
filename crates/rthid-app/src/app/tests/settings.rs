@@ -605,9 +605,9 @@ fn original_preserves_rgb_and_alpha() {
 fn navigation_stays_in_range_and_skips_redither() {
     let mut app = app_at(Setting::Card);
     assert!(!press(&mut app, KeyCode::Up));
-    assert_eq!(app.panel.selected(&GROUP_LENS), Some(Row::Header(0)));
+    assert_eq!(app.panel.selected(), Some(Row::Header(0)));
     assert!(!press(&mut app, KeyCode::Up));
-    assert_eq!(app.panel.selected(&GROUP_LENS), Some(Row::Header(0)));
+    assert_eq!(app.panel.selected(), Some(Row::Header(0)));
     for _ in 0..Setting::ALL.len() + 4 {
         assert!(!press(&mut app, KeyCode::Char('j')));
     }
@@ -615,7 +615,7 @@ fn navigation_stays_in_range_and_skips_redither() {
     for code in [KeyCode::Char('x'), KeyCode::Esc] {
         assert!(!press(&mut app, code));
         assert_eq!(
-            app.panel.selected(&GROUP_LENS),
+            app.panel.selected(),
             Some(Row::Item(Setting::ALL.len() - 1))
         );
         assert!(!app.quit);
@@ -654,11 +654,11 @@ fn inactive_selected_row_stays_until_navigation() {
 #[test]
 fn preview_focus_enter_does_not_toggle_a_group_header() {
     let mut app = App::builtin(RgbaImage::new(4, 4), None);
-    app.panel.select(Row::Header(1), &GROUP_LENS);
+    app.panel.select(Row::Header(1));
     app.focus = Focus::Preview;
     assert!(!press(&mut app, KeyCode::Enter));
     assert!(!app.panel.is_collapsed(1));
-    assert_eq!(app.panel.selected(&GROUP_LENS), Some(Row::Header(1)));
+    assert_eq!(app.panel.selected(), Some(Row::Header(1)));
 }
 
 #[test]

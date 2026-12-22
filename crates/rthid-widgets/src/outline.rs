@@ -21,11 +21,9 @@ pub fn render_outline<'a, I: ExactSizeIterator<Item = Line<'a>>>(
     groups: impl IntoIterator<Item = (Line<'a>, I, bool)>,
     target: ListRender<'_>,
 ) {
-    let mut lens = Vec::new();
     let lines: Vec<_> = groups
         .into_iter()
         .flat_map(|(mut title, items, collapsed)| {
-            lens.push(items.len());
             title
                 .spans
                 .insert(0, Span::raw(if collapsed { "▸ " } else { "▾ " }));
@@ -47,5 +45,4 @@ pub fn render_outline<'a, I: ExactSizeIterator<Item = Line<'a>>>(
             line
         });
     view.render_with_symbol(selected.unwrap_or(0), lines, target, "");
-    view.group_lens.replace(Some(lens));
 }

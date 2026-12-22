@@ -1,4 +1,4 @@
-//! RGB screen sampling for the terminal and full resolution PNG rendering.
+//! RGB screen sampling for the preview and full resolution PNG rendering.
 use crate::{document::screen, print::Placement};
 use image::{Rgba, RgbaImage};
 use rthid_dither::dither::PaletteColor;
@@ -21,7 +21,7 @@ impl DitheredDots {
     }
 }
 
-/// Sampling interface for the terminal. Only the PNG path can materialize an RGBA grid.
+/// Sampling interface for the preview. Only the PNG path can materialize an RGBA grid.
 #[derive(Clone, Copy)]
 pub struct BlurPreview<'a> {
     dots: BlurredDots<'a>,

@@ -85,7 +85,7 @@ pub struct PreviewSurface {
 
 /// Largest extent in display units inside `area` that keeps the grid shape when a display unit is
 /// `aspect` times taller than wide. Each is at least 1 unless `area` is empty.
-pub(crate) fn fit_aspect(w: u32, h: u32, area: Area, aspect: f64) -> (u16, u16) {
+pub fn fit_aspect(w: u32, h: u32, area: Area, aspect: f64) -> (u16, u16) {
     if area.is_empty() {
         return (0, 0);
     }
@@ -530,7 +530,7 @@ impl Viewport {
     }
 
     /// Changes scale around the visible center, then clamps to the grid.
-    pub(crate) fn set_zoom(&mut self, zoom: Zoom, geometry: &PreviewGeometry) {
+    pub fn set_zoom(&mut self, zoom: Zoom, geometry: &PreviewGeometry) {
         self.zoom = zoom;
         let (w, h) = geometry.grid;
         let next = self.visible(w, h, geometry.area, geometry.units);
@@ -541,7 +541,7 @@ impl Viewport {
     }
 
     /// Shifts the visible region by dots and clamps to the grid.
-    pub(crate) fn pan(&mut self, dx: i64, dy: i64, geometry: &PreviewGeometry) {
+    pub fn pan(&mut self, dx: i64, dy: i64, geometry: &PreviewGeometry) {
         self.x = i64::from(geometry.origin.0)
             .saturating_add(dx)
             .clamp(0, i64::from(u32::MAX)) as u32;

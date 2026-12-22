@@ -1,20 +1,17 @@
 //! Shared test input and layout helpers.
 
-use crate::input::{Key, KeyCode, Modifiers, PointerButton, PointerKind};
 use ratatui::layout::Rect;
+use rthid_app::input::{Key, KeyCode, PointerButton, PointerKind};
 
-use crate::{
+use crate::ui::{Layout, Renderer};
+use image::RgbaImage;
+use rthid_app::{
     app::App as Core,
-    ui::{Layout, Renderer},
     viewport::{PreviewGeometry, PreviewSurface},
 };
-use image::RgbaImage;
 use std::path::PathBuf;
 
-/// Creates an unmodified press.
-pub(crate) fn key(code: KeyCode) -> Key {
-    Key::new(code, Modifiers::NONE)
-}
+pub(crate) use rthid_app::test_util::key;
 
 /// Presses the primary button at a terminal cell.
 pub(crate) fn click(
@@ -99,13 +96,20 @@ impl std::ops::DerefMut for TestApp {
     }
 }
 impl TestApp {
+    /// Sends a key and refreshes the standard fixture preview.
+    pub(crate) fn press(&mut self, code: KeyCode) -> bool {
+        let area = test_layout(41, 9, 0).preview;
+        self.handle_key(key(code), &self.geometry(area));
+        self.sync(area)
+    }
+
     /// Starts a terminal fixture with the supplied source and export paths.
     pub(crate) fn new(
         source: Option<(PathBuf, RgbaImage)>,
         png: Option<PathBuf>,
         svg: Option<PathBuf>,
         dpi: Option<u32>,
-        loaded: crate::store::Loaded,
+        loaded: rthid_app::store::Loaded,
     ) -> Self {
         Core::new(source, png, svg, dpi, loaded).into()
     }
@@ -141,12 +145,7 @@ impl TestApp {
         let layout = crate::ui::layout(screen, self.document.layers().len());
         self.renderer.pointer(
             &mut self.core,
-            crate::input::Pointer {
-                kind,
-                x: column,
-                y: row,
-                modifiers: Modifiers::NONE,
-            },
+            rthid_app::input::Pointer::new(kind, column, row),
             geometry,
             &layout,
         )
@@ -166,19 +165,17 @@ pub(crate) fn surface(area: Rect) -> PreviewSurface {
 }
 /// Projects the viewport using terminal measurements.
 pub(crate) fn geometry(
-    viewport: &crate::viewport::Viewport,
+    viewport: &rthid_app::viewport::Viewport,
     grid: (u32, u32),
     area: Rect,
-    aspect: f64,
 ) -> PreviewGeometry {
-    let mut surface = surface(area);
-    surface.units.aspect = aspect;
-    crate::viewport::PreviewGeometry::new(viewport, grid, surface)
+    let surface = surface(area);
+    rthid_app::viewport::PreviewGeometry::new(viewport, grid, surface)
 }
 
 /// A preview viewport at the given scale and default origin.
-pub(crate) fn at_zoom(zoom: crate::viewport::Zoom) -> crate::viewport::Viewport {
-    let mut viewport = crate::viewport::Viewport::default();
+pub(crate) fn at_zoom(zoom: rthid_app::viewport::Zoom) -> rthid_app::viewport::Viewport {
+    let mut viewport = rthid_app::viewport::Viewport::default();
     viewport.zoom = zoom;
     viewport
 }

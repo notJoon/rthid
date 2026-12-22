@@ -7,7 +7,7 @@ use crate::{
     brush::Stroke,
     document::{Document, ExposureMap},
     modal::{Modal, Next},
-    settings::{GROUP_LENS, Setting},
+    settings::Setting,
     viewport::PreviewGeometry,
 };
 
@@ -191,7 +191,7 @@ impl App {
         self.pointer.is_dragging_preview()
     }
 
-    /// Whether a layer reorder is active during a terminal interaction test.
+    /// Whether a layer reorder is active during a pointer interaction.
     #[cfg(any(test, feature = "test-util"))]
     pub fn has_layer_drag(&self) -> bool {
         self.pointer.layer_drag().is_some()
@@ -348,7 +348,7 @@ impl App {
                 self.focus = focus;
             }
             let outcome = match focus {
-                Focus::Parameters => self.panel.act(action, &GROUP_LENS),
+                Focus::Parameters => self.panel.act(action),
                 Focus::Brush => self
                     .brush
                     .cursor
@@ -494,15 +494,5 @@ impl App {
             _ => {}
         }
         before != (self.view.viewport.x, self.view.viewport.y) || was_dragging != self.dragging()
-    }
-}
-
-#[cfg(test)]
-pub(super) fn mouse_event(kind: PointerKind, x: u16, y: u16) -> Pointer {
-    Pointer {
-        kind,
-        x,
-        y,
-        modifiers: crate::input::Modifiers::NONE,
     }
 }

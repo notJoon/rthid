@@ -81,66 +81,51 @@ fn navigates_clamps_and_ignores_other_keys() {
 
 #[test]
 fn navigation_moves_through_headers_and_items_without_wrapping() {
-    let lens = [2, 1];
-    let mut outline = Outline::new(&lens);
+    let lens = &[2, 1];
+    let mut outline = Outline::new(lens);
     let expected = [Row::Item(0), Row::Item(1), Row::Header(1), Row::Item(2)];
     for row in expected {
-        assert_eq!(outline.selected(&lens), Some(row));
-        assert_eq!(
-            outline.handle_key(key(KeyCode::Down), &lens),
-            Outcome::Consumed
-        );
+        assert_eq!(outline.selected(), Some(row));
+        assert_eq!(outline.handle_key(key(KeyCode::Down)), Outcome::Consumed);
     }
-    assert_eq!(outline.selected(&lens), Some(Row::Item(2)));
-    assert_eq!(
-        outline.handle_key(key(KeyCode::Home), &lens),
-        Outcome::Ignored
-    );
-    assert_eq!(
-        outline.handle_key(key(KeyCode::End), &lens),
-        Outcome::Ignored
-    );
+    assert_eq!(outline.selected(), Some(Row::Item(2)));
+    assert_eq!(outline.handle_key(key(KeyCode::Home)), Outcome::Ignored);
+    assert_eq!(outline.handle_key(key(KeyCode::End)), Outcome::Ignored);
     for _ in 0..expected.len() {
         assert_eq!(
-            outline.handle_key(key(KeyCode::Char('k')), &lens),
+            outline.handle_key(key(KeyCode::Char('k'))),
             Outcome::Consumed
         );
     }
-    assert_eq!(outline.selected(&lens), Some(Row::Header(0)));
+    assert_eq!(outline.selected(), Some(Row::Header(0)));
 }
 
 #[test]
 fn header_keys_toggle_and_follow_modifier_rules() {
-    let lens = [1];
-    let mut outline = Outline::new(&lens);
-    outline.select(Row::Header(0), &lens);
+    let lens = &[1];
+    let mut outline = Outline::new(lens);
+    outline.select(Row::Header(0));
     for code in [KeyCode::Left, KeyCode::Char('h')] {
-        assert_eq!(outline.handle_key(key(code), &lens), Outcome::Consumed);
+        assert_eq!(outline.handle_key(key(code)), Outcome::Consumed);
         assert!(outline.is_collapsed(0));
     }
     for code in [KeyCode::Right, KeyCode::Char('l')] {
-        assert_eq!(outline.handle_key(key(code), &lens), Outcome::Consumed);
+        assert_eq!(outline.handle_key(key(code)), Outcome::Consumed);
         assert!(!outline.is_collapsed(0));
     }
-    assert_eq!(
-        outline.handle_key(key(KeyCode::Enter), &lens),
-        Outcome::Consumed
-    );
+    assert_eq!(outline.handle_key(key(KeyCode::Enter)), Outcome::Consumed);
     assert!(outline.is_collapsed(0));
     for code in [KeyCode::Char('H'), KeyCode::Char('L')] {
-        assert_eq!(outline.handle_key(key(code), &lens), Outcome::Ignored);
+        assert_eq!(outline.handle_key(key(code)), Outcome::Ignored);
     }
     assert_eq!(
-        outline.handle_key(
-            Key::new(
-                KeyCode::Right,
-                Modifiers {
-                    shift: true,
-                    ..Modifiers::NONE
-                }
-            ),
-            &lens
-        ),
+        outline.handle_key(Key::new(
+            KeyCode::Right,
+            Modifiers {
+                shift: true,
+                ..Modifiers::NONE
+            }
+        )),
         Outcome::Consumed
     );
     assert!(!outline.is_collapsed(0));
@@ -152,7 +137,7 @@ fn header_keys_toggle_and_follow_modifier_rules() {
         },
     ] {
         assert_eq!(
-            outline.handle_key(Key::new(KeyCode::Left, modifiers), &lens),
+            outline.handle_key(Key::new(KeyCode::Left, modifiers)),
             Outcome::Ignored
         );
         assert!(!outline.is_collapsed(0));
@@ -161,57 +146,45 @@ fn header_keys_toggle_and_follow_modifier_rules() {
         kind: KeyKind::Release,
         ..key(KeyCode::Left)
     };
-    assert_eq!(outline.handle_key(release, &lens), Outcome::Consumed);
+    assert_eq!(outline.handle_key(release), Outcome::Consumed);
     assert!(!outline.is_collapsed(0));
 }
 
 #[test]
 fn item_keys_submit_cancel_or_fall_through() {
-    let lens = [1];
-    let mut outline = Outline::new(&lens);
-    assert_eq!(
-        outline.handle_key(key(KeyCode::Enter), &lens),
-        Outcome::Submit(0)
-    );
+    let lens = &[1];
+    let mut outline = Outline::new(lens);
+    assert_eq!(outline.handle_key(key(KeyCode::Enter)), Outcome::Submit(0));
     for code in [
         KeyCode::Left,
         KeyCode::Right,
         KeyCode::Char('h'),
         KeyCode::Char('l'),
     ] {
-        assert_eq!(outline.handle_key(key(code), &lens), Outcome::Ignored);
+        assert_eq!(outline.handle_key(key(code)), Outcome::Ignored);
     }
-    assert_eq!(
-        outline.handle_key(key(KeyCode::Esc), &lens),
-        Outcome::Cancel
-    );
+    assert_eq!(outline.handle_key(key(KeyCode::Esc)), Outcome::Cancel);
 }
 
 #[test]
 fn new_starts_on_the_first_item_or_first_header() {
     let outline = Outline::new(&[2, 1]);
-    assert_eq!(outline.selected(&[2, 1]), Some(Row::Item(0)));
+    assert_eq!(outline.selected(), Some(Row::Item(0)));
 
     let outline = Outline::new(&[0, 1]);
-    assert_eq!(outline.selected(&[0, 1]), Some(Row::Header(0)));
+    assert_eq!(outline.selected(), Some(Row::Header(0)));
 }
 
 #[test]
 fn collapsing_and_expanding_keeps_the_cursor_on_its_header() {
-    let lens = [2, 1];
-    let mut outline = Outline::new(&lens);
-    outline.select(Row::Header(1), &lens);
-    assert_eq!(
-        outline.handle_key(key(KeyCode::Enter), &lens),
-        Outcome::Consumed
-    );
-    assert_eq!(outline.selected(&lens), Some(Row::Header(1)));
+    let lens = &[2, 1];
+    let mut outline = Outline::new(lens);
+    outline.select(Row::Header(1));
+    assert_eq!(outline.handle_key(key(KeyCode::Enter)), Outcome::Consumed);
+    assert_eq!(outline.selected(), Some(Row::Header(1)));
     assert!(outline.is_collapsed(1));
-    assert_eq!(
-        outline.handle_key(key(KeyCode::Right), &lens),
-        Outcome::Consumed
-    );
-    assert_eq!(outline.selected(&lens), Some(Row::Header(1)));
+    assert_eq!(outline.handle_key(key(KeyCode::Right)), Outcome::Consumed);
+    assert_eq!(outline.selected(), Some(Row::Header(1)));
     assert!(!outline.is_collapsed(1));
 }
 
@@ -267,4 +240,30 @@ fn releases_preserve_pending_confirmation_and_list_cursor() {
     let mut list = Selection::new(0);
     assert_eq!(list.handle_key(release, 3), Outcome::Consumed);
     assert_eq!(list.selected(3), Some(0));
+}
+
+#[test]
+fn empty_and_collapsed_groups_are_safe_and_selection_expands_items() {
+    let mut outline = Outline::new(&[]);
+    assert_eq!(outline.selected(), None);
+    assert_eq!(outline.handle_key(key(KeyCode::Enter)), Outcome::Consumed);
+    assert_eq!(outline.handle_key(key(KeyCode::Esc)), Outcome::Cancel);
+    let mut outline = Outline::new(&[0, 2]);
+    assert_eq!(outline.handle_key(key(KeyCode::Enter)), Outcome::Consumed);
+    assert!(outline.is_collapsed(0));
+    outline.select(Row::Header(1));
+    assert_eq!(outline.handle_key(key(KeyCode::Left)), Outcome::Consumed);
+    assert!(outline.is_collapsed(1));
+    outline.select(Row::Header(0));
+    assert!(outline.is_collapsed(1));
+    outline.select(Row::Item(1));
+    assert_eq!(outline.selected(), Some(Row::Item(1)));
+    assert!(!outline.is_collapsed(1));
+    outline.select(Row::Item(99));
+    assert_eq!(outline.selected(), Some(Row::Item(1)));
+    let mut outline = Outline::new(&[1]);
+    outline.select(Row::Header(0));
+    let _ = outline.handle_key(key(KeyCode::Enter));
+    outline.select(Row::Header(99));
+    assert_eq!(outline.selected(), Some(Row::Header(0)));
 }

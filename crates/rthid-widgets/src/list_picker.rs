@@ -42,8 +42,6 @@ impl<'a> ListRender<'a> {
 /// Scroll position and cell hits for a selection owned by the caller.
 #[derive(Default)]
 pub struct ListView {
-    /// Group sizes from the most recent outline draw.
-    pub(crate) group_lens: std::cell::RefCell<Option<Vec<usize>>>,
     offset: Cell<usize>,
     area: Cell<Rect>,
     rendered_len: Cell<usize>,
@@ -84,17 +82,6 @@ impl ListView {
             .then(|| Rect::new(area.x, area.y + row as u16, area.width, 1))
     }
 
-    /// Resolves a cell against the supplied layout.
-    pub fn row_at_in(
-        &self,
-        position: Position,
-        area: Rect,
-        block: Option<&Block<'_>>,
-        len: usize,
-    ) -> Option<usize> {
-        self.index_in(position, content_area(area, block, len).0, len)
-    }
-
     /// Resolves a cell against the most recent draw.
     pub fn row_at(&self, position: Position, len: usize) -> Option<usize> {
         if self.rendered_len.get() != len {
@@ -118,17 +105,11 @@ impl ListView {
     pub fn reset_scroll(&self) {
         self.offset.set(0);
         self.area.set(Rect::ZERO);
-        self.group_lens.take();
     }
 
     /// Index of the first displayed row.
     pub fn offset(&self) -> usize {
         self.offset.get()
-    }
-
-    /// Whether group sizes match the most recent outline draw.
-    pub fn matches_groups(&self, lens: &[usize]) -> bool {
-        self.group_lens.borrow().as_deref() == Some(lens)
     }
 
     /// Whether the cell is inside current content, including blank rows.
@@ -162,7 +143,6 @@ impl ListView {
         let items: Vec<_> = items.into_iter().collect();
         let len = items.len();
         let (list_area, scrollbar_area) = content_area(area, block.as_ref(), len);
-        self.group_lens.take();
         self.area.set(list_area);
         self.rendered_len.set(len);
         let selected = len.checked_sub(1).map(|last| selected.min(last));
