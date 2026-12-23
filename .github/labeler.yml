@@ -17,4 +17,4 @@ A-term:
 # Only when every changed file is documentation.
 C-docs:
   - changed-files:
-      - all-globs-to-all-files: ['**/*.md', 'docs/**', 'specs/**']
+      - all-globs-to-all-files: ['**/*.md', 'docs/**']
